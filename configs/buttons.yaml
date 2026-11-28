@@ -18,3 +18,34 @@ move_nav_burst:
   move_x: 0
   move_y: -100
   duration_ms: 400
+
+hold_a:
+  type: button_state
+  index: 1
+  pressed: true
+
+release_a:
+  type: button_state
+  index: 1
+  pressed: false
+
+# indices 3-6 are ASSUMED (A=1, B=2 verified live); verify in the live combat test
+press_x:
+  type: button_duration
+  index: 3
+  duration_ms: 80
+
+press_y:
+  type: button_duration
+  index: 4
+  duration_ms: 80
+
+press_lb:
+  type: button_duration
+  index: 5
+  duration_ms: 80
+
+press_rb:
+  type: button_duration
+  index: 6
+  duration_ms: 80
