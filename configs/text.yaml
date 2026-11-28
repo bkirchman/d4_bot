@@ -1,0 +1,32 @@
+policy:
+  max_reads_per_second: 2.0
+  stall_budget_ms: 50.0
+vocabulary_match_threshold: 0.80
+profiles:
+  plain:
+    - name: grayscale
+      params: {}
+  colored_line:
+    - name: channel
+      params: {index: 2}
+    - name: upscale
+      params: {factor: 3}
+    - name: otsu
+      params: {}
+  digits:
+    - name: grayscale
+      params: {}
+regions:
+  target_bar:
+    roi: [660, 10, 600, 100]
+    profile: plain
+  zone:
+    roi: [1655, 8, 150, 30]
+    profile: plain
+  difficulty:
+    roi: [1760, 288, 105, 28]
+    profile: plain
+  timer:
+    roi: [1715, 380, 65, 26]
+    profile: digits
+    allowlist: "0123456789:"
