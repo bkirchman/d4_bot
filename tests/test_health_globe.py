@@ -17,6 +17,7 @@ from framework.contrib.detection import FillLevelDetector, FillLevelResult
 from framework.interfaces import StampedFrame
 from d4_bot.detectors import build_detector_registry, build_detectors, load_rois
 from d4_bot.detectors.fill_level import CadencedFillLevelDetector
+from d4_bot.health import load_health_config
 from d4_bot.state import GameStateUpdater
 
 
@@ -65,7 +66,7 @@ def test_build_health_globe_from_yaml(configured_detector_dir: Path) -> None:
 def test_health_globe_cadence_and_state_origin(configured_detector_dir: Path) -> None:
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
     detector = build_detectors(configured_detector_dir, rois, {})["health_globe"]
-    updater = GameStateUpdater({"health_globe": detector})
+    updater = GameStateUpdater({"health_globe": detector}, load_health_config(REPO_ROOT / "configs", "s09"))
 
     before_first = updater.update(_frame(1, True))
     assert before_first.health_fill_fraction is None
@@ -89,7 +90,7 @@ def test_health_globe_cadence_and_state_origin(configured_detector_dir: Path) ->
 
 
 def test_health_state_defaults_when_detector_missing() -> None:
-    state = GameStateUpdater({}).update(_frame(0, False))
+    state = GameStateUpdater({}, load_health_config(REPO_ROOT / "configs", "s09")).update(_frame(0, False))
     assert state.health_fill_fraction is None
     assert state.health_liquid_found is False
     assert state.health_fill_frame_id is None
@@ -97,7 +98,7 @@ def test_health_state_defaults_when_detector_missing() -> None:
 
 def test_health_state_uses_current_frame_for_uncadenced_detector() -> None:
     result = FillLevelResult(True, 10, 0.75, 20)
-    state = GameStateUpdater({"health_globe": lambda frame: result}).update(_frame(9, True))
+    state = GameStateUpdater({"health_globe": lambda frame: result}, load_health_config(REPO_ROOT / "configs", "s09")).update(_frame(9, True))
     assert state.health_fill_fraction == 0.75
     assert state.health_liquid_found is True
     assert state.health_fill_frame_id == 9

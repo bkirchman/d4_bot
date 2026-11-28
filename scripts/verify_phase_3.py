@@ -14,6 +14,7 @@ from framework.contrib.hardware import ReplayCapture
 
 from d4_bot.capture import load_hardware_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
+from d4_bot.health import load_health_config
 from d4_bot.state import GameStateUpdater, diff
 
 
@@ -47,7 +48,7 @@ def _check_replay(config_dir: Path, replay_dir: Path) -> None:
     season_overrides = load_season_overrides(config_dir, season)
     detectors = build_detectors(config_dir / "detectors", rois, season_overrides)
 
-    updater = GameStateUpdater(detectors)
+    updater = GameStateUpdater(detectors, load_health_config(config_dir, season))
     replay = ReplayCapture(replay_dir, fps=60.0)
 
     nav_detector = detectors.get("nav_arrow")

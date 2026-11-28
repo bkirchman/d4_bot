@@ -19,6 +19,7 @@ from framework.temporal import FrameHistory
 from d4_bot.capture import build_capture, build_output, load_hardware_config
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
+from d4_bot.health import load_health_config
 from d4_bot.processors.navigation import NavigationProcessor
 from d4_bot.state import GameStateUpdater, diff
 
@@ -70,7 +71,7 @@ def main() -> int:
     rois = load_rois(config_dir / "rois.yaml")
     season_overrides = load_season_overrides(config_dir, season)
     detectors = build_detectors(config_dir / "detectors", rois, season_overrides)
-    updater = GameStateUpdater(detectors)
+    updater = GameStateUpdater(detectors, load_health_config(config_dir, season))
     nav_arrow_detector = detectors.get("nav_arrow")
 
     capture, first_frame = build_capture(config_dir)

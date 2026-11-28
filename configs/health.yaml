@@ -1,0 +1,6 @@
+low_threshold: 0.60
+release_threshold: 0.70
+max_age_frames: 4
+# PLACEHOLDER: varies in game; loaded and validated for future M1 potion policy,
+# not used by the health verdict.
+potion_cooldown_s: 5.0

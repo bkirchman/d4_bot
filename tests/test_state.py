@@ -21,7 +21,12 @@ from framework.interfaces import StampedFrame
 from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.detectors.screen_mode import CadencedScreenModeDetector
 from d4_bot.detectors import build_detectors, load_rois
+from d4_bot.health import HealthConfig, load_health_config
 from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
+
+
+def _health_config() -> HealthConfig:
+    return load_health_config(REPO_ROOT / "configs", "s09")
 
 
 class _FakeMotionDetector:
@@ -248,7 +253,7 @@ def test_updater_assembles_snapshot_and_tracks_nav_origin() -> None:
             MinimapPinResult(pin_visible=True, pin_position=(1750, 105), confidence=0.9),
         ]
     )
-    updater = GameStateUpdater({"minimap_motion": motion, "nav_arrow": nav, "minimap_pin": pin})
+    updater = GameStateUpdater({"minimap_motion": motion, "nav_arrow": nav, "minimap_pin": pin}, _health_config())
 
     state0 = updater.update(_frame(1))
     state1 = updater.update(_frame(2))
@@ -287,7 +292,8 @@ def test_updater_feeds_all_detectors_it_was_given() -> None:
             "minimap_motion": motion,
             "nav_arrow": nav,
             "extra": spy,
-        }
+        },
+        _health_config(),
     )
 
     _ = updater.update(_frame(10))
@@ -315,7 +321,7 @@ def test_mounted_requires_world_and_configured_evidence(
         def update(self, frame: StampedFrame) -> ScreenModeResult:
             return ScreenModeResult(mode=mode, raw_mode=mode, matched=matched)
 
-    state = GameStateUpdater({"screen_mode": Detector()}).update(_frame(4))
+    state = GameStateUpdater({"screen_mode": Detector()}, _health_config()).update(_frame(4))
     assert state.screen_mode == mode
     assert state.screen_mode_frame_id == 4
     assert state.mounted is expected
@@ -329,7 +335,7 @@ def test_mounted_uses_configured_evidence_names() -> None:
         def update(self, frame: StampedFrame) -> ScreenModeResult:
             return ScreenModeResult("IN_WORLD", "IN_WORLD", ("other_mount",))
 
-    assert GameStateUpdater({"screen_mode": Detector()}).update(_frame(4)).mounted is True
+    assert GameStateUpdater({"screen_mode": Detector()}, _health_config()).update(_frame(4)).mounted is True
 
 
 def test_screen_mode_cadence_hysteresis_and_staleness() -> None:
@@ -339,7 +345,7 @@ def test_screen_mode_cadence_hysteresis_and_staleness() -> None:
     ]
     classifier = ScreenModeClassifier(rules, enter_evaluations=2)
     detector = CadencedScreenModeDetector(classifier, cadence=2, mounted_evidence=("horse_corner",))
-    updater = GameStateUpdater({"screen_mode": detector})
+    updater = GameStateUpdater({"screen_mode": detector}, _health_config())
 
     def frame(frame_id: int, marker: int) -> StampedFrame:
         image = np.full((1, 1, 3), marker, dtype=np.uint8)
@@ -364,12 +370,12 @@ def test_screen_mode_cadence_hysteresis_and_staleness() -> None:
 
 
 def test_updater_without_screen_detector_uses_defaults() -> None:
-    state = GameStateUpdater({}).update(_frame(5))
+    state = GameStateUpdater({}, _health_config()).update(_frame(5))
     assert (state.screen_mode, state.screen_mode_frame_id, state.mounted) == ("UNKNOWN", None, False)
 
 
 def test_invalid_screen_mode_result_raises() -> None:
-    updater = GameStateUpdater({"screen_mode": lambda frame: "IN_WORLD"})
+    updater = GameStateUpdater({"screen_mode": lambda frame: "IN_WORLD"}, _health_config())
     with pytest.raises(TypeError, match="must return ScreenModeResult or None"):
         updater.update(_frame(2))
 
@@ -398,7 +404,7 @@ def test_census_screen_mode_replay(tmp_path: Path, folder: str, expected_mode: s
     shutil.copyfile(REPO_ROOT / "configs" / "detectors" / "screen_mode.yaml", detector_dir / "screen_mode.yaml")
     shutil.copytree(REPO_ROOT / "configs" / "templates" / "screen_mode", config_dir / "templates" / "screen_mode")
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
-    updater = GameStateUpdater({"screen_mode": build_detectors(detector_dir, rois, {})["screen_mode"]})
+    updater = GameStateUpdater({"screen_mode": build_detectors(detector_dir, rois, {})["screen_mode"]}, _health_config())
     states = []
     for path in frame_paths:
         frame_id = int(path.stem.removeprefix("frame_"))

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
+from d4_bot.health import HealthConfig
 from framework.contrib.detection import FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
@@ -22,12 +23,13 @@ class GameState:
     pin_position: tuple[int, int] | None = None
     enemy_present: bool = False
     screen_mode: str = "UNKNOWN"
-    # Low-health policy and occlusion handling await screen-mode detection.
     health_fill_fraction: float | None = None
     health_liquid_found: bool = False
     health_fill_frame_id: int | None = None
     screen_mode_frame_id: int | None = None
     mounted: bool = False
+    health_status: str = "UNKNOWN"
+    health_low: bool = False
 
     def staleness(self, field_frame_id: int) -> int:
         return self.frame_id - field_frame_id
@@ -63,8 +65,10 @@ def diff(prev: GameState | None, curr: GameState) -> StateDiff:
 
 
 class GameStateUpdater:
-    def __init__(self, detectors: dict[str, object]) -> None:
+    def __init__(self, detectors: dict[str, object], health_config: HealthConfig) -> None:
         self._detectors = dict(detectors)
+        self._health_config = health_config
+        self._health_status = "UNKNOWN"
 
     def update(self, frame: StampedFrame) -> GameState:
         detector_results: dict[str, Any] = {}
@@ -131,6 +135,28 @@ class GameStateUpdater:
                 name in screen_result.matched for name in getattr(screen_detector, "mounted_evidence")
             )
 
+        if (
+            health_fill_frame_id is None
+            or screen_mode_frame_id is None
+            or frame.frame_id - health_fill_frame_id > self._health_config.max_age_frames
+            or frame.frame_id - screen_mode_frame_id > self._health_config.max_age_frames
+        ):
+            health_status = "UNKNOWN"
+        elif screen_mode != "IN_WORLD":
+            health_status = "OCCLUDED"
+        elif not health_liquid_found:
+            health_status = "LOW" if self._health_status == "LOW" else "OCCLUDED"
+        else:
+            if health_fill_fraction is None:
+                raise ValueError("health detector reported liquid without a fill fraction")
+            if health_fill_fraction < self._health_config.low_threshold:
+                health_status = "LOW"
+            elif health_fill_fraction >= self._health_config.release_threshold:
+                health_status = "OK"
+            else:
+                health_status = self._health_status if self._health_status in ("LOW", "OK") else "OK"
+        self._health_status = health_status
+
         return GameState(
             frame_id=frame.frame_id,
             timestamp=frame.timestamp,
@@ -147,4 +173,6 @@ class GameStateUpdater:
             screen_mode=screen_mode,
             screen_mode_frame_id=screen_mode_frame_id,
             mounted=mounted,
+            health_status=health_status,
+            health_low=health_status == "LOW",
         )
