@@ -4,14 +4,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
+from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
-from framework.contrib.detection import BorderedBarResult, FillLevelResult, ScreenModeResult
+from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
 
 
 @dataclass(frozen=True, slots=True)
 class GameState:
+    """enemy_present lags the real bar by detector cadence x enter/exit evaluations plus capture round trip.
+
+    Consumers must treat it as stale by staleness(enemy_present_frame_id).
+    """
+
     frame_id: int
     timestamp: float
     character_moving: bool
@@ -32,6 +38,7 @@ class GameState:
     health_low: bool = False
     target_bar_present: bool | None = None
     target_bar_frame_id: int | None = None
+    enemy_present_frame_id: int | None = None
 
     def staleness(self, field_frame_id: int) -> int:
         return self.frame_id - field_frame_id
@@ -67,10 +74,17 @@ def diff(prev: GameState | None, curr: GameState) -> StateDiff:
 
 
 class GameStateUpdater:
-    def __init__(self, detectors: dict[str, object], health_config: HealthConfig) -> None:
+    def __init__(
+        self, detectors: dict[str, object], health_config: HealthConfig, enemy_config: EnemyConfig | None = None,
+    ) -> None:
         self._detectors = dict(detectors)
         self._health_config = health_config
         self._health_status = "UNKNOWN"
+        self._enemy_flag = (
+            DebouncedFlag(enemy_config.enter_evaluations, enemy_config.exit_evaluations)
+            if enemy_config is not None else None
+        )
+        self._enemy_present_frame_id: int | None = None
 
     def update(self, frame: StampedFrame) -> GameState:
         detector_results: dict[str, Any] = {}
@@ -131,6 +145,14 @@ class GameStateUpdater:
             target_bar_detector = self._detectors["target_bar_presence"]
             target_bar_frame_id = getattr(target_bar_detector, "last_inference_frame_id", frame.frame_id)
 
+        enemy_present = False
+        enemy_present_frame_id = None
+        if self._enemy_flag is not None:
+            enemy_present = self._enemy_flag.update(target_bar_present, target_bar_frame_id)
+            if target_bar_present is not None and target_bar_frame_id is not None:
+                self._enemy_present_frame_id = target_bar_frame_id
+            enemy_present_frame_id = self._enemy_present_frame_id
+
         screen_result = detector_results.get("screen_mode")
         screen_mode = "UNKNOWN"
         screen_mode_frame_id: int | None = None
@@ -187,4 +209,6 @@ class GameStateUpdater:
             health_low=health_status == "LOW",
             target_bar_present=target_bar_present,
             target_bar_frame_id=target_bar_frame_id,
+            enemy_present=enemy_present,
+            enemy_present_frame_id=enemy_present_frame_id,
         )
