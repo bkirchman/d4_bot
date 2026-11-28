@@ -7,11 +7,12 @@ another three frames, and cached results can be older still.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,10 @@ from d4_bot.text import (
 
 WINDOW_SECONDS = 5.0
 ESCALATION_FPS = 45.0
+DEFAULT_SHOW_TOP = 15
+DISPLAY_STRING_LIMIT = 80
+GATE_TRANSITION_DISPLAY_LIMIT = 20
+MIN_SHOW_TOP = 1
 
 
 def percentile(values: list[float], percent: float) -> float:
@@ -68,6 +73,27 @@ class PhaseSummary:
     windows: tuple[FpsWindow, ...]
     interval_p95_ms: float | None
     processing_p95_ms: float | None
+
+
+@dataclass(frozen=True)
+class ReadRecord:
+    frame_id: int
+    source_frame_id: int | None
+    text: str
+    confidence: float | None
+    latency_ms: float | None
+    time_s: float
+    target_bar: bool = False
+    name: str | None = None
+    affixes: tuple[str, ...] = ()
+    unmatched_lines: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GateTransition:
+    frame_id: int
+    time_s: float
+    event: str
 
 
 def summarize_phase(completions: list[float], processing_ms: list[float], elapsed: float) -> PhaseSummary:
@@ -109,6 +135,9 @@ class PhaseMeasurements:
     last_target: TargetBarReading | None
     last_non_gated_target: TargetBarReading | None
     status_completions: list[tuple[float, ReadStatus]]
+    read_records: list[ReadRecord] = field(default_factory=list)
+    gate_transitions: list[GateTransition] = field(default_factory=list)
+    region: str = ""
 
 
 def measure_phase(
@@ -128,6 +157,9 @@ def measure_phase(
     last_target = None
     last_non_gated_target = None
     status_completions: list[tuple[float, ReadStatus]] = []
+    read_records: list[ReadRecord] = []
+    gate_transitions: list[GateTransition] = []
+    previous_gated: bool | None = None
     start = time.perf_counter()
     while time.perf_counter() - start < seconds:
         frame = capture.get_frame()
@@ -144,14 +176,31 @@ def measure_phase(
                 if result.status != ReadStatus.GATED:
                     last_non_gated_target = last_target
         end = time.perf_counter()
+        time_s = end - start
         completions.append(end - start)
         if reader is not None:
             status_completions.append((end - start, result.status))
+            gated = result.status == ReadStatus.GATED
+            if previous_gated is not None and gated != previous_gated:
+                gate_transitions.append(GateTransition(
+                    result.frame_id, time_s, "gate_closed" if gated else "gate_opened",
+                ))
+            previous_gated = gated
+            if result.status == ReadStatus.READ:
+                text = result.text or ""
+                reading = last_target if region == "target_bar" else None
+                read_records.append(ReadRecord(
+                    result.frame_id, result.source_frame_id, text, result.confidence, result.latency_ms, time_s,
+                    target_bar=reading is not None,
+                    name=reading.name if reading is not None else None,
+                    affixes=reading.affixes if reading is not None else (),
+                    unmatched_lines=reading.unmatched if reading is not None else (),
+                ))
         processing_ms.append((end - processing_start) * 1000)
     elapsed = time.perf_counter() - start
     return PhaseMeasurements(
         summarize_phase(completions, processing_ms, elapsed), counts, latencies, over_budget,
-        last_target, last_non_gated_target, status_completions,
+        last_target, last_non_gated_target, status_completions, read_records, gate_transitions, region,
     )
 
 
@@ -192,6 +241,85 @@ def report_phase(name: str, measurements: PhaseMeasurements, ocr_on: bool) -> No
               f"{measurements.last_non_gated_target if measurements.last_non_gated_target is not None else 'n/a'}")
 
 
+def _display_text(text: str) -> str:
+    if len(text) > DISPLAY_STRING_LIMIT:
+        return text[:DISPLAY_STRING_LIMIT - len("...")] + "..."
+    return text
+
+
+def _report_counter(label: str, counts: Counter[str], show_top: int) -> None:
+    print(f"  {label} ({len(counts)} distinct):")
+    for text, count in counts.most_common(show_top):
+        display = _display_text(text)
+        if label == "Raw text":
+            if not text:
+                display = "<empty>"
+                tag = ""
+            else:
+                display = repr(display)
+                tag = " [no letters]" if not any(character.isalpha() for character in text) else ""
+        else:
+            display = repr(display)
+            tag = ""
+        print(f"    {count}x {display}{tag}")
+    omitted = len(counts) - min(len(counts), show_top)
+    if omitted:
+        print(f"    ... {omitted} more omitted")
+
+
+def report_read_summary(measurements: PhaseMeasurements, show_top: int = DEFAULT_SHOW_TOP) -> None:
+    reads = measurements.read_records
+    empty_count = sum(record.text == "" for record in reads)
+    print(f"\nREAD summary: {len(reads)} reads; {empty_count} empty")
+    raw_counts = Counter(record.text for record in reads)
+    _report_counter("Raw text", raw_counts, show_top)
+    if measurements.region == "target_bar":
+        name_counts = Counter(record.name for record in reads if record.name is not None)
+        unmatched_counts = Counter(line for record in reads for line in record.unmatched_lines)
+        _report_counter("Parsed names", name_counts, show_top)
+        _report_counter("Unmatched lines", unmatched_counts, show_top)
+    print("  Gate transitions:")
+    for transition in measurements.gate_transitions[:GATE_TRANSITION_DISPLAY_LIMIT]:
+        print(f"    t={transition.time_s:.2f} s frame {transition.frame_id} {transition.event}")
+    omitted = max(0, len(measurements.gate_transitions) - GATE_TRANSITION_DISPLAY_LIMIT)
+    if omitted:
+        print(f"    ... {omitted} more omitted")
+    elif not measurements.gate_transitions:
+        print("    (none)")
+
+
+def write_read_log(path: Path, measurements: PhaseMeasurements) -> None:
+    records: list[tuple[float, dict[str, object]]] = []
+    for read in measurements.read_records:
+        record: dict[str, object] = {
+            "kind": "read",
+            "frame_id": read.frame_id,
+            "source_frame_id": read.source_frame_id,
+            "text": read.text,
+            "confidence": read.confidence,
+            "latency_ms": read.latency_ms,
+            "time_s": read.time_s,
+            "phase": "ocr_on",
+        }
+        if read.target_bar:
+            record.update({
+                "name": read.name,
+                "affixes": list(read.affixes),
+                "unmatched_lines": list(read.unmatched_lines),
+            })
+        records.append((read.time_s, record))
+    for transition in measurements.gate_transitions:
+        records.append((transition.time_s, {
+            "kind": "gate",
+            "frame_id": transition.frame_id,
+            "time_s": transition.time_s,
+            "event": transition.event,
+        }))
+    with path.open("x", encoding="utf-8") as log_file:
+        for _, record in sorted(records, key=lambda item: item[0]):
+            log_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 def positive_seconds(value: str) -> float:
     try:
         seconds = float(value)
@@ -209,7 +337,14 @@ def main() -> int:
     parser.add_argument("--config-dir", type=Path, default=REPO_ROOT / "configs")
     parser.add_argument("--season", default=None, help="Defaults to hardware.yaml active_season")
     parser.add_argument("--no-gate", action="store_true", help="Disable presence gates for an ungated comparison")
+    parser.add_argument("--show-top", type=int, default=DEFAULT_SHOW_TOP,
+                        help="Number of distinct values to show in the READ summary")
+    parser.add_argument("--log-reads", type=Path, default=None, help="Write OCR-on reads and gate transitions as JSONL")
     args = parser.parse_args()
+    if args.show_top < MIN_SHOW_TOP:
+        parser.error("--show-top must be a positive integer")
+    if args.log_reads is not None and args.log_reads.exists():
+        raise FileExistsError(f"refusing to overwrite existing read log: {args.log_reads}")
 
     hardware = load_hardware_config(args.config_dir)
     season = args.season or str(hardware["active_season"])
@@ -258,8 +393,11 @@ def main() -> int:
         on = measure_phase(capture, updater, args.seconds, args.region, reader, affixes, latest_state)
     finally:
         capture.close()
+    if args.log_reads is not None:
+        write_read_log(args.log_reads, on)
     report_phase("OCR off", off, False)
     report_phase("OCR on", on, True)
+    report_read_summary(on, args.show_top)
     print("These measurements omit BotLoop, navigation processing and output; validate acceptance with the real loop.")
     return 0
 
