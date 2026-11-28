@@ -266,14 +266,18 @@ Schemas are specified as key tables. All files are YAML. All keys snake_case. Th
   - `character_moving: bool`, `character_moving_frame_id: int` (origin of the reading)
   - `character_moving_raw: bool = False`
   - `nav_arrows: list[Detection]`, `nav_arrows_frame_id: int | None` (origin; None until first inference)
-  - Future stubs (declared now, always default/False until their detectors exist): `enemy_present: bool = False`, `screen_mode: str = "hud"`.
+  - `screen_mode: str = "UNKNOWN"`, `screen_mode_frame_id: int | None = None` (origin of the latest screen-mode inference; None until first inference), `mounted: bool = False` (true only when the committed mode is IN_WORLD and the matched evidence includes a configured mounted-evidence name).
+  - Future stub: `enemy_present: bool = False`.
+  - Reserved, not built: `menu_tab` belongs to the GameState sub-state ADR (item E), not the coarse screen-mode classifier.
   - Helper: `staleness(self, field_frame_id: int) -> int` returning `self.frame_id - field_frame_id`.
-- **Complexity:** L. **Acceptance (unit test):** construction, immutability, staleness math.
+  - Screen-mode readings are at least 6 frames old relative to action effects (3 capture + 3 action); use `screen_mode_frame_id` to account for additional staleness.
+- **Status:** Screen-mode state fields and updater wiring are pending; the classifier and detector configuration exist.
+- **Complexity:** L. **Acceptance (unit test):** construction, immutability, staleness math, mode origin and mounted derivation.
 
 ### F-GS-2 — StateDiff (`src/d4_bot/state.py`)
 
 - **Purpose:** Edge detection between consecutive snapshots — the replacement for game_bot's events.
-- **Surface (spec):** `diff(prev: GameState | None, curr: GameState) -> StateDiff` with boolean fields named after the old events where meaningful: `movement_started`, `movement_stopped`, `nav_guide_appeared`, `nav_guide_lost`, `enemy_appeared` (future-live). `prev=None` yields all-False.
+- **Surface (spec):** `diff(prev: GameState | None, curr: GameState) -> StateDiff` with boolean fields named after the old events where meaningful: `movement_started`, `movement_stopped`, `nav_guide_appeared`, `nav_guide_lost`, `enemy_appeared` (future-live), `screen_mode_changed` (previous and current modes differ), and `death_entered` (current mode is DEATH and previous mode was not). `prev=None` yields all-False. The screen-mode flags are pending state wiring.
 - **Complexity:** L. **Acceptance (unit test):** table-driven edges.
 
 ### F-GS-3 — GameStateUpdater (`src/d4_bot/state.py`)
@@ -372,39 +376,36 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Measured census readings:** healthy globes read 0.98–1.0; the low-health sequence read 0.91, 0.86, 0.63, 0.41, 0.35. HUD-hidden death-transition, death-screen and map frames returned `liquid_found: False`.
 - **Outputs:**
   - `health_fill_fraction: float | None` — normalized fill estimate, or `None` when no liquid is found.
-  - `health_low: bool` — deferred: needs screen mode before a safe threshold verdict can be produced.
+  - `health_low: bool` — deferred: the screen-mode-aware threshold verdict and policy are not yet wired.
   - `health_fill_frame_id: int | None` — origin frame for latency-aware decision gating.
   - `health_liquid_found: bool` (`liquid_found` on the detector result) — whether a qualifying liquid run was found.
 - **Known limits:**
-  - `liquid_found: False` is ambiguous between a drained globe and a hidden HUD. Resolve later with screen mode: skill bar present and no liquid means approximately 0.0; otherwise the reading is occluded. An occluded reading must never trigger a potion.
+  - `liquid_found: False` is ambiguous between a drained globe and a hidden HUD. ADR-027 resolves the policy using screen mode: IN_WORLD and no liquid means approximately 0.0; otherwise the reading is occluded. The health verdict integration is not yet implemented; an occluded reading must never trigger a potion.
+  - Helltide veins were confirmed harmless to the measurement. `empty_row` remains an estimate until a near-empty globe is captured.
   - The potion threshold (approximately 0.60) is config data and unvalidated. Torment X drains approximately 90% to 30% in approximately 2 seconds, then death follows within 0.25 seconds.
   - Detector cadence must be at most 4 frames. Consumers must treat the reading as at least 6 frames old (3 capture + 3 action) and use `health_fill_frame_id` for staleness.
   - Census samples are 0.25 seconds apart; drain timing between samples is not validated.
   - The legacy meniscus-highlight method (HSV V>=108, S<=149, first hit row, motion gated) is rejected: it read 1 on healthy globes.
 - **Do-NOT guardrails:** no potion emission in detector code, no hardcoded thresholds in Python, no full-screen processing.
 - **Complexity:** L–M.
-- **Acceptance (live):** during controlled damage intake and healing, `health_fill_fraction` tracks visible globe depletion/refill; a missing liquid run remains unknown. `health_low` acceptance is deferred until screen-mode detection and policy are implemented.
+- **Acceptance (live):** during controlled damage intake and healing, `health_fill_fraction` tracks visible globe depletion/refill; the detector returns unknown for a missing liquid run. `health_low` acceptance is deferred until screen-mode state integration and policy are implemented.
 
-### F-DET-6 — Revive-screen detector
+### F-DET-6 — Revive-screen detector (superseded)
 
-- **Purpose:** Detect player-death revive UI and provide an immediate terminal condition for combat (`character_dead`).
-- **Layer:** d4_bot detector wiring (`src/d4_bot/detectors/`) using framework template detection.
-- **Origin:** New for M1 failure-mode handling.
-- **Surface (spec):** `ReviveScreenDetector(config: dict)` implementing the framework detector interface.
-- **Method:** template match on a stable revive-screen element within configured ROI; optional multi-template support for localized or seasonal UI variants.
-- **Runtime config (combat detector YAML):**
-  - `revive_screen_roi: [x, y, w, h]` — named ROI resolved via `rois.yaml`.
-  - `revive_screen_templates: list[str]` — one or more template asset paths.
-  - `revive_screen_threshold: float` — minimum match score.
-  - `revive_screen_hysteresis_ticks: int` — debounce so transient overlays do not false-trigger death.
-  - `revive_screen_cadence: int` — detector cadence.
-- **Outputs:**
-  - `revive_visible: bool` — debounced death-screen presence.
-  - `revive_score: float` — best raw score over active templates.
-  - `revive_frame_id: int` — origin frame for state staleness checks.
-- **Do-NOT guardrails:** no auto-revive behavior in detector; detector only reports state.
-- **Complexity:** L.
-- **Acceptance (live and replay):** revive UI is reliably detected when dead, absent during normal HUD operation, and remains stable under transient combat overlays.
+- **Status:** Superseded by the F-DET-7 DEATH rule (ADR-027); do not build a separate detector. `revive_visible`, where needed, is derived from the committed DEATH mode. Detection does not auto-revive.
+
+### F-DET-7 — Screen-mode classification
+
+- **Purpose:** Provide a conservative screen-mode signal for skills, navigation, combat and health policy (ADR-027).
+- **Layer:** d4_bot YAML and detector wiring over framework `ScreenModeClassifier`; the mechanism accepts ordered named any-of/all-of predicates and is game-agnostic.
+- **Modes and priority:** DEATH > MAP > MENU_OTHER > IN_WORLD > UNKNOWN; the first matching rule wins. LOADING is reserved and currently classifies as UNKNOWN.
+- **Evidence:** DEATH matches the death-banner template; MAP matches the red active map tab by color pixel count; MENU_OTHER requires both LB and RB tab-bar glyph templates; IN_WORLD matches either the gargoyle or horse-corner template. The health globe and HUD label row are not evidence.
+- **Runtime config:** `configs/detectors/screen_mode.yaml` defines rules, evidence, template paths, thresholds, `enter_evaluations: 2`, `cadence: 2` and `mounted_evidence: [horse_corner]`; ROI names resolve via `configs/rois.yaml`. The classifier reports committed mode, raw mode and names of matched evidence. A cadence wrapper caches the result and records `last_inference_frame_id`.
+- **Hysteresis:** One differing raw evaluation immediately revokes the committed mode to UNKNOWN. Entering a new mode requires two consecutive evaluations of that raw mode. Cadence is in frames, not evaluations; skipped frames retain the last result and its origin.
+- **State contract:** `screen_mode` defaults to UNKNOWN; `screen_mode_frame_id` identifies the inference frame. `mounted` is true only for committed IN_WORLD with configured mounted evidence matched. Skills requiring IN_WORLD must emit no inputs otherwise. Account for at least 6 frames of capture and action latency and use the origin frame for additional staleness.
+- **Status:** Classifier, YAML and cadence wrapper are implemented; GameState, skill gating, navigation and health-verdict integration are separate pending changes. `menu_tab` is reserved for the GameState sub-state ADR (item E).
+- **Do-NOT guardrails:** no coordinates or thresholds in Python, no health-globe evidence, no input emission from the detector, and no separate revive detector.
+- **Acceptance:** synthetic frames cover each rule, priority, hysteresis through cadence and config errors; replay census and live validation should cover the modes and mounted transitions, including the as-yet untested mounted-menu case.
 
 ### F-CBT-1 — CombatProcessor state machine
 
@@ -426,7 +427,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
   - Mid-fight health-bar loss shorter than the gate is treated as transient loss/reposition, not kill confirmation.
 - **Failure outcomes:**
   - `combat_timeout` when target presence persists beyond configured engage timeout.
-  - `character_dead` when F-DET-6 reports revive-screen presence beyond hysteresis.
+  - `character_dead` when F-DET-7 reports committed DEATH after entry hysteresis (superseding F-DET-6).
 - **Runtime config (`configs/navigation.yaml` or dedicated combat config):**
   - `combat_engage_timeout_ticks: int`
   - `combat_sweep_step_duration_ms: int`
@@ -511,7 +512,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 | F-DIAG-2 | `diag_detector_tuner.py --detector <name>` | Live view of one detector: raw + debounced output for `roi_motion`, drawn boxes + confidences for `yolo`, pixel counts for `color_match`. Prints current YAML values so tuned numbers can be copied back into config (the tool never writes config). | For `minimap_motion`: standing still shows False, walking shows True, on screen in real time. **Complexity M.** |
 | F-DIAG-3 | `diag_udp_echo.py --command <name>` | Loads buttons.yaml + command registry, fires one named command through `UDPXboxOutput`, prints the payload sent. The button-mapping truth test. | Each nav-milestone command produces the correct visible in-game act. **Complexity L.** |
 | F-DIAG-4 | `capture_icons.py --roi <name> --out <season_dir>` | Grabs cropped template images from live capture on keypress into a season icons folder — the seasonal refresh capture tool (F-CFG-5). | A captured crop is immediately usable by TemplateMatchDetector. **Complexity L.** |
-| F-DIAG-5 | `diag_combat_tuner.py` | Combat-focused live tuner for F-DET-4/F-DET-5/F-DET-6 inputs. Displays configured combat ROIs and per-frame detector telemetry: enemy health-bar presence + score, health-globe fill fraction + low-health verdict, revive-screen presence + score. Provides hotkey-adjustable thresholds/hysteresis for live experimentation and prints copy-ready YAML fragments; never writes config files directly. | In a live combat scene, operator can tune bar/globe/revive thresholds until outputs are stable (no idle flicker, responsive under combat effects), then paste emitted YAML into detector configs and reproduce the same behavior on a replay clip. **Complexity M.** |
+| F-DIAG-5 | `diag_combat_tuner.py` | Combat-focused live tuner for F-DET-4/F-DET-5/F-DET-7 inputs. Displays configured combat ROIs and detector telemetry: enemy health-bar presence + score, health-globe fill fraction + low-health verdict, screen mode and death evidence. Provides hotkey-adjustable thresholds/hysteresis for live experimentation and prints copy-ready YAML fragments; never writes config files directly. | In a live combat scene, operator can tune bar/globe/screen-mode thresholds until outputs are stable (no idle flicker, responsive under combat effects), then paste emitted YAML into detector configs and reproduce the same behavior on a replay clip. **Complexity M.** |
 | F-DIAG-6 | `diag_list_capture_devices.py` | Prints `list_capture_devices("dshow")` (index, name, path) and, if `hardware.yaml` is present, marks which device `capture.device_name` resolves to, or states 0 / multiple matches. | Output matches Device Manager; marked device is the GC573. **Complexity L.** |
 
 Shared guardrail for all diagnostics: read-only with respect to configs; no controller output except F-DIAG-3's single explicit command; safe to run while the game sits idle.

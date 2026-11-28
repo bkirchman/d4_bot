@@ -702,3 +702,51 @@ ADR-022 also banked that nothing verifies the loop actually runs at the configur
 - **pygrabber for enumeration.** Pure Python, but returns names only and relies on its list order matching OpenCV's indices. `cv2_enumerate_cameras` returns the OpenCV index directly with name and path. Kept as the fallback if Application Control ever blocks the compiled package.
 - **Match on device path instead of name.** Most stable identifier, but unreadable in config and unnecessary with one GC573. Logged, not required.
 - **Fall back to index on name miss.** Rejected: reintroduces the silent wrong-device failure.
+
+### ADR-027 — Screen mode is classified from measured HUD evidence with asymmetric hysteresis; UNKNOWN is first-class
+
+**Date:** 2026-11-25; revised 2026-11-28 after the menu/mounted/town/loading census.
+**Status:** Accepted (framework mechanism implemented in bot_framework `13e1f47`; d4_bot wiring in progress).
+**Evidence:** `frames/census/*` (1920×1080), all folders replayed through the rule set on 2026-11-28.
+
+**Context.** Skills and detectors (health globe, nav, combat) need to know whether inputs are safe: in the world, on the map, in a menu, dead, or somewhere unknown. `GameState.screen_mode` was a never-written stub (`"hud"`). The health globe cannot distinguish a drained globe from a hidden HUD without it (F-DET-5 limits). Legacy game_bot keyed in-world on the corner gargoyle figure (a horse when mounted) with a HorseActive fallback.
+
+First-draft evidence failed in two places: inventory and skills menus leave the bottom-left HUD corner visible, so the gargoyle matched 1.00 and the draft classified menus as IN_WORLD; mounted frames match the gargoyle at only ~0.25.
+
+**Decision.**
+1. Modes: IN_WORLD, MAP, MENU_OTHER, DEATH and UNKNOWN ship now. LOADING stays reserved (loading classifies as UNKNOWN). Priority: DEATH > MAP > MENU_OTHER > IN_WORLD > UNKNOWN.
+2. Evidence is measured; template scores use `TM_CCOEFF_NORMED`:
+   - IN_WORLD = any of the gargoyle template (search ROI x100 y966 w74 h65; 1.00 on foot including town, ~0.22–0.31 mounted/map/death/loading) and the horse-corner template (same search ROI; from mounted_riding frame 150, source crop x112 y978 50×41; 1.00 mounted, ≤0.41 elsewhere).
+   - MENU_OTHER = all of the LB glyph (search x1480 y8 w90 h50) and RB glyph (search x1845 y8 w75 h50), the bracket glyphs of the side-panel tab bar (36×26 templates; 1.00 in inventory and skills, ≤0.48 elsewhere).
+   - DEATH = "YOU HAVE DIED" banner template (search x730 y145 w450 h90; 0.97 vs ≤0.19).
+   - MAP = red active "MAP" tab, color fraction in x675 y15 w105 h35 (0.70 vs ≤0.19).
+   - Dropped: the HUD label row "Y RB LT RT A X". It varies 0.45–0.98 by zone, ~0.80 in menus, and adds nothing the other rules do not cover. The health globe is not evidence.
+3. Asymmetric hysteresis: leaving the current mode is immediate: one evaluation whose raw mode differs drops the mode to UNKNOWN. A new mode is entered only after `enter_evaluations` (2) consecutive evaluations of the same raw mode. A false IN_WORLD sends inputs into a menu or death screen; a false UNKNOWN costs a short pause.
+4. Cadence: 2. IN_WORLD is revoked within about 2 frames plus the 3-frame capture lag; entry takes about 4 frames plus lag.
+5. Mechanism vs data: bot_framework `ScreenModeClassifier` (ordered rules of named predicates, any-of/all-of, hysteresis, default UNKNOWN, reports matched evidence) knows no mode names. d4_bot supplies names, order, templates, ROIs, thresholds and cadence as YAML data.
+6. Mounted is `GameState.mounted`, derived from configured `mounted_evidence` (`["horse_corner"]`) only when `screen_mode == IN_WORLD`. It is not a mode.
+7. F-DET-6 (revive screen) is superseded by the DEATH rule; `revive_visible` is derived.
+8. Gating rule: skills requiring IN_WORLD emit no inputs unless `screen_mode == IN_WORLD`. Navigation wiring is now unblocked by mounted evidence but is a separate change.
+9. GameState: `screen_mode` defaults to `"UNKNOWN"`; add `screen_mode_frame_id`, `mounted`; StateDiff gains `screen_mode_changed`, `death_entered`.
+10. Reserved, not built: `GameState.menu_tab` (which side-panel screen is open). The tab bar highlights the active tab in red: highlight x center ~1566 (Character) and ~1678 (Skills) on the 1920×1080 frame; the Character screen also shows a "CHARACTER" header. Measured on one valid inventory frame and a stable skills run only. This belongs to the GameState sub-state ADR (item E); `screen_mode` stays coarse. Legacy CharacterInterface/tab icon JPGs are unreachable (author's drive) and, per the grow-on-demand rule, would be re-captured.
+
+**Replay results (2026-11-28, cadence-1 replay with hysteresis 2).**
+- `death_screen`: DEATH throughout. `map_*`: MAP. `menu_skills`: MENU_OTHER (30/30); `menu_inventory`: MENU_OTHER 29, IN_WORLD 1 (menu closing).
+- `town_idle`, `elite_targeted`, `world_boss`, `helltide_*`: IN_WORLD throughout.
+- `mounted_riding`: 46 of 52 IN_WORLD frames flagged mounted; 7 UNKNOWN around mount/dismount transitions.
+- `loading_teleport`: IN_WORLD > UNKNOWN (about 5.5 s) > IN_WORLD.
+- `low_health`: IN_WORLD > UNKNOWN > DEATH. `low_health_dense`: UNKNOWN (about 2.5 s, whole bottom HUD hidden during the death animation) then DEATH.
+- Untested: opening a menu while mounted; the dismount transition in detail.
+
+**Consequences.**
+- Anything reading `screen_mode` fails safe by default.
+- The `health_low` verdict can now be specified: IN_WORLD present + no liquid => about 0.0; otherwise occluded; never potion on occluded.
+- During the death animation (about 2.5 s) the mode is UNKNOWN, so no potion can fire and none is needed.
+- Templates are season-sensitive; they live under `configs/templates/screen_mode/` with the same seasonal-override mechanism as other templates.
+
+**Alternatives considered.**
+- **Symmetric 2-frame hysteresis.** Rejected: holds IN_WORLD after the HUD disappears.
+- **Health globe as IN_WORLD evidence.** Rejected: breaks at near-zero health.
+- **HUD label row as evidence.** Rejected: zone-dependent, with no discriminating power vs menus.
+- **Separate revive-screen detector.** Rejected: duplicates the DEATH rule.
+- **Per-screen menu modes in screen_mode.** Rejected: multiplies modes; menu identity is a sub-state.
