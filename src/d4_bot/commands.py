@@ -8,6 +8,9 @@ import yaml
 from framework.contrib.content_loops import CommandRegistry
 
 
+REQUIRED_COMMAND_KEYS = ("type", "duration_ms")
+
+
 def load_buttons_config(path: str | Path) -> dict[str, dict[str, Any]]:
     config_path = Path(path)
     if not config_path.exists():
@@ -31,23 +34,8 @@ def build_command_registry(buttons_config: dict[str, dict[str, Any]]) -> Command
     registry = CommandRegistry()
 
     for command_name, command in buttons_config.items():
-        _validate_required_key(command_name, command, "type")
+        _validate_required_keys(command_name, command)
         command_type = command["type"]
-
-        if command_type == "button_state":
-            _validate_required_key(command_name, command, "index")
-            _validate_required_key(command_name, command, "pressed")
-            index = command["index"]
-            pressed = command["pressed"]
-            if isinstance(index, bool) or not isinstance(index, int):
-                raise ValueError(f"buttons config command '{command_name}' key 'index' must be an integer")
-            if not isinstance(pressed, bool):
-                raise ValueError(f"buttons config command '{command_name}' key 'pressed' must be a bool")
-            payload = {f"button_{index}": int(pressed)}
-            registry.register(command_name, _payload_factory(payload))
-            continue
-
-        _validate_required_key(command_name, command, "duration_ms")
 
         if command_type == "button_duration":
             _validate_required_key(command_name, command, "index")
@@ -110,7 +98,7 @@ def build_command_registry(buttons_config: dict[str, dict[str, Any]]) -> Command
 
         raise ValueError(
             f"buttons config command '{command_name}' has unsupported type '{command_type}'. "
-            "Supported types: button_state, button_duration, hat_duration, move_duration, trigger_duration"
+            "Supported types: button_duration, hat_duration, move_duration, trigger_duration"
         )
 
     return registry
@@ -121,6 +109,11 @@ def _payload_factory(payload: dict[str, Any]) -> Callable[[], dict[str, Any]]:
         return dict(payload)
 
     return _factory
+
+
+def _validate_required_keys(command_name: str, command: dict[str, Any]) -> None:
+    for key in REQUIRED_COMMAND_KEYS:
+        _validate_required_key(command_name, command, key)
 
 
 def _validate_required_key(command_name: str, command: dict[str, Any], key: str) -> None:

@@ -10,8 +10,7 @@ import yaml
 
 @dataclass(frozen=True, slots=True)
 class SustainSpec:
-    hold: str
-    release: str
+    command: str
     refresh_ticks: int
 
 
@@ -95,17 +94,17 @@ def load_combat_loadout(path: str | Path, registry_names: Collection[str]) -> Co
     sustain_value = loaded.get("sustain")
     if sustain_value is not None:
         sustain_map = _mapping(sustain_value, loadout_path, "sustain")
-        for key in ("hold", "release", "refresh_ticks"):
+        for key in sustain_map:
+            if key not in {"command", "refresh_ticks"}:
+                raise _fail(loadout_path, f"sustain.{key}", "unknown key")
+        for key in ("command", "refresh_ticks"):
             if key not in sustain_map:
                 raise _fail(loadout_path, f"sustain.{key}", "is required")
-        hold = _command(sustain_map["hold"], loadout_path, "sustain.hold", registry_names)
-        release = _command(sustain_map["release"], loadout_path, "sustain.release", registry_names)
-        if hold == release:
-            raise _fail(loadout_path, "sustain.hold/release", "must refer to different commands")
+        command = _command(sustain_map["command"], loadout_path, "sustain.command", registry_names)
         refresh_ticks = _positive_int(
             sustain_map["refresh_ticks"], loadout_path, "sustain.refresh_ticks", allow_zero=False,
         )
-        sustain = SustainSpec(hold, release, refresh_ticks)
+        sustain = SustainSpec(command, refresh_ticks)
 
     potion = None
     potion_value = loaded.get("potion")

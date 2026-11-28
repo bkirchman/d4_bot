@@ -21,28 +21,20 @@ REGISTRY_NAMES = set(load_buttons_config(BUTTONS_PATH))
 
 
 @pytest.mark.parametrize(
-    ("pressed", "expected"),
-    [(True, {"button_1": 1}), (False, {"button_1": 0})],
-)
-def test_button_state_payload_has_no_duration(pressed: bool, expected: dict[str, int]) -> None:
-    registry = build_command_registry({
-        "state": {"type": "button_state", "index": 1, "pressed": pressed},
-    })
-    assert registry.get("state")() == expected
-
-
-@pytest.mark.parametrize(
-    ("command", "message"),
+    "command",
     [
-        ({"type": "button_state", "pressed": True}, "missing required key 'index'"),
-        ({"type": "button_state", "index": 1}, "missing required key 'pressed'"),
-        ({"type": "button_state", "index": 1, "pressed": 1}, "pressed' must be a bool"),
-        ({"type": "button_state", "index": True, "pressed": True}, "index' must be an integer"),
+        {},
+        {"duration_ms": 80},
     ],
 )
-def test_button_state_rejects_missing_or_invalid_values(command: dict, message: str) -> None:
-    with pytest.raises(ValueError, match=message):
-        build_command_registry({"state": command})
+def test_commands_require_type_before_duration(command: dict) -> None:
+    with pytest.raises(ValueError, match="missing required key 'type'"):
+        build_command_registry({"command": command})
+
+
+def test_unknown_command_type_lists_only_self_releasing_types() -> None:
+    with pytest.raises(ValueError, match="Supported types: button_duration, hat_duration, move_duration, trigger_duration"):
+        build_command_registry({"command": {"type": "unsupported", "duration_ms": 80}})
 
 
 @pytest.mark.parametrize(
@@ -63,7 +55,8 @@ def test_existing_command_types_still_require_duration(command: dict) -> None:
 def test_real_button_config_builds_commands_and_preserves_existing_payloads() -> None:
     config = load_buttons_config(BUTTONS_PATH)
     registry = build_command_registry(config)
-    assert {"hold_a", "release_a", "press_x", "press_y", "press_lb", "press_rb"} <= set(config)
+    assert {"sustain_a", "press_x", "press_y", "press_lb", "press_rb"} <= set(config)
+    assert "hold_a" not in config and "release_a" not in config
     assert all(name in registry for name in config)
     assert registry.get("press_a")() == {"button_1": 1, "button_1_duration": 80}
     assert registry.get("press_b")() == {"button_2": 1, "button_2_duration": 80}
@@ -71,6 +64,9 @@ def test_real_button_config_builds_commands_and_preserves_existing_payloads() ->
     assert registry.get("move_nav_burst")() == {
         "move_x": 0, "move_y": -100, "move_duration": 400,
     }
+    payload = registry.get("sustain_a")()
+    assert payload == {"button_1": 1, "button_1_duration": 500}
+    assert isinstance(payload["button_1_duration"], int) and payload["button_1_duration"] > 0
 
 
 def test_real_combat_loadout_loads_against_button_registry() -> None:
@@ -80,8 +76,8 @@ def test_real_combat_loadout_loads_against_button_registry() -> None:
     assert loadout.opener == ("press_rb",)
     assert loadout.engage == ("press_left_trigger",)
     assert loadout.sustain is not None
-    assert (loadout.sustain.hold, loadout.sustain.release, loadout.sustain.refresh_ticks) == (
-        "hold_a", "release_a", 60,
+    assert (loadout.sustain.command, loadout.sustain.refresh_ticks) == (
+        "sustain_a", 15,
     )
     assert loadout.potion is not None and loadout.potion.command == "press_lb"
     assert loadout.rotation == ()
@@ -99,8 +95,7 @@ def _base_loadout() -> dict:
         "opener": [],
         "engage": [],
         "sustain": {
-            "hold": "hold_a",
-            "release": "release_a",
+            "command": "sustain_a",
             "refresh_ticks": 1,
         },
         "potion": {"command": "press_lb"},
@@ -113,8 +108,7 @@ def _base_loadout() -> dict:
     [
         ("opener", ["missing"]),
         ("engage", ["missing"]),
-        ("sustain", {"hold": "missing", "release": "release_a", "refresh_ticks": 1}),
-        ("sustain", {"hold": "hold_a", "release": "missing", "refresh_ticks": 1}),
+        ("sustain", {"command": "missing", "refresh_ticks": 1}),
         ("potion", {"command": "missing"}),
         ("rotation", [{"command": "missing", "delay_ticks": 0, "gate": "none"}]),
     ],
@@ -134,10 +128,19 @@ def test_loadout_rejects_invalid_sustain_refresh_ticks(tmp_path: Path, value: ob
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 
-def test_loadout_rejects_equal_sustain_commands(tmp_path: Path) -> None:
+@pytest.mark.parametrize("key", ["hold", "release", "unknown"])
+def test_loadout_rejects_old_or_unknown_sustain_keys(tmp_path: Path, key: str) -> None:
     data = _base_loadout()
-    data["sustain"]["release"] = data["sustain"]["hold"]
-    with pytest.raises(ValueError, match="sustain.hold/release"):
+    data["sustain"][key] = "sustain_a"
+    with pytest.raises(ValueError, match=f"sustain.{key}: unknown key"):
+        load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
+
+
+@pytest.mark.parametrize("key", ["command", "refresh_ticks"])
+def test_loadout_rejects_missing_sustain_keys(tmp_path: Path, key: str) -> None:
+    data = _base_loadout()
+    del data["sustain"][key]
+    with pytest.raises(ValueError, match=f"sustain.{key}: is required"):
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 

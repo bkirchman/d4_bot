@@ -2,9 +2,8 @@ name: blazing_scream_warlock
 opener: [press_rb]
 engage: [press_left_trigger]
 sustain:
-  hold: hold_a
-  release: release_a
-  refresh_ticks: 60 # PLACEHOLDER: re-send hold periodically so a dropped packet cannot silently end the fire; tuned live
+  command: sustain_a
+  refresh_ticks: 15 # PLACEHOLDER: re-send period in ticks; processor requires refresh period <= half the command's press duration; tuned live
 potion:
   command: press_lb
 rotation: []
