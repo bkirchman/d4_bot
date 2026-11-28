@@ -24,11 +24,13 @@ from framework.interfaces import CaptureSource
 
 from d4_bot.capture import build_capture, load_hardware_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
+from d4_bot.detectors.bordered_bar import CadencedBorderedBarDetector
 from d4_bot.health import load_health_config
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.text import (
     TargetBarReading,
     VocabularyMatcher,
+    build_text_gates,
     build_text_reader,
     load_text_config,
     load_vocabulary,
@@ -105,6 +107,8 @@ class PhaseMeasurements:
     latencies_ms: list[float]
     over_budget: int
     last_target: TargetBarReading | None
+    last_non_gated_target: TargetBarReading | None
+    status_completions: list[tuple[float, ReadStatus]]
 
 
 def measure_phase(
@@ -122,6 +126,8 @@ def measure_phase(
     latencies: list[float] = []
     over_budget = 0
     last_target = None
+    last_non_gated_target = None
+    status_completions: list[tuple[float, ReadStatus]] = []
     start = time.perf_counter()
     while time.perf_counter() - start < seconds:
         frame = capture.get_frame()
@@ -135,11 +141,18 @@ def measure_phase(
             over_budget += int(result.over_budget)
             if region == "target_bar":
                 last_target = parse_target_bar(result, affixes)
+                if result.status != ReadStatus.GATED:
+                    last_non_gated_target = last_target
         end = time.perf_counter()
         completions.append(end - start)
+        if reader is not None:
+            status_completions.append((end - start, result.status))
         processing_ms.append((end - processing_start) * 1000)
     elapsed = time.perf_counter() - start
-    return PhaseMeasurements(summarize_phase(completions, processing_ms, elapsed), counts, latencies, over_budget, last_target)
+    return PhaseMeasurements(
+        summarize_phase(completions, processing_ms, elapsed), counts, latencies, over_budget,
+        last_target, last_non_gated_target, status_completions,
+    )
 
 
 def _format_ms(value: float | None) -> str:
@@ -149,9 +162,19 @@ def _format_ms(value: float | None) -> str:
 def report_phase(name: str, measurements: PhaseMeasurements, ocr_on: bool) -> None:
     summary = measurements.summary
     print(f"\n{name}: {summary.frames} frames in {summary.elapsed:.2f} s; average {summary.average_fps:.2f} fps")
+    status_index = 0
     for window in summary.windows:
         label = "5s" if window.full else "partial"
         print(f"  {window.start:.2f}-{window.end:.2f} s ({label}): {window.fps:.2f} fps")
+        if ocr_on:
+            window_counts: Counter[ReadStatus] = Counter()
+            while status_index < len(measurements.status_completions):
+                completed, status = measurements.status_completions[status_index]
+                if completed >= window.end and window.end != summary.elapsed:
+                    break
+                window_counts[status] += 1
+                status_index += 1
+            print(f"    OCR window: GATED={window_counts[ReadStatus.GATED]}, READ={window_counts[ReadStatus.READ]}")
     print(f"  frame interval p95: {_format_ms(summary.interval_p95_ms)}")
     print(f"  processing p95 (excluding capture): {_format_ms(summary.processing_p95_ms)}")
     full_windows = [window for window in summary.windows if window.full]
@@ -165,6 +188,8 @@ def report_phase(name: str, measurements: PhaseMeasurements, ocr_on: bool) -> No
               f"p95: {_format_ms(percentile(latencies, 95) if latencies else None)}")
         print(f"  over budget: {measurements.over_budget}")
         print(f"  last parsed target bar: {measurements.last_target if measurements.last_target is not None else 'n/a'}")
+        print(f"  last non-gated parsed target bar: "
+              f"{measurements.last_non_gated_target if measurements.last_non_gated_target is not None else 'n/a'}")
 
 
 def positive_seconds(value: str) -> float:
@@ -183,6 +208,7 @@ def main() -> int:
     parser.add_argument("--region", default="target_bar")
     parser.add_argument("--config-dir", type=Path, default=REPO_ROOT / "configs")
     parser.add_argument("--season", default=None, help="Defaults to hardware.yaml active_season")
+    parser.add_argument("--no-gate", action="store_true", help="Disable presence gates for an ungated comparison")
     args = parser.parse_args()
 
     hardware = load_hardware_config(args.config_dir)
@@ -210,9 +236,14 @@ def main() -> int:
     detectors = build_detectors(args.config_dir / "detectors", rois, load_season_overrides(args.config_dir, season))
     if "nav_arrow" not in detectors:
         raise ValueError("nav_arrow detector is required for the live OCR measurement")
+    if not args.no_gate and args.region == "target_bar" and args.region in text_config.gates:
+        if not isinstance(detectors.get("target_bar_presence"), CadencedBorderedBarDetector):
+            raise ValueError("target_bar_presence detector is required for the target bar presence gate")
     updater = GameStateUpdater(detectors, load_health_config(args.config_dir, season))
     latest_state: list[GameState | None] = [None]
-    reader = build_text_reader(text_config, engine, suppress=make_health_suppressor(lambda: latest_state[0]))
+    state_provider = lambda: latest_state[0]
+    gates = None if args.no_gate else build_text_gates(text_config, state_provider)
+    reader = build_text_reader(text_config, engine, suppress=make_health_suppressor(state_provider), gates=gates)
     print("Live capture measurement (not replay); no inputs will be sent.")
     print("OCR is at least 3 capture frames old when read; actions add 3 more frames, and cached results may be older.")
     print(f"Season={season}; region={args.region}; each phase={args.seconds:.2f} s; warmup completed before timing.")
