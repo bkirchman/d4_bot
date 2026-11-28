@@ -1,20 +1,28 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
 from framework.contrib.config import load_layered_config
 from framework.contrib.content_loops import DetectorRegistry
-from framework.contrib.detection import ColorMatchDetector, FillLevelDetector, RoiMotionDetector, TemplateMatchDetector
+from framework.contrib.detection import (
+    ColorMatchDetector,
+    FillLevelDetector,
+    ModeRule,
+    RoiMotionDetector,
+    ScreenModeClassifier,
+    TemplateMatchDetector,
+)
 from framework.contrib.ml import YoloDetector
 
 from .minimap_pin import MinimapPinDetector
 from .fill_level import CadencedFillLevelDetector
+from .screen_mode import CadencedScreenModeDetector
 
 
-SUPPORTED_DETECTOR_TYPES = ("yolo", "roi_motion", "color_match", "template_match", "fill_level")
+SUPPORTED_DETECTOR_TYPES = ("yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode")
 
 
 def build_detectors(
@@ -42,6 +50,13 @@ def build_detectors(
                 f"detector config '{cfg_path}' has unsupported type '{detector_type}'. "
                 f"Supported types: {', '.join(SUPPORTED_DETECTOR_TYPES)}"
             )
+
+        if detector_type == "screen_mode":
+            cadence_value = _require_key(cfg, "cadence", cfg_path)
+            if not isinstance(cadence_value, int) or isinstance(cadence_value, bool):
+                raise ValueError(f"config '{cfg_path}' cadence must be an integer")
+            detectors[detector_name] = _build_screen_mode(cfg, rois, cfg_path, config_dir, cadence_value)
+            continue
 
         roi = _resolve_roi(cfg, rois, cfg_path)
         cadence = int(cfg.get("cadence", 1))
@@ -137,12 +152,88 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector.update(frame).pin_visible)
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
+        elif isinstance(detector, CadencedScreenModeDetector):
+            continue
         elif hasattr(detector, "update") and callable(getattr(detector, "update")):
             registry.register(name, getattr(detector, "update"))
         else:
             registry.register(name, detector)  # type: ignore[arg-type]
 
     return registry
+
+
+def _build_screen_mode(
+    cfg: dict[str, Any],
+    rois: dict[str, tuple[int, int, int, int]],
+    cfg_path: Path,
+    config_dir: Path,
+    cadence: int,
+) -> CadencedScreenModeDetector:
+    evidence_cfg = _require_key(cfg, "evidence", cfg_path)
+    if not isinstance(evidence_cfg, dict) or not evidence_cfg:
+        raise ValueError(f"config '{cfg_path}' evidence must be a non-empty mapping")
+    evidence: dict[str, Callable[[Any], bool]] = {}
+    for name, spec in evidence_cfg.items():
+        if not isinstance(name, str) or not name or not isinstance(spec, dict):
+            raise ValueError(f"config '{cfg_path}' evidence entries must be named mappings")
+        roi = _resolve_roi(spec, rois, cfg_path)
+        if roi is None:
+            raise ValueError(f"config '{cfg_path}' evidence '{name}' missing required key 'roi'")
+        evidence_type = _require_key(spec, "type", cfg_path)
+        if evidence_type == "template_match":
+            template_path = Path(str(_require_key(spec, "template", cfg_path)))
+            if not template_path.is_absolute():
+                template_path = config_dir.parent / template_path
+            evidence[name] = TemplateMatchDetector(
+                template=_load_template(template_path),
+                roi=_to_template_roi(roi),
+                threshold=float(_require_key(spec, "threshold", cfg_path)),
+            )
+        elif evidence_type == "color_match":
+            hue_range = _require_key(spec, "hue_range", cfg_path)
+            if not isinstance(hue_range, list) or len(hue_range) != 2:
+                raise ValueError(f"config '{cfg_path}' evidence '{name}' hue_range must contain two values")
+            evidence[name] = ColorMatchDetector(
+                hue_range=(int(hue_range[0]), int(hue_range[1])),
+                saturation_min=int(_require_key(spec, "saturation_min", cfg_path)),
+                value_min=int(_require_key(spec, "value_min", cfg_path)),
+                pixel_threshold=int(_require_key(spec, "pixel_threshold", cfg_path)),
+                roi=roi,
+            )
+        else:
+            raise ValueError(f"config '{cfg_path}' evidence '{name}' has unsupported type '{evidence_type}'")
+
+    rules_cfg = _require_key(cfg, "rules", cfg_path)
+    if not isinstance(rules_cfg, list) or not rules_cfg:
+        raise ValueError(f"config '{cfg_path}' rules must be a non-empty list")
+    rules: list[ModeRule] = []
+    for rule in rules_cfg:
+        if not isinstance(rule, dict):
+            raise ValueError(f"config '{cfg_path}' rules must contain mappings")
+        groups: list[tuple[tuple[str, Callable[[Any], bool]], ...]] = []
+        for key in ("any_of", "all_of"):
+            names = rule.get(key, [])
+            if not isinstance(names, list) or any(not isinstance(name, str) or not name for name in names):
+                raise ValueError(f"config '{cfg_path}' rule {key} must be a list of evidence names")
+            for name in names:
+                if name not in evidence:
+                    raise ValueError(f"config '{cfg_path}' references unknown evidence '{name}'")
+            groups.append(tuple((name, evidence[name]) for name in names))
+        rules.append(ModeRule(name=_require_key(rule, "name", cfg_path), any_of=groups[0], all_of=groups[1]))
+
+    mounted = _require_key(cfg, "mounted_evidence", cfg_path)
+    if not isinstance(mounted, list) or any(not isinstance(name, str) or not name for name in mounted):
+        raise ValueError(f"config '{cfg_path}' mounted_evidence must be a list of evidence names")
+    used_evidence = {name for rule in rules for name, _ in rule.any_of + rule.all_of}
+    for name in mounted:
+        if name not in used_evidence:
+            raise ValueError(f"config '{cfg_path}' references unused or unknown mounted evidence '{name}'")
+    classifier = ScreenModeClassifier(
+        rules=rules,
+        enter_evaluations=_require_key(cfg, "enter_evaluations", cfg_path),
+        unknown_mode=cfg.get("unknown_mode", "UNKNOWN"),
+    )
+    return CadencedScreenModeDetector(classifier, cadence, tuple(mounted))
 
 
 def load_rois(path: str | Path) -> dict[str, tuple[int, int, int, int]]:

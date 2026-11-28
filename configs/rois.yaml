@@ -1,3 +1,8 @@
 minimap: [1605, 50, 290, 210]
 nav_arrow_window: [765, 226, 410, 440]
 health_globe: [143, 814, 15, 138]
+screen_gargoyle_search: [100, 966, 74, 65]
+screen_death_banner_search: [730, 145, 450, 90]
+screen_map_tab: [675, 15, 105, 35]
+screen_menu_lb_search: [1480, 8, 90, 50]
+screen_menu_rb_search: [1845, 8, 75, 50]

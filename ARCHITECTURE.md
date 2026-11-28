@@ -186,6 +186,8 @@ Every detector declares a `cadence` in its YAML config: run every Nth tick.
 
 On ticks where a detector doesn't run, its last-known result persists in the `GameState` snapshot with its `frame_id` of origin, so consumers always know how stale a reading is.
 
+The screen-mode detector uses ordered YAML-defined evidence and framework entry hysteresis. Its cadenced result includes the raw and committed modes and matched evidence; the wrapper exposes the last inference frame ID and configured mounted evidence. It is not a boolean `DetectorRegistry` predicate. State integration is a separate step.
+
 ### 6.3 The escalation trigger (the only sanctioned thread)
 
 If sustained loop FPS drops below **45 fps averaged over 5 seconds** (with 60 fps capture), the one permitted structural change is: move capture into a background thread with a latest-frame mailbox, keeping process/execute synchronous. This requires a new ADR entry before implementation. Nothing else in the system is ever threaded without a dedicated design session.

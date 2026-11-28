@@ -1,0 +1,47 @@
+type: screen_mode
+cadence: 2
+enter_evaluations: 2
+unknown_mode: UNKNOWN
+mounted_evidence: [horse_corner]
+rules:
+  - name: DEATH
+    any_of: [death_banner]
+  - name: MAP
+    any_of: [map_tab]
+  - name: MENU_OTHER
+    all_of: [menu_lb, menu_rb]
+  - name: IN_WORLD
+    any_of: [gargoyle, horse_corner]
+evidence:
+  death_banner:
+    type: template_match
+    template: configs/templates/screen_mode/death_banner.png
+    roi: screen_death_banner_search
+    threshold: 0.85
+  map_tab:
+    type: color_match
+    roi: screen_map_tab
+    hue_range: [170, 10]
+    saturation_min: 150
+    value_min: 90
+    pixel_threshold: 1470
+  menu_lb:
+    type: template_match
+    template: configs/templates/screen_mode/lb_glyph.png
+    roi: screen_menu_lb_search
+    threshold: 0.90
+  menu_rb:
+    type: template_match
+    template: configs/templates/screen_mode/rb_glyph.png
+    roi: screen_menu_rb_search
+    threshold: 0.90
+  gargoyle:
+    type: template_match
+    template: configs/templates/screen_mode/gargoyle.png
+    roi: screen_gargoyle_search
+    threshold: 0.90
+  horse_corner:
+    type: template_match
+    template: configs/templates/screen_mode/horse_corner.png
+    roi: screen_gargoyle_search
+    threshold: 0.90
