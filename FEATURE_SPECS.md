@@ -267,6 +267,7 @@ Schemas are specified as key tables. All files are YAML. All keys snake_case. Th
   - `character_moving_raw: bool = False`
   - `nav_arrows: list[Detection]`, `nav_arrows_frame_id: int | None` (origin; None until first inference)
   - `screen_mode: str = "UNKNOWN"`, `screen_mode_frame_id: int | None = None` (origin of the latest screen-mode inference; None until first inference), `mounted: bool = False` (true only when the committed mode is IN_WORLD and the matched evidence includes a configured mounted-evidence name).
+  - `health_status: str = "UNKNOWN"` (OK, LOW, OCCLUDED or UNKNOWN) and `health_low: bool = False`, derived from `health_status == "LOW"`.
   - Future stub: `enemy_present: bool = False`.
   - Reserved, not built: `menu_tab` belongs to the GameState sub-state ADR (item E), not the coarse screen-mode classifier.
   - Helper: `staleness(self, field_frame_id: int) -> int` returning `self.frame_id - field_frame_id`.
@@ -373,14 +374,17 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Surface (spec):** framework `FillLevelDetector`, wrapped by `CadencedFillLevelDetector` for stamped frames and origin tracking.
 - **Method:** In the center-strip ROI, classify liquid pixels by HSV and find the first row that starts a run of `min_consecutive_rows` rows where more than `row_fraction` of the pixels match. Convert the ROI-relative top row to `clamp((empty_row - top_row) / (empty_row - full_row), 0.0, 1.0)`. No qualifying liquid run yields `liquid_found: False` and a `None` fraction, never `0.0`.
 - **Runtime config:** `configs/detectors/health_globe.yaml` selects `type: fill_level`, `roi: health_globe` and `cadence: 2`; `configs/rois.yaml` defines the measured 1920×1080 ROI `[143, 814, 15, 138]`. The measured color and row parameters are `hue_range: [160, 25]` (red wrap), `saturation_min: 150`, `value_min: 45`, `row_fraction: 0.5`, and `min_consecutive_rows: 3`. Calibration rows `full_row: 14` and `empty_row: 136` are ROI-relative (frame y 828 and 950); `empty_row` is an estimate pending a near-empty frame.
+- **Verdict config:** `configs/health.yaml` provides `low_threshold: 0.60`, `release_threshold: 0.70`, `max_age_frames: 4` and `potion_cooldown_s: 5.0`; the `health` section of season overrides may replace these values. The cooldown is a placeholder for future M1 potion policy, loaded and validated but not used by the verdict (see QUESTIONS.md deferred debt).
 - **Measured census readings:** healthy globes read 0.98–1.0; the low-health sequence read 0.91, 0.86, 0.63, 0.41, 0.35. HUD-hidden death-transition, death-screen and map frames returned `liquid_found: False`.
 - **Outputs:**
   - `health_fill_fraction: float | None` — normalized fill estimate, or `None` when no liquid is found.
-  - `health_low: bool` — deferred: the screen-mode-aware threshold verdict and policy are not yet wired.
+  - `health_status: str` — implemented verdict: OK, LOW, OCCLUDED or UNKNOWN.
+  - `health_low: bool` — implemented, true only when `health_status` is LOW. The registry predicate reads the current GameState via an injected provider, not the detector; it raises when the provider or snapshot is absent. The caller publishes an updated snapshot before evaluation.
   - `health_fill_frame_id: int | None` — origin frame for latency-aware decision gating.
   - `health_liquid_found: bool` (`liquid_found` on the detector result) — whether a qualifying liquid run was found.
+- **Verdict (implemented):** missing or older-than-`max_age_frames` health or screen-mode readings yield UNKNOWN; a fresh non-IN_WORLD mode yields OCCLUDED. With fresh IN_WORLD and liquid, fill below `low_threshold` yields LOW, fill at or above `release_threshold` yields OK, and the band preserves a previous LOW or OK, otherwise defaults to OK. Without liquid, retain LOW only after LOW; otherwise yield OCCLUDED. `health_low` is false for UNKNOWN and OCCLUDED.
 - **Known limits:**
-  - `liquid_found: False` is ambiguous between a drained globe and a hidden HUD. ADR-027 resolves the policy using screen mode: IN_WORLD and no liquid means approximately 0.0; otherwise the reading is occluded. The health verdict integration is not yet implemented; an occluded reading must never trigger a potion.
+  - A missing liquid run may reflect a hidden HUD while IN_WORLD is being revoked. The verdict does not treat it as an empty globe; an occluded reading must never trigger a potion.
   - Helltide veins were confirmed harmless to the measurement. `empty_row` remains an estimate until a near-empty globe is captured.
   - The potion threshold (approximately 0.60) is config data and unvalidated. Torment X drains approximately 90% to 30% in approximately 2 seconds, then death follows within 0.25 seconds.
   - Detector cadence must be at most 4 frames. Consumers must treat the reading as at least 6 frames old (3 capture + 3 action) and use `health_fill_frame_id` for staleness.
@@ -388,7 +392,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
   - The legacy meniscus-highlight method (HSV V>=108, S<=149, first hit row, motion gated) is rejected: it read 1 on healthy globes.
 - **Do-NOT guardrails:** no potion emission in detector code, no hardcoded thresholds in Python, no full-screen processing.
 - **Complexity:** L–M.
-- **Acceptance (live):** during controlled damage intake and healing, `health_fill_fraction` tracks visible globe depletion/refill; the detector returns unknown for a missing liquid run. `health_low` acceptance is deferred until policy is implemented.
+- **Acceptance:** synthetic tests cover verdict transitions, freshness, hysteresis, missing liquid, config validation and cooldown independence. Live validation of fill readings and future potion policy remains outstanding.
 
 ### F-DET-6 — Revive-screen detector (superseded)
 
@@ -403,7 +407,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Runtime config:** `configs/detectors/screen_mode.yaml` defines rules, evidence, template paths, thresholds, `enter_evaluations: 2`, `cadence: 2` and `mounted_evidence: [horse_corner]`; ROI names resolve via `configs/rois.yaml`. The classifier reports committed mode, raw mode and names of matched evidence. A cadence wrapper caches the result and records `last_inference_frame_id`.
 - **Hysteresis:** One differing raw evaluation immediately revokes the committed mode to UNKNOWN. Entering a new mode requires two consecutive evaluations of that raw mode. Cadence is in frames, not evaluations; skipped frames retain the last result and its origin.
 - **State contract:** `screen_mode` defaults to UNKNOWN; `screen_mode_frame_id` identifies the inference frame. `mounted` is true only for committed IN_WORLD with configured mounted evidence matched. Skills requiring IN_WORLD must emit no inputs otherwise. Account for at least 6 frames of capture and action latency and use the origin frame for additional staleness.
-- **Status:** Classifier, YAML, cadence wrapper and GameState integration are implemented; skill gating, navigation and health-verdict integration are separate pending changes. `menu_tab` is reserved for the GameState sub-state ADR (item E).
+- **Status:** Classifier, YAML, cadence wrapper, GameState and health-verdict integration are implemented; skill gating and navigation are separate pending changes. `menu_tab` is reserved for the GameState sub-state ADR (item E).
 - **Do-NOT guardrails:** no coordinates or thresholds in Python, no health-globe evidence, no input emission from the detector, and no separate revive detector.
 - **Acceptance:** synthetic frames cover each rule, priority, hysteresis through cadence and config errors; replay census and live validation should cover the modes and mounted transitions, including the as-yet untested mounted-menu case.
 

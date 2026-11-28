@@ -199,6 +199,8 @@ If sustained loop FPS drops below **45 fps averaged over 5 seconds** (with 60 fp
 `game_bot`'s event bus (GameStateManager + pub/sub events) is **not** carried forward. Replaced by:
 
 - **`GameState`**: a plain dataclass snapshot produced once per tick. Typed fields only — e.g., character-moving boolean from minimap motion, latest nav-arrow detections with origin `frame_id`, enemy-present boolean (future), and screen mode. Every field that comes from a detector carries the `frame_id` it was computed from.
+- **Health verdict:** `health_status` defaults to UNKNOWN and may be OK, LOW, OCCLUDED or UNKNOWN; `health_low` is true exactly when the status is LOW. The updater derives it from the health and screen-mode readings using configured freshness and threshold hysteresis. The verdict is at least 6 frames old relative to action effects (3 capture + 3 action); consumers must account for both source frame IDs.
+- **State-backed registry predicate:** `health_low` reads a current `GameState` supplied by the registry builder's `state_provider`, ignoring the raw image passed by the content-loop interpreter. The caller must update and publish the snapshot before evaluating it; absent provider or snapshot raises. The old `health_globe` boolean predicate is not registered. No potion action is emitted here.
 - **Writers**: detectors, via a thin per-tick update step. **Readers**: decision logic (processors). One direction of flow.
 - **Edge detection instead of events**: anything `game_bot` modeled as an event (`mount_change`, `enemy_detected_change`, ...) becomes a comparison between the current and previous snapshot, computed by a `StateDiff` helper in `state.py`. "Enemy appeared" = `prev.enemy_present is False and curr.enemy_present is True`.
 
@@ -740,7 +742,7 @@ First-draft evidence failed in two places: inventory and skills menus leave the 
 
 **Consequences.**
 - Anything reading `screen_mode` fails safe by default.
-- The `health_low` verdict can now be specified: IN_WORLD present + no liquid => about 0.0; otherwise occluded; never potion on occluded.
+- The `health_low` verdict supersedes the earlier no-liquid interpretation: with fresh readings in IN_WORLD and no liquid, retain LOW only if the previous status was LOW; otherwise report OCCLUDED. Non-IN_WORLD is OCCLUDED, and missing or stale readings are UNKNOWN. Never potion on an occluded reading.
 - During the death animation (about 2.5 s) the mode is UNKNOWN, so no potion can fire and none is needed.
 - Templates are season-sensitive; they live under `configs/templates/screen_mode/` with the same seasonal-override mechanism as other templates.
 

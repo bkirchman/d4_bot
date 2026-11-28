@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -13,12 +14,15 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from framework.contrib.detection import FillLevelDetector, FillLevelResult
+from framework.contrib.detection import FillLevelDetector, FillLevelResult, ScreenModeResult
+from framework.contrib.content_loops.interpreter import LoopInterpreter
+from framework.contrib.content_loops.registries import CommandRegistry
+from framework.contrib.content_loops.schema import BranchStep, CommandStep, LoopDefinition
 from framework.interfaces import StampedFrame
 from d4_bot.detectors import build_detector_registry, build_detectors, load_rois
 from d4_bot.detectors.fill_level import CadencedFillLevelDetector
 from d4_bot.health import load_health_config
-from d4_bot.state import GameStateUpdater
+from d4_bot.state import GameState, GameStateUpdater
 
 
 @pytest.fixture
@@ -104,11 +108,100 @@ def test_health_state_uses_current_frame_for_uncadenced_detector() -> None:
     assert state.health_fill_frame_id == 9
 
 
-def test_health_detector_registry_returns_liquid_found(configured_detector_dir: Path) -> None:
+def test_health_registry_reads_snapshot_not_detector(configured_detector_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    def fail_inference(detector: FillLevelDetector, frame: object) -> bool:
+        raise AssertionError("registry must not run the health detector")
+
+    monkeypatch.setattr(FillLevelDetector, "__call__", fail_inference)
+    state = GameState(frame_id=4, timestamp=0.0, character_moving=False, character_moving_frame_id=4)
+    registry = build_detector_registry(configured_detector_dir, rois, {}, state_provider=lambda: state)
+    assert "health_globe" not in registry
+    predicate = registry.get("health_low")
+    assert predicate(_image(True)) is False
+    state = replace(state, health_status="LOW", health_low=True)
+    assert predicate(_image(False)) is True
+    state = replace(state, health_status="OCCLUDED", health_low=False)
+    assert predicate(_image(True)) is False
+
+
+def test_health_registry_requires_available_snapshot(configured_detector_dir: Path) -> None:
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    without_provider = build_detector_registry(configured_detector_dir, rois, {})
+    with pytest.raises(RuntimeError, match="requires a GameState provider"):
+        without_provider.get("health_low")(_image(True))
+    without_state = build_detector_registry(configured_detector_dir, rois, {}, state_provider=lambda: None)
+    with pytest.raises(RuntimeError, match="requires a current GameState snapshot"):
+        without_state.get("health_low")(_image(True))
+
+
+def test_other_fill_level_registry_predicates_are_preserved(configured_detector_dir: Path) -> None:
+    shutil.copyfile(configured_detector_dir / "health_globe.yaml", configured_detector_dir / "other_fill.yaml")
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
     registry = build_detector_registry(configured_detector_dir, rois, {})
-    assert registry.get("health_globe")(_image(True)) is True
-    assert registry.get("health_globe")(_image(False)) is False
+    assert registry.get("other_fill")(_image(True)) is True
+    assert registry.get("other_fill")(_image(False)) is False
+
+
+def test_health_low_name_is_reserved(configured_detector_dir: Path) -> None:
+    shutil.copyfile(configured_detector_dir / "health_globe.yaml", configured_detector_dir / "health_low.yaml")
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    with pytest.raises(ValueError, match="reserved for the GameState predicate"):
+        build_detector_registry(configured_detector_dir, rois, {})
+
+
+def test_health_registry_uses_updater_verdict_without_rerunning_detectors(configured_detector_dir: Path) -> None:
+    class Health:
+        calls = 0
+
+        def update(self, frame: StampedFrame) -> FillLevelResult:
+            self.calls += 1
+            return FillLevelResult(True, 0, 0.3, 0)
+
+    class Screen:
+        calls = 0
+        last_inference_frame_id = 4
+        mounted_evidence: tuple[str, ...] = ()
+        mode = "IN_WORLD"
+
+        def update(self, frame: StampedFrame) -> ScreenModeResult:
+            self.calls += 1
+            return ScreenModeResult(self.mode, self.mode, ())
+
+    health = Health()
+    screen = Screen()
+    updater = GameStateUpdater({"health_globe": health, "screen_mode": screen}, load_health_config(REPO_ROOT / "configs", "s09"))
+    state = updater.update(_frame(4, True))
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    registry = build_detector_registry(configured_detector_dir, rois, {}, state_provider=lambda: state)
+    assert registry.get("health_low")(_image(False)) is True
+    screen.mode = "MAP"
+    screen.last_inference_frame_id = 5
+    state = updater.update(_frame(5, True))
+    assert registry.get("health_low")(_image(True)) is False
+    assert (health.calls, screen.calls) == (2, 2)
+
+
+@pytest.mark.parametrize(("low", "expected"), [(False, "healthy"), (True, "low")])
+def test_health_registry_works_with_frame_based_interpreter(
+    configured_detector_dir: Path, low: bool, expected: str,
+) -> None:
+    state = GameState(
+        frame_id=4, timestamp=0.0, character_moving=False, character_moving_frame_id=4,
+        health_status="LOW" if low else "OK", health_low=low,
+    )
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    registry = build_detector_registry(configured_detector_dir, rois, {}, state_provider=lambda: state)
+    commands = CommandRegistry()
+    commands.register("low", lambda: "low")
+    commands.register("healthy", lambda: "healthy")
+    definition = LoopDefinition("test", [
+        BranchStep("health_low", [CommandStep("low")], [CommandStep("healthy")])
+    ])
+    interpreter = LoopInterpreter({"test": definition}, commands, registry, "test")
+    assert interpreter.tick(_frame(4, False), {}) is None
+    action = interpreter.tick(_frame(5, False), {})
+    assert action is not None and action.payload == expected
 
 
 def test_health_detector_rejects_missing_roi_and_invalid_cadence(configured_detector_dir: Path) -> None:

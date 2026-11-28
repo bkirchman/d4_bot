@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import yaml
 
@@ -20,6 +20,9 @@ from framework.contrib.ml import YoloDetector
 from .minimap_pin import MinimapPinDetector
 from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
+
+if TYPE_CHECKING:
+    from d4_bot.state import GameState
 
 
 SUPPORTED_DETECTOR_TYPES = ("yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode")
@@ -139,11 +142,17 @@ def build_detector_registry(
     detector_dir: str | Path,
     rois: dict[str, tuple[int, int, int, int]],
     season_overrides: dict[str, Any],
+    *,
+    state_provider: Callable[[], GameState | None] | None = None,
 ) -> DetectorRegistry:
     detectors = build_detectors(detector_dir, rois, season_overrides)
     registry = DetectorRegistry()
 
     for name, detector in detectors.items():
+        if name == "health_low":
+            raise ValueError("detector name 'health_low' is reserved for the GameState predicate")
+        if name == "health_globe":
+            continue
         if isinstance(detector, YoloDetector):
             registry.register(name, lambda frame, detector=detector: bool(detector.update(frame)))
         elif isinstance(detector, RoiMotionDetector):
@@ -159,6 +168,15 @@ def build_detector_registry(
         else:
             registry.register(name, detector)  # type: ignore[arg-type]
 
+    def health_low(_frame: Any) -> bool:
+        if state_provider is None:
+            raise RuntimeError("health_low requires a GameState provider")
+        state = state_provider()
+        if state is None:
+            raise RuntimeError("health_low requires a current GameState snapshot")
+        return state.health_low
+
+    registry.register("health_low", health_low)
     return registry
 
 

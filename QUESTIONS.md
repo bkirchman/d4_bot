@@ -20,6 +20,7 @@
    depends on the legacy ecosystem — clean fix is model retraining.
 
 ## Deferred technical debt
+- **Potion cooldown is a placeholder.** `configs/health.yaml` sets `potion_cooldown_s: 5.0`, but the actual cooldown varies in game. Measure and validate it for the intended build before implementing M1 potion policy; the health verdict loads and validates the value but does not use it.
 6. nav_arrow model is legacy YOLOv5, tuned to threshold ~0.50. Shows
    false positives on similar-colored moving objects under the marker.
    Candidate for eventual native YOLOv8 retraining with augmented
