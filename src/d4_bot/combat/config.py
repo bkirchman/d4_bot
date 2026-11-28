@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+from framework.contrib.config import load_layered_config
+
+
+@dataclass(frozen=True, slots=True)
+class CombatConfig:
+    loadout_path: Path
+    opener_settle_seconds: float
+    idle_clear_seconds: float
+    engagement_timeout_seconds: float
+    kill_verify_extra_ticks: int
+    max_engagements: int | None
+
+    def __post_init__(self) -> None:
+        for name in ("opener_settle_seconds", "idle_clear_seconds", "engagement_timeout_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"combat config '{name}' must be a finite number")
+            if name == "opener_settle_seconds":
+                if value < 0:
+                    raise ValueError(f"combat config '{name}' must be non-negative")
+            elif value <= 0:
+                raise ValueError(f"combat config '{name}' must be positive")
+        if (
+            isinstance(self.kill_verify_extra_ticks, bool)
+            or not isinstance(self.kill_verify_extra_ticks, int)
+            or self.kill_verify_extra_ticks < 0
+        ):
+            raise ValueError("combat config 'kill_verify_extra_ticks' must be a non-negative integer")
+        if self.max_engagements is not None and (
+            isinstance(self.max_engagements, bool)
+            or not isinstance(self.max_engagements, int)
+            or self.max_engagements < 1
+        ):
+            raise ValueError("combat config 'max_engagements' must be null or an integer at least 1")
+
+
+def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
+    config_dir = Path(config_dir)
+    merged = load_layered_config(
+        config_dir / "combat.yaml", config_dir / "seasons" / season / "overrides.yaml"
+    )
+    values = merged.get("combat")
+    if not isinstance(values, dict):
+        raise ValueError("combat config 'combat' must be a mapping")
+    keys = (
+        "loadout_path", "opener_settle_seconds", "idle_clear_seconds",
+        "engagement_timeout_seconds", "kill_verify_extra_ticks", "max_engagements",
+    )
+    for key in keys:
+        if key not in values:
+            raise ValueError(f"combat config missing required key '{key}'")
+    if not isinstance(values["loadout_path"], str):
+        raise ValueError("combat config 'loadout_path' must be a string")
+    return CombatConfig(
+        loadout_path=(config_dir / values["loadout_path"]).resolve(),
+        opener_settle_seconds=values["opener_settle_seconds"],
+        idle_clear_seconds=values["idle_clear_seconds"],
+        engagement_timeout_seconds=values["engagement_timeout_seconds"],
+        kill_verify_extra_ticks=values["kill_verify_extra_ticks"],
+        max_engagements=values["max_engagements"],
+    )
