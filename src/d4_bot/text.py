@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from difflib import SequenceMatcher
 from pathlib import Path
 from types import MappingProxyType
@@ -12,6 +12,7 @@ from typing import Any
 import yaml
 
 from framework.contrib.config import load_layered_config
+from framework.contrib.detection import DebouncedFlag
 from framework.contrib.text import (
     Profile,
     ReadPolicy,
@@ -27,11 +28,28 @@ from d4_bot.state import GameState
 
 
 @dataclass(frozen=True, slots=True)
+class PresenceGateConfig:
+    presence_field: str
+    frame_id_field: str
+    enter_evaluations: int
+    exit_evaluations: int
+
+    def __post_init__(self) -> None:
+        state_fields = {field.name for field in fields(GameState)}
+        for name in ("presence_field", "frame_id_field"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip() or value not in state_fields:
+                raise ValueError(f"{name} must name a GameState field")
+        DebouncedFlag(self.enter_evaluations, self.exit_evaluations)
+
+
+@dataclass(frozen=True, slots=True)
 class TextConfig:
     policy: ReadPolicy
     vocabulary_match_threshold: float
     profiles: Mapping[str, Profile]
     regions: Mapping[str, TextRegion]
+    gates: Mapping[str, PresenceGateConfig]
 
 
 def _mapping(value: Any, key: str) -> dict[str, Any]:
@@ -108,7 +126,25 @@ def load_text_config(config_dir: str | Path, season: str) -> TextConfig:
             regions[name] = TextRegion(name, tuple(roi), profiles[profile_name], region.get("allowlist"))
         except ValueError as exc:
             raise ValueError(f"text config '{label}': {exc}") from exc
-    return TextConfig(policy, float(threshold), MappingProxyType(profiles), MappingProxyType(regions))
+    gates_data = _mapping(values.get("gates", {}), "gates")
+    gates: dict[str, PresenceGateConfig] = {}
+    for name, raw in gates_data.items():
+        label = f"gates.{name}"
+        if name not in regions:
+            raise ValueError(f"text config '{label}' references unknown region")
+        gate = _mapping(raw, label)
+        try:
+            gates[name] = PresenceGateConfig(
+                presence_field=_required(gate, "presence_field", label),
+                frame_id_field=_required(gate, "frame_id_field", label),
+                enter_evaluations=_required(gate, "enter_evaluations", label),
+                exit_evaluations=_required(gate, "exit_evaluations", label),
+            )
+        except ValueError as exc:
+            raise ValueError(f"text config '{label}': {exc}") from exc
+    return TextConfig(
+        policy, float(threshold), MappingProxyType(profiles), MappingProxyType(regions), MappingProxyType(gates)
+    )
 
 
 def load_vocabulary(path: str | Path) -> tuple[str, ...]:
@@ -126,12 +162,43 @@ def build_text_reader(
     *,
     suppress: Callable[[], bool] | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    gates: Mapping[str, Callable[[], bool]] | None = None,
 ) -> TextReader:
     """Build the synchronous reader; text is at least three frames old when read.
 
     Actions add another three frames, and cached text can be older still.
     """
-    return TextReader(engine, config.regions, config.policy, suppress=suppress, clock=clock)
+    return TextReader(engine, config.regions, config.policy, suppress=suppress, clock=clock, gates=gates)
+
+
+def make_presence_gate(
+    state_provider: Callable[[], GameState | None],
+    presence_field: str,
+    frame_id_field: str,
+    flag: DebouncedFlag,
+) -> Callable[[], bool]:
+    def gate() -> bool:
+        state = state_provider()
+        if state is None:
+            return flag.value
+        return flag.update(getattr(state, presence_field), getattr(state, frame_id_field))
+
+    return gate
+
+
+def build_text_gates(
+    config: TextConfig,
+    state_provider: Callable[[], GameState | None],
+) -> dict[str, Callable[[], bool]]:
+    return {
+        name: make_presence_gate(
+            state_provider,
+            gate.presence_field,
+            gate.frame_id_field,
+            DebouncedFlag(gate.enter_evaluations, gate.exit_evaluations),
+        )
+        for name, gate in config.gates.items()
+    }
 
 
 def _normalize(value: str) -> str:

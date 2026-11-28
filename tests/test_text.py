@@ -15,15 +15,18 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from framework.contrib.detection import DebouncedFlag
 from framework.contrib.text import ReadStatus, TextResult
 from framework.interfaces import StampedFrame
 from d4_bot.state import GameState
 from d4_bot.text import (
     VocabularyMatcher,
+    build_text_gates,
     build_text_reader,
     load_text_config,
     load_vocabulary,
     make_health_suppressor,
+    make_presence_gate,
     parse_target_bar,
 )
 
@@ -56,6 +59,10 @@ def test_shipped_text_config_and_vocabulary() -> None:
     assert config.regions["zone"].profile == config.profiles["plain"]
     assert config.regions["difficulty"].profile == config.profiles["plain"]
     assert config.regions["timer"].profile == config.profiles["digits"]
+    gate = config.gates["target_bar"]
+    assert (gate.presence_field, gate.frame_id_field, gate.enter_evaluations, gate.exit_evaluations) == (
+        "target_bar_present", "target_bar_frame_id", 2, 3,
+    )
     assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "affixes.yaml") == ("Shock Lance", "Reprisal", "Berserker")
     assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "zones.yaml") == ("Overrun Halls", "Seared Basin", "Dismal Foothills")
     assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "waypoints.yaml") == ("Wejinhani",)
@@ -63,6 +70,8 @@ def test_shipped_text_config_and_vocabulary() -> None:
         config.policy = config.policy
     with pytest.raises(TypeError):
         config.regions["new"] = config.regions["zone"]
+    with pytest.raises(TypeError):
+        config.gates["new"] = gate
 
 
 @pytest.mark.parametrize(
@@ -87,6 +96,20 @@ def test_shipped_text_config_and_vocabulary() -> None:
         (lambda c: c["regions"]["zone"].pop("profile"), "profile"),
         (lambda c: c["regions"]["zone"].update(profile="missing"), "profile"),
         (lambda c: c["regions"]["zone"].update(allowlist=2), "allowlist"),
+        (lambda c: c.update(gates=[]), "gates"),
+        (lambda c: c["gates"].update(missing={}), "unknown region"),
+        (lambda c: c["gates"].update(target_bar=[]), "gates.target_bar"),
+        (lambda c: c["gates"]["target_bar"].pop("presence_field"), "presence_field"),
+        (lambda c: c["gates"]["target_bar"].pop("frame_id_field"), "frame_id_field"),
+        (lambda c: c["gates"]["target_bar"].pop("enter_evaluations"), "enter_evaluations"),
+        (lambda c: c["gates"]["target_bar"].pop("exit_evaluations"), "exit_evaluations"),
+        (lambda c: c["gates"]["target_bar"].update(presence_field="missing"), "presence_field"),
+        (lambda c: c["gates"]["target_bar"].update(presence_field=" "), "presence_field"),
+        (lambda c: c["gates"]["target_bar"].update(frame_id_field=7), "frame_id_field"),
+        (lambda c: c["gates"]["target_bar"].update(frame_id_field="missing"), "frame_id_field"),
+        (lambda c: c["gates"]["target_bar"].update(enter_evaluations=True), "enter_evaluations"),
+        (lambda c: c["gates"]["target_bar"].update(exit_evaluations=0), "exit_evaluations"),
+        (lambda c: c["gates"]["target_bar"].update(exit_evaluations="3"), "exit_evaluations"),
     ],
 )
 def test_invalid_config(tmp_path: Path, config_data: dict[str, Any], mutate, message: str) -> None:
@@ -104,15 +127,41 @@ def test_nested_season_override(tmp_path: Path, config_data: dict[str, Any]) -> 
     path.write_text(yaml.safe_dump({"text": {
         "policy": {"max_reads_per_second": 3.0},
         "regions": {"timer": {"allowlist": "12"}},
+        "gates": {"target_bar": {"enter_evaluations": 4}},
     }}), encoding="utf-8")
     config = load_text_config(tmp_path, "test")
     assert config.policy.max_reads_per_second == 3.0
     assert config.policy.stall_budget_ms == 50.0
     assert config.regions["timer"].allowlist == "12"
     assert config.regions["timer"].roi == (1715, 380, 65, 26)
+    assert config.gates["target_bar"].enter_evaluations == 4
+    assert config.gates["target_bar"].exit_evaluations == 3
+    assert config.gates["target_bar"].presence_field == "target_bar_present"
     path.write_text("text: invalid\n", encoding="utf-8")
     with pytest.raises(ValueError, match="text"):
         load_text_config(tmp_path, "test")
+
+
+def test_missing_gates_config_keeps_reader_ungated(tmp_path: Path, config_data: dict[str, Any]) -> None:
+    config_data.pop("gates")
+    _write_config(tmp_path, config_data)
+    config = load_text_config(tmp_path, "test")
+    assert dict(config.gates) == {}
+    assert build_text_gates(config, lambda: None) == {}
+
+
+def test_text_gates_have_independent_flags(tmp_path: Path, config_data: dict[str, Any]) -> None:
+    config_data["gates"]["zone"] = copy.deepcopy(config_data["gates"]["target_bar"])
+    _write_config(tmp_path, config_data)
+    config = load_text_config(tmp_path, "test")
+    state = GameState(0, 0.0, False, 0, target_bar_present=True, target_bar_frame_id=0)
+    gates = build_text_gates(config, lambda: state)
+    assert gates["target_bar"]() is False
+    state = replace(state, target_bar_frame_id=2)
+    assert gates["target_bar"]() is True
+    assert gates["zone"]() is False
+    state = replace(state, target_bar_frame_id=4)
+    assert gates["zone"]() is True
 
 
 def test_vocabulary_matching() -> None:
@@ -155,6 +204,73 @@ def test_parse_target_bar() -> None:
         empty = parse_target_bar(_result(text, ReadStatus.SUPPRESSED), matcher)
         assert (empty.name, empty.affixes, empty.unmatched, empty.raw, empty.status) == (None, (), (), text, ReadStatus.SUPPRESSED)
         assert empty.source_frame_id == (8 if text is not None else None)
+
+
+def test_gated_target_bar_is_empty_and_distinct_from_other_statuses() -> None:
+    matcher = VocabularyMatcher((), 0.8)
+    gated = parse_target_bar(_result(None, ReadStatus.GATED), matcher)
+    assert (gated.name, gated.affixes, gated.unmatched, gated.raw, gated.status, gated.source_frame_id) == (
+        None, (), (), None, ReadStatus.GATED, None,
+    )
+    for status in (ReadStatus.RATE_LIMITED, ReadStatus.SUPPRESSED):
+        assert parse_target_bar(_result(None, status), matcher).status != gated.status
+
+
+def test_presence_gate_counts_only_new_information() -> None:
+    state: GameState | None = None
+    flag = DebouncedFlag(2, 3)
+    gate = make_presence_gate(lambda: state, "target_bar_present", "target_bar_frame_id", flag)
+    assert gate() is False
+    state = GameState(1, 0.0, False, 1, target_bar_present=True, target_bar_frame_id=2)
+    assert gate() is False
+    assert gate() is False
+    state = replace(state, target_bar_present=None, target_bar_frame_id=4)
+    assert gate() is False
+    state = replace(state, target_bar_present=True, target_bar_frame_id=None)
+    assert gate() is False
+    state = replace(state, target_bar_frame_id=4)
+    assert gate() is True
+    state = None
+    assert gate() is True
+    state = GameState(5, 0.0, False, 5, target_bar_present=False, target_bar_frame_id=6)
+    assert gate() is True
+    assert gate() is True
+    state = replace(state, target_bar_frame_id=8)
+    assert gate() is True
+    state = replace(state, target_bar_frame_id=10)
+    assert gate() is False
+
+
+def test_reader_gate_clears_cache_after_absence() -> None:
+    config = load_text_config(REPO_ROOT / "configs", "s09")
+
+    class Engine:
+        calls = 0
+
+        def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
+            self.calls += 1
+            return "Target", 0.9
+
+    engine = Engine()
+    clock = [0.0]
+    state = GameState(0, 0.0, False, 0, target_bar_present=True, target_bar_frame_id=0)
+    reader = build_text_reader(config, engine, gates=build_text_gates(config, lambda: state), clock=lambda: clock[0])
+    image = np.zeros((110, 1260, 3), dtype=np.uint8)
+    assert reader.read(StampedFrame(0, 0.0, image), "target_bar").status == ReadStatus.GATED
+    state = replace(state, target_bar_frame_id=2)
+    assert reader.read(StampedFrame(2, 0.0, image), "target_bar").status == ReadStatus.READ
+    for frame_id in (4, 6):
+        state = replace(state, target_bar_present=False, target_bar_frame_id=frame_id)
+        assert reader.read(StampedFrame(frame_id, 0.0, image), "target_bar").status == ReadStatus.CACHED
+    state = replace(state, target_bar_frame_id=8)
+    gated = reader.read(StampedFrame(8, 0.0, image), "target_bar")
+    assert (gated.status, gated.text, gated.confidence, gated.source_frame_id) == (ReadStatus.GATED, None, None, None)
+    state = replace(state, target_bar_present=True, target_bar_frame_id=10)
+    assert reader.read(StampedFrame(10, 0.0, image), "target_bar").status == ReadStatus.GATED
+    state = replace(state, target_bar_frame_id=12)
+    clock[0] = 1.0
+    assert reader.read(StampedFrame(12, 0.0, image), "target_bar").status == ReadStatus.READ
+    assert engine.calls == 2
 
 
 @pytest.mark.parametrize(("status", "expected"), [("UNKNOWN", False), ("OK", False), ("LOW", True), ("OCCLUDED", False)])

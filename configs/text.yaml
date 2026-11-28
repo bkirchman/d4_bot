@@ -2,6 +2,16 @@ policy:
   max_reads_per_second: 2.0
   stall_budget_ms: 50.0
 vocabulary_match_threshold: 0.80
+# Placeholder settings pending a dense recording. At detector cadence 2, the
+# gate opens about 2-4 frames after the bar appears and closes about 6 frames
+# after it vanishes, on top of the 6-frame capture/action round trip.
+# World-boss bars are not detected by this gate yet; no gate is configured for them.
+gates:
+  target_bar:
+    presence_field: target_bar_present
+    frame_id_field: target_bar_frame_id
+    enter_evaluations: 2
+    exit_evaluations: 3
 profiles:
   plain:
     - name: grayscale
