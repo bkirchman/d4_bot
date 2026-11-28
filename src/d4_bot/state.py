@@ -5,7 +5,7 @@ from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.health import HealthConfig
-from framework.contrib.detection import FillLevelResult, ScreenModeResult
+from framework.contrib.detection import BorderedBarResult, FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
 
@@ -30,6 +30,8 @@ class GameState:
     mounted: bool = False
     health_status: str = "UNKNOWN"
     health_low: bool = False
+    target_bar_present: bool | None = None
+    target_bar_frame_id: int | None = None
 
     def staleness(self, field_frame_id: int) -> int:
         return self.frame_id - field_frame_id
@@ -121,6 +123,14 @@ class GameStateUpdater:
             health_detector = self._detectors["health_globe"]
             health_fill_frame_id = getattr(health_detector, "last_inference_frame_id", frame.frame_id)
 
+        target_bar_result = detector_results.get("target_bar_presence")
+        target_bar_present: bool | None = None
+        target_bar_frame_id: int | None = None
+        if isinstance(target_bar_result, BorderedBarResult):
+            target_bar_present = target_bar_result.present
+            target_bar_detector = self._detectors["target_bar_presence"]
+            target_bar_frame_id = getattr(target_bar_detector, "last_inference_frame_id", frame.frame_id)
+
         screen_result = detector_results.get("screen_mode")
         screen_mode = "UNKNOWN"
         screen_mode_frame_id: int | None = None
@@ -175,4 +185,6 @@ class GameStateUpdater:
             mounted=mounted,
             health_status=health_status,
             health_low=health_status == "LOW",
+            target_bar_present=target_bar_present,
+            target_bar_frame_id=target_bar_frame_id,
         )

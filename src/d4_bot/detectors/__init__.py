@@ -8,6 +8,7 @@ import yaml
 from framework.contrib.config import load_layered_config
 from framework.contrib.content_loops import DetectorRegistry
 from framework.contrib.detection import (
+    BorderedBarDetector,
     ColorMatchDetector,
     FillLevelDetector,
     ModeRule,
@@ -18,6 +19,7 @@ from framework.contrib.detection import (
 from framework.contrib.ml import YoloDetector
 
 from .minimap_pin import MinimapPinDetector
+from .bordered_bar import CadencedBorderedBarDetector
 from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
 
@@ -25,7 +27,9 @@ if TYPE_CHECKING:
     from d4_bot.state import GameState
 
 
-SUPPORTED_DETECTOR_TYPES = ("yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode")
+SUPPORTED_DETECTOR_TYPES = (
+    "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar"
+)
 
 
 def build_detectors(
@@ -59,6 +63,10 @@ def build_detectors(
             if not isinstance(cadence_value, int) or isinstance(cadence_value, bool):
                 raise ValueError(f"config '{cfg_path}' cadence must be an integer")
             detectors[detector_name] = _build_screen_mode(cfg, rois, cfg_path, config_dir, cadence_value)
+            continue
+
+        if detector_type == "bordered_bar":
+            detectors[detector_name] = _build_bordered_bar(cfg, rois, cfg_path)
             continue
 
         roi = _resolve_roi(cfg, rois, cfg_path)
@@ -161,6 +169,8 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector.update(frame).pin_visible)
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
+        elif isinstance(detector, CadencedBorderedBarDetector):
+            registry.register(name, lambda frame, detector=detector: detector.detector(frame).present)
         elif isinstance(detector, CadencedScreenModeDetector):
             continue
         elif hasattr(detector, "update") and callable(getattr(detector, "update")):
@@ -178,6 +188,38 @@ def build_detector_registry(
 
     registry.register("health_low", health_low)
     return registry
+
+
+def load_bordered_bar_detector(
+    config_path: str | Path,
+    rois: dict[str, tuple[int, int, int, int]],
+) -> CadencedBorderedBarDetector:
+    cfg_path = Path(config_path)
+    cfg = _load_yaml_mapping(cfg_path)
+    if _require_key(cfg, "type", cfg_path) != "bordered_bar":
+        raise ValueError(f"detector config '{cfg_path}' must have type 'bordered_bar'")
+    return _build_bordered_bar(cfg, rois, cfg_path)
+
+
+def _build_bordered_bar(
+    cfg: dict[str, Any],
+    rois: dict[str, tuple[int, int, int, int]],
+    cfg_path: Path,
+) -> CadencedBorderedBarDetector:
+    roi = _resolve_roi(cfg, rois, cfg_path)
+    if roi is None:
+        raise ValueError(f"detector config '{cfg_path}' missing required key 'roi'")
+    cadence = _require_key(cfg, "cadence", cfg_path)
+    if not isinstance(cadence, int) or isinstance(cadence, bool):
+        raise ValueError(f"config '{cfg_path}' cadence must be an integer")
+    detector = BorderedBarDetector(
+        roi=roi,
+        edge_threshold=_require_key(cfg, "edge_threshold", cfg_path),
+        min_run=_require_key(cfg, "min_run", cfg_path),
+        min_row_gap=_require_key(cfg, "min_row_gap", cfg_path),
+        max_row_gap=_require_key(cfg, "max_row_gap", cfg_path),
+    )
+    return CadencedBorderedBarDetector(detector, cadence)
 
 
 def _build_screen_mode(

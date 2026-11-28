@@ -1,0 +1,12 @@
+# Measured offline on census frames: elite_targeted bar 12/12 (run 330),
+# no bar 8/8; 990-frame census replay 0 false positives.
+# Bar rows ROI-relative 31 and 49 (absolute y 41 and 59), x 796..1125.
+# Does not detect the world-boss layout (separate gate, not specified yet).
+# A lone seasonal "Tear" bar does not trigger it.
+type: bordered_bar
+roi: target_bar_presence
+cadence: 2
+edge_threshold: 40
+min_run: 250
+min_row_gap: 10
+max_row_gap: 30
