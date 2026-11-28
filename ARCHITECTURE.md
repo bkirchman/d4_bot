@@ -186,7 +186,7 @@ Every detector declares a `cadence` in its YAML config: run every Nth tick.
 
 On ticks where a detector doesn't run, its last-known result persists in the `GameState` snapshot with its `frame_id` of origin, so consumers always know how stale a reading is.
 
-The screen-mode detector uses ordered YAML-defined evidence and framework entry hysteresis. Its cadenced result includes the raw and committed modes and matched evidence; the wrapper exposes the last inference frame ID and configured mounted evidence. It is not a boolean `DetectorRegistry` predicate. State integration is a separate step.
+The screen-mode detector uses ordered YAML-defined evidence and framework entry hysteresis. Its cadenced result includes the raw and committed modes and matched evidence; the wrapper exposes the last inference frame ID and configured mounted evidence. It is not a boolean `DetectorRegistry` predicate. GameState records the committed mode, inference frame ID and mounted flag.
 
 ### 6.3 The escalation trigger (the only sanctioned thread)
 
@@ -198,7 +198,7 @@ If sustained loop FPS drops below **45 fps averaged over 5 seconds** (with 60 fp
 
 `game_bot`'s event bus (GameStateManager + pub/sub events) is **not** carried forward. Replaced by:
 
-- **`GameState`**: a plain dataclass snapshot produced once per tick. Typed fields only — e.g., character-moving boolean from minimap motion, latest nav-arrow detections with origin `frame_id`, enemy-present boolean (future), screen-mode enum (future). Every field that comes from a detector carries the `frame_id` it was computed from.
+- **`GameState`**: a plain dataclass snapshot produced once per tick. Typed fields only — e.g., character-moving boolean from minimap motion, latest nav-arrow detections with origin `frame_id`, enemy-present boolean (future), and screen mode. Every field that comes from a detector carries the `frame_id` it was computed from.
 - **Writers**: detectors, via a thin per-tick update step. **Readers**: decision logic (processors). One direction of flow.
 - **Edge detection instead of events**: anything `game_bot` modeled as an event (`mount_change`, `enemy_detected_change`, ...) becomes a comparison between the current and previous snapshot, computed by a `StateDiff` helper in `state.py`. "Enemy appeared" = `prev.enemy_present is False and curr.enemy_present is True`.
 

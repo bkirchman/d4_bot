@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
-from framework.contrib.detection import FillLevelResult
+from framework.contrib.detection import FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
 
@@ -21,11 +21,13 @@ class GameState:
     pin_visible: bool = False
     pin_position: tuple[int, int] | None = None
     enemy_present: bool = False
-    screen_mode: str = "hud"
+    screen_mode: str = "UNKNOWN"
     # Low-health policy and occlusion handling await screen-mode detection.
     health_fill_fraction: float | None = None
     health_liquid_found: bool = False
     health_fill_frame_id: int | None = None
+    screen_mode_frame_id: int | None = None
+    mounted: bool = False
 
     def staleness(self, field_frame_id: int) -> int:
         return self.frame_id - field_frame_id
@@ -38,6 +40,8 @@ class StateDiff:
     nav_guide_appeared: bool = False
     nav_guide_lost: bool = False
     enemy_appeared: bool = False
+    screen_mode_changed: bool = False
+    death_entered: bool = False
 
 
 def diff(prev: GameState | None, curr: GameState) -> StateDiff:
@@ -53,6 +57,8 @@ def diff(prev: GameState | None, curr: GameState) -> StateDiff:
         nav_guide_appeared=(not prev_has_nav and curr_has_nav),
         nav_guide_lost=(prev_has_nav and not curr_has_nav),
         enemy_appeared=(not prev.enemy_present and curr.enemy_present),
+        screen_mode_changed=(prev.screen_mode != curr.screen_mode),
+        death_entered=(curr.screen_mode == "DEATH" and prev.screen_mode != "DEATH"),
     )
 
 
@@ -111,6 +117,20 @@ class GameStateUpdater:
             health_detector = self._detectors["health_globe"]
             health_fill_frame_id = getattr(health_detector, "last_inference_frame_id", frame.frame_id)
 
+        screen_result = detector_results.get("screen_mode")
+        screen_mode = "UNKNOWN"
+        screen_mode_frame_id: int | None = None
+        mounted = False
+        if screen_result is not None and not isinstance(screen_result, ScreenModeResult):
+            raise TypeError("Detector 'screen_mode' must return ScreenModeResult or None")
+        if isinstance(screen_result, ScreenModeResult):
+            screen_detector = self._detectors["screen_mode"]
+            screen_mode = screen_result.mode
+            screen_mode_frame_id = getattr(screen_detector, "last_inference_frame_id")
+            mounted = screen_mode == "IN_WORLD" and any(
+                name in screen_result.matched for name in getattr(screen_detector, "mounted_evidence")
+            )
+
         return GameState(
             frame_id=frame.frame_id,
             timestamp=frame.timestamp,
@@ -124,4 +144,7 @@ class GameStateUpdater:
             health_fill_fraction=health_fill_fraction,
             health_liquid_found=health_liquid_found,
             health_fill_frame_id=health_fill_frame_id,
+            screen_mode=screen_mode,
+            screen_mode_frame_id=screen_mode_frame_id,
+            mounted=mounted,
         )

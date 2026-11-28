@@ -271,13 +271,13 @@ Schemas are specified as key tables. All files are YAML. All keys snake_case. Th
   - Reserved, not built: `menu_tab` belongs to the GameState sub-state ADR (item E), not the coarse screen-mode classifier.
   - Helper: `staleness(self, field_frame_id: int) -> int` returning `self.frame_id - field_frame_id`.
   - Screen-mode readings are at least 6 frames old relative to action effects (3 capture + 3 action); use `screen_mode_frame_id` to account for additional staleness.
-- **Status:** Screen-mode state fields and updater wiring are pending; the classifier and detector configuration exist.
+- **Status:** Screen-mode state fields and updater wiring are implemented.
 - **Complexity:** L. **Acceptance (unit test):** construction, immutability, staleness math, mode origin and mounted derivation.
 
 ### F-GS-2 — StateDiff (`src/d4_bot/state.py`)
 
 - **Purpose:** Edge detection between consecutive snapshots — the replacement for game_bot's events.
-- **Surface (spec):** `diff(prev: GameState | None, curr: GameState) -> StateDiff` with boolean fields named after the old events where meaningful: `movement_started`, `movement_stopped`, `nav_guide_appeared`, `nav_guide_lost`, `enemy_appeared` (future-live), `screen_mode_changed` (previous and current modes differ), and `death_entered` (current mode is DEATH and previous mode was not). `prev=None` yields all-False. The screen-mode flags are pending state wiring.
+- **Surface (spec):** `diff(prev: GameState | None, curr: GameState) -> StateDiff` with boolean fields named after the old events where meaningful: `movement_started`, `movement_stopped`, `nav_guide_appeared`, `nav_guide_lost`, `enemy_appeared` (future-live), `screen_mode_changed` (previous and current modes differ), and `death_entered` (current mode is DEATH and previous mode was not). `prev=None` yields all-False.
 - **Complexity:** L. **Acceptance (unit test):** table-driven edges.
 
 ### F-GS-3 — GameStateUpdater (`src/d4_bot/state.py`)
@@ -388,7 +388,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
   - The legacy meniscus-highlight method (HSV V>=108, S<=149, first hit row, motion gated) is rejected: it read 1 on healthy globes.
 - **Do-NOT guardrails:** no potion emission in detector code, no hardcoded thresholds in Python, no full-screen processing.
 - **Complexity:** L–M.
-- **Acceptance (live):** during controlled damage intake and healing, `health_fill_fraction` tracks visible globe depletion/refill; the detector returns unknown for a missing liquid run. `health_low` acceptance is deferred until screen-mode state integration and policy are implemented.
+- **Acceptance (live):** during controlled damage intake and healing, `health_fill_fraction` tracks visible globe depletion/refill; the detector returns unknown for a missing liquid run. `health_low` acceptance is deferred until policy is implemented.
 
 ### F-DET-6 — Revive-screen detector (superseded)
 
@@ -403,7 +403,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Runtime config:** `configs/detectors/screen_mode.yaml` defines rules, evidence, template paths, thresholds, `enter_evaluations: 2`, `cadence: 2` and `mounted_evidence: [horse_corner]`; ROI names resolve via `configs/rois.yaml`. The classifier reports committed mode, raw mode and names of matched evidence. A cadence wrapper caches the result and records `last_inference_frame_id`.
 - **Hysteresis:** One differing raw evaluation immediately revokes the committed mode to UNKNOWN. Entering a new mode requires two consecutive evaluations of that raw mode. Cadence is in frames, not evaluations; skipped frames retain the last result and its origin.
 - **State contract:** `screen_mode` defaults to UNKNOWN; `screen_mode_frame_id` identifies the inference frame. `mounted` is true only for committed IN_WORLD with configured mounted evidence matched. Skills requiring IN_WORLD must emit no inputs otherwise. Account for at least 6 frames of capture and action latency and use the origin frame for additional staleness.
-- **Status:** Classifier, YAML and cadence wrapper are implemented; GameState, skill gating, navigation and health-verdict integration are separate pending changes. `menu_tab` is reserved for the GameState sub-state ADR (item E).
+- **Status:** Classifier, YAML, cadence wrapper and GameState integration are implemented; skill gating, navigation and health-verdict integration are separate pending changes. `menu_tab` is reserved for the GameState sub-state ADR (item E).
 - **Do-NOT guardrails:** no coordinates or thresholds in Python, no health-globe evidence, no input emission from the detector, and no separate revive detector.
 - **Acceptance:** synthetic frames cover each rule, priority, hysteresis through cadence and config errors; replay census and live validation should cover the modes and mounted transitions, including the as-yet untested mounted-menu case.
 

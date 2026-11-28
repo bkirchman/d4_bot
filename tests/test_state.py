@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+import shutil
 import sys
 
+import cv2
 import numpy as np
 import pytest
 
@@ -12,10 +14,13 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from framework.contrib.detection import ModeRule, ScreenModeClassifier, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
+from d4_bot.detectors.screen_mode import CadencedScreenModeDetector
+from d4_bot.detectors import build_detectors, load_rois
 from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
 
 
@@ -88,6 +93,7 @@ def _state(
     pin_visible: bool = False,
     pin_position: tuple[int, int] | None = None,
     enemy_present: bool = False,
+    screen_mode: str = "UNKNOWN",
 ) -> GameState:
     nav_arrows = []
     nav_frame_id = None
@@ -112,6 +118,7 @@ def _state(
         pin_visible=pin_visible,
         pin_position=pin_position,
         enemy_present=enemy_present,
+        screen_mode=screen_mode,
     )
 
 
@@ -136,7 +143,9 @@ def test_gamestate_defaults_and_immutability() -> None:
     assert state.pin_visible is False
     assert state.pin_position is None
     assert state.enemy_present is False
-    assert state.screen_mode == "hud"
+    assert state.screen_mode == "UNKNOWN"
+    assert state.screen_mode_frame_id is None
+    assert state.mounted is False
 
     with pytest.raises(FrozenInstanceError):
         state.character_moving = True  # type: ignore[misc]
@@ -155,7 +164,7 @@ def test_staleness_math() -> None:
 
 
 def test_diff_prev_none_is_all_false() -> None:
-    current = _state(frame_id=5, character_moving=True, nav=True)
+    current = _state(frame_id=5, character_moving=True, nav=True, screen_mode="DEATH")
 
     assert diff(None, current) == StateDiff()
 
@@ -197,6 +206,30 @@ def test_diff_table_driven_edges() -> None:
             "prev": _state(character_moving=True, nav=True, enemy_present=True),
             "curr": _state(character_moving=True, nav=True, enemy_present=True),
             "expected": StateDiff(),
+        },
+        {
+            "name": "screen mode changed",
+            "prev": _state(screen_mode="IN_WORLD"),
+            "curr": _state(screen_mode="UNKNOWN"),
+            "expected": StateDiff(screen_mode_changed=True),
+        },
+        {
+            "name": "death entered",
+            "prev": _state(screen_mode="UNKNOWN"),
+            "curr": _state(screen_mode="DEATH"),
+            "expected": StateDiff(screen_mode_changed=True, death_entered=True),
+        },
+        {
+            "name": "death remains",
+            "prev": _state(screen_mode="DEATH"),
+            "curr": _state(screen_mode="DEATH"),
+            "expected": StateDiff(),
+        },
+        {
+            "name": "death exited",
+            "prev": _state(screen_mode="DEATH"),
+            "curr": _state(screen_mode="UNKNOWN"),
+            "expected": StateDiff(screen_mode_changed=True),
         },
     ]
 
@@ -260,3 +293,121 @@ def test_updater_feeds_all_detectors_it_was_given() -> None:
     _ = updater.update(_frame(10))
 
     assert spy.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "matched", "expected"),
+    [
+        ("IN_WORLD", ("horse_corner",), True),
+        ("IN_WORLD", ("gargoyle",), False),
+        ("MENU_OTHER", ("horse_corner",), False),
+        ("UNKNOWN", ("horse_corner",), False),
+        ("DEATH", ("horse_corner",), False),
+    ],
+)
+def test_mounted_requires_world_and_configured_evidence(
+    mode: str, matched: tuple[str, ...], expected: bool
+) -> None:
+    class Detector:
+        mounted_evidence = ("horse_corner",)
+        last_inference_frame_id = 4
+
+        def update(self, frame: StampedFrame) -> ScreenModeResult:
+            return ScreenModeResult(mode=mode, raw_mode=mode, matched=matched)
+
+    state = GameStateUpdater({"screen_mode": Detector()}).update(_frame(4))
+    assert state.screen_mode == mode
+    assert state.screen_mode_frame_id == 4
+    assert state.mounted is expected
+
+
+def test_mounted_uses_configured_evidence_names() -> None:
+    class Detector:
+        mounted_evidence = ("other_mount",)
+        last_inference_frame_id = 4
+
+        def update(self, frame: StampedFrame) -> ScreenModeResult:
+            return ScreenModeResult("IN_WORLD", "IN_WORLD", ("other_mount",))
+
+    assert GameStateUpdater({"screen_mode": Detector()}).update(_frame(4)).mounted is True
+
+
+def test_screen_mode_cadence_hysteresis_and_staleness() -> None:
+    rules = [
+        ModeRule("DEATH", any_of=(("death", lambda image: bool(image[0, 0, 0] == 2)),)),
+        ModeRule("IN_WORLD", any_of=(("horse_corner", lambda image: bool(image[0, 0, 0] == 1)),)),
+    ]
+    classifier = ScreenModeClassifier(rules, enter_evaluations=2)
+    detector = CadencedScreenModeDetector(classifier, cadence=2, mounted_evidence=("horse_corner",))
+    updater = GameStateUpdater({"screen_mode": detector})
+
+    def frame(frame_id: int, marker: int) -> StampedFrame:
+        image = np.full((1, 1, 3), marker, dtype=np.uint8)
+        return StampedFrame(frame_id=frame_id, timestamp=float(frame_id), frame=image)
+
+    before = updater.update(frame(1, 1))
+    assert (before.screen_mode, before.screen_mode_frame_id, before.mounted) == ("UNKNOWN", None, False)
+    candidate = updater.update(frame(2, 1))
+    assert (candidate.screen_mode, candidate.screen_mode_frame_id, candidate.mounted) == ("UNKNOWN", 2, False)
+    cached = updater.update(frame(3, 2))
+    assert (cached.screen_mode, cached.screen_mode_frame_id, cached.mounted) == ("UNKNOWN", 2, False)
+    world = updater.update(frame(4, 1))
+    assert (world.screen_mode, world.screen_mode_frame_id, world.mounted) == ("IN_WORLD", 4, True)
+    cached_world = updater.update(frame(5, 2))
+    assert (cached_world.screen_mode, cached_world.screen_mode_frame_id, cached_world.mounted) == ("IN_WORLD", 4, True)
+    assert cached_world.screen_mode_frame_id is not None
+    assert cached_world.staleness(cached_world.screen_mode_frame_id) == 1
+    revoked = updater.update(frame(6, 2))
+    assert (revoked.screen_mode, revoked.screen_mode_frame_id, revoked.mounted) == ("UNKNOWN", 6, False)
+    death = updater.update(frame(8, 2))
+    assert (death.screen_mode, death.screen_mode_frame_id, death.mounted) == ("DEATH", 8, False)
+
+
+def test_updater_without_screen_detector_uses_defaults() -> None:
+    state = GameStateUpdater({}).update(_frame(5))
+    assert (state.screen_mode, state.screen_mode_frame_id, state.mounted) == ("UNKNOWN", None, False)
+
+
+def test_invalid_screen_mode_result_raises() -> None:
+    updater = GameStateUpdater({"screen_mode": lambda frame: "IN_WORLD"})
+    with pytest.raises(TypeError, match="must return ScreenModeResult or None"):
+        updater.update(_frame(2))
+
+
+@pytest.mark.parametrize(
+    ("folder", "expected_mode"),
+    [
+        ("death_screen", "DEATH"),
+        ("map_open", "MAP"),
+        ("menu_inventory", "MENU_OTHER"),
+        ("menu_skills", "MENU_OTHER"),
+        ("elite_targeted", "IN_WORLD"),
+        ("town_idle", "IN_WORLD"),
+        ("mounted_riding", "IN_WORLD"),
+    ],
+)
+def test_census_screen_mode_replay(tmp_path: Path, folder: str, expected_mode: str) -> None:
+    census = REPO_ROOT / "frames" / "census"
+    if not census.exists():
+        pytest.skip("frames/census is absent")
+    frame_paths = sorted((census / folder / "frames").glob("frame_*.jpg"))
+    assert frame_paths, f"no census frames found for {folder}"
+    config_dir = tmp_path / "configs"
+    detector_dir = config_dir / "detectors"
+    detector_dir.mkdir(parents=True)
+    shutil.copyfile(REPO_ROOT / "configs" / "detectors" / "screen_mode.yaml", detector_dir / "screen_mode.yaml")
+    shutil.copytree(REPO_ROOT / "configs" / "templates" / "screen_mode", config_dir / "templates" / "screen_mode")
+    rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
+    updater = GameStateUpdater({"screen_mode": build_detectors(detector_dir, rois, {})["screen_mode"]})
+    states = []
+    for path in frame_paths:
+        frame_id = int(path.stem.removeprefix("frame_"))
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        assert image is not None, f"failed to read {path}"
+        states.append(updater.update(StampedFrame(frame_id=frame_id, timestamp=float(frame_id), frame=image)))
+    evaluated = states[1:]
+    assert evaluated
+    assert sum(state.screen_mode == expected_mode for state in evaluated) > len(evaluated) / 2
+    if folder == "mounted_riding":
+        world = [state for state in states if state.screen_mode == "IN_WORLD"]
+        assert sum(state.mounted for state in world) > len(world) / 2
