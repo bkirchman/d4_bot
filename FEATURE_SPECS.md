@@ -411,6 +411,16 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Do-NOT guardrails:** no coordinates or thresholds in Python, no health-globe evidence, no input emission from the detector, and no separate revive detector.
 - **Acceptance:** synthetic frames cover each rule, priority, hysteresis through cadence and config errors; replay census and live validation should cover the modes and mounted transitions, including the as-yet untested mounted-menu case.
 
+### F-DET-8 — Text reader
+
+- **Purpose and layer:** Read UI text on demand using the synchronous, game-agnostic framework `contrib/text` reader, with d4_bot configuration and validation (ADR-028). No OCR thread or cadenced OCR detector.
+- **Regions and profiles:** `configs/text.yaml` defines `target_bar`, `zone`, `difficulty` and `timer` ROIs at 1920×1080; `plain` and `digits` use grayscale, `colored_line` uses red channel, 3× upscale and otsu. The timer has a digits-and-colon allowlist. Season overrides may replace config data.
+- **Policy:** `max_reads_per_second: 2.0`, `stall_budget_ms: 50.0`; warm easyocr GPU before use. The framework hashes processed ROI pixels and caches unchanged reads, rate-limits changed reads and exposes READ, CACHED, RATE_LIMITED and SUPPRESSED statuses. d4_bot provides a suppression hook for `health_status == "LOW"`; the live script injects it. Reads are normally requested only in IN_WORLD; map, menu and death reads require explicit overrides. These request policies are caller responsibilities.
+- **Validation and parsing:** Operator-maintained `configs/vocab/affixes.yaml`, `zones.yaml` and `waypoints.yaml` hold canonical names; whitespace-normalized, case-insensitive fuzzy matching uses the configured `vocabulary_match_threshold`. `TargetBarReading` takes the first non-empty line as the name and matches later lines as affixes; unmatched lines remain verbatim. A one-line boss bar is a name, not an affix list. Raw OCR must not reach a skill unvalidated.
+- **Staleness:** Results preserve both requested `frame_id` and OCR `source_frame_id`. OCR is at least 3 capture frames old when read; actions add 3 frames, and cached or suppressed results may be older.
+- **Cost and open gate:** The change gate hashes processed ROI pixels, so it is fragile where the background animates; the rate limit (`max_reads_per_second` × read latency) is the guaranteed bound on stall cost. The live measurement (`scripts/measure_ocr_live.py`) decides whether a more stable gate is needed, such as hashing the binarized (otsu) output or gating reads on a cheap target-bar presence detector (the F-DET-4 enemy-present signal).
+- **Status and acceptance:** Config, parser, framework reader and live measurement script are implemented. Acceptance remains open: live measurement with nav YOLO running must hold at least 45 fps average over 5-second windows. The script omits BotLoop, navigation processing and output, so validate the real loop too. The F-DET-4 amendment (target bar vs affix line vs seasonal "Tear" bars) will consume this reader.
+
 ### F-CBT-1 — CombatProcessor state machine
 
 - **Purpose:** Synchronous combat control loop that consumes detector-driven `GameState` and emits combat actions until a terminal outcome (`combat_clear`, `combat_timeout`, `character_dead`).

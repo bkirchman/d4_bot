@@ -752,3 +752,25 @@ First-draft evidence failed in two places: inventory and skills menus leave the 
 - **HUD label row as evidence.** Rejected: zone-dependent, with no discriminating power vs menus.
 - **Separate revive-screen detector.** Rejected: duplicates the DEATH rule.
 - **Per-screen menu modes in screen_mode.** Rejected: multiplies modes; menu identity is a sub-state.
+
+### ADR-028 — Text is read by a change-gated, rate-limited, urgency-suppressed synchronous reader (easyocr on GPU first)
+
+**Date:** 2026-11-28.
+**Status:** Accepted (framework mechanism implemented in bot_framework `1678f17`).
+
+**Context and evidence.** The loop is synchronous at 60 fps, so an OCR read stalls the loop. On the RTX 4070 Ti rig VRAM was not binding: about 7.5 GB free, with YOLO adding about 196 MB and easyocr about 170 MB. CPU OCR took 190–700 ms and was rejected. Easyocr GPU took 8–20 ms on short crops, but a 600×80 multi-line ROI took 38 ms p50 / 46 ms p95, a 2–3 frame stall. A combined replay at 4 reads/s reduced average fps by 8.5%, with frame-time p95 rising from 30 to 48 ms. Replay was already below 45 fps without OCR because of JPEG decoding, so only the difference is meaningful.
+
+**Decision.**
+1. bot_framework `contrib/text` provides a pluggable engine, named regions and preprocessing profiles, a change-gated cache, a rate limit and stall budget, and an injected suppression hook. Easyocr on GPU is the first engine; warm it at startup, outside the loop.
+2. d4_bot owns ROIs, profiles, vocabularies and normalization. Raw OCR never reaches a skill unvalidated. Reads are on demand and normally only in IN_WORLD; map, menu and death reads require explicit overrides. Suppress reads while `health_status == "LOW"`.
+3. Every result carries `frame_id` and `source_frame_id`. Text is at least 3 capture frames old when read, actions need 3 more frames, and cached text can be older still.
+4. No OCR thread. A background worker with a latest-frame mailbox is a fallback requiring its own ADR.
+
+**Consequences.**
+- The change gate hashes processed ROI pixels, so it is fragile where the background animates; the rate limit (`max_reads_per_second` × read latency) is the guaranteed bound on stall cost.
+- The live measurement (`scripts/measure_ocr_live.py`) decides whether a more stable gate is needed, such as hashing the binarized (otsu) output or gating reads on a cheap target-bar presence detector (the F-DET-4 enemy-present signal). Live-capture fps with nav YOLO running is the open acceptance test; the measurement script excludes BotLoop, navigation processing and output, so the real loop also needs validation.
+
+**Alternatives considered.**
+- **CPU OCR inline or Tesseract.** Rejected: measured latency is too high for the synchronous loop.
+- **Cadenced OCR detector or odd-tick scheduling.** Rejected: neither avoids redundant reads reliably or bounds stalls as directly as change gating and a rate limit.
+- **Background OCR thread now.** Rejected: adds concurrency and synchronization before live measurements show it is needed.
