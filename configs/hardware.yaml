@@ -7,7 +7,7 @@
   latency_frames: 6
 
 controller:
-  udp_ip: 192.168.1.196
+  udp_ip: 192.168.1.222
   udp_port: 5005
   response_port: 5006
   response_mode: 0
