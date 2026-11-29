@@ -6,12 +6,12 @@ mounted_evidence: [horse_corner]
 rules:
   - name: DEATH
     any_of: [death_banner]
-  - name: MAP
-    any_of: [map_tab]
   - name: MENU_OTHER
     all_of: [menu_lb, menu_rb]
   - name: IN_WORLD
     any_of: [gargoyle, horse_corner]
+  - name: MAP
+    any_of: [map_tab]
 evidence:
   death_banner:
     type: template_match
