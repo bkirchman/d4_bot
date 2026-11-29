@@ -15,6 +15,9 @@ class CombatConfig:
     engagement_timeout_seconds: float
     kill_verify_extra_ticks: int
     max_engagements: int | None
+    detectors: tuple[str, ...]
+    history_capacity: int
+    record_output_dir: str
 
     def __post_init__(self) -> None:
         for name in ("opener_settle_seconds", "idle_clear_seconds", "engagement_timeout_seconds"):
@@ -38,6 +41,21 @@ class CombatConfig:
             or self.max_engagements < 1
         ):
             raise ValueError("combat config 'max_engagements' must be null or an integer at least 1")
+        if (
+            not isinstance(self.detectors, tuple)
+            or not self.detectors
+            or any(not isinstance(name, str) or not name.strip() for name in self.detectors)
+            or len(set(self.detectors)) != len(self.detectors)
+        ):
+            raise ValueError("combat config 'detectors' must contain non-empty unique strings")
+        if (
+            isinstance(self.history_capacity, bool)
+            or not isinstance(self.history_capacity, int)
+            or self.history_capacity < 1
+        ):
+            raise ValueError("combat config 'history_capacity' must be an integer at least 1")
+        if not isinstance(self.record_output_dir, str) or not self.record_output_dir.strip():
+            raise ValueError("combat config 'record_output_dir' must be a non-empty string")
 
 
 def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
@@ -51,12 +69,15 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
     keys = (
         "loadout_path", "opener_settle_seconds", "idle_clear_seconds",
         "engagement_timeout_seconds", "kill_verify_extra_ticks", "max_engagements",
+        "detectors", "history_capacity", "record_output_dir",
     )
     for key in keys:
         if key not in values:
             raise ValueError(f"combat config missing required key '{key}'")
     if not isinstance(values["loadout_path"], str):
         raise ValueError("combat config 'loadout_path' must be a string")
+    if not isinstance(values["detectors"], list):
+        raise ValueError("combat config 'detectors' must be a non-empty list of unique strings")
     return CombatConfig(
         loadout_path=(config_dir / values["loadout_path"]).resolve(),
         opener_settle_seconds=values["opener_settle_seconds"],
@@ -64,4 +85,7 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         engagement_timeout_seconds=values["engagement_timeout_seconds"],
         kill_verify_extra_ticks=values["kill_verify_extra_ticks"],
         max_engagements=values["max_engagements"],
+        detectors=tuple(values["detectors"]),
+        history_capacity=values["history_capacity"],
+        record_output_dir=values["record_output_dir"],
     )

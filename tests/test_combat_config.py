@@ -21,6 +21,7 @@ CONFIG_DIR = REPO_ROOT / "configs"
 KEYS = (
     "loadout_path", "opener_settle_seconds", "idle_clear_seconds",
     "engagement_timeout_seconds", "kill_verify_extra_ticks", "max_engagements",
+    "detectors", "history_capacity", "record_output_dir",
 )
 
 
@@ -41,6 +42,9 @@ def test_real_combat_defaults_and_loadout() -> None:
     assert config.engagement_timeout_seconds == 60.0
     assert config.kill_verify_extra_ticks == 12
     assert config.max_engagements == 10
+    assert config.detectors == ("target_bar_presence", "health_globe", "screen_mode")
+    assert config.history_capacity == 64
+    assert config.record_output_dir == "frames/combat_run"
     buttons = load_buttons_config(CONFIG_DIR / "buttons.yaml")
     registry = build_command_registry(buttons)
     loadout = load_combat_loadout(config.loadout_path, set(buttons))
@@ -62,6 +66,9 @@ def test_season_override_replaces_values_and_preserves_other_defaults(tmp_path: 
         "engagement_timeout_seconds": 20,
         "kill_verify_extra_ticks": 0,
         "max_engagements": None,
+        "detectors": ["screen_mode"],
+        "history_capacity": 8,
+        "record_output_dir": "frames/test",
     }
     (season_dir / "overrides.yaml").write_text(
         yaml.safe_dump({"combat": override, "health": {"potion_cooldown_s": 7}}), encoding="utf-8",
@@ -69,7 +76,9 @@ def test_season_override_replaces_values_and_preserves_other_defaults(tmp_path: 
     config = load_combat_config(str(tmp_path), "test")
     assert config.loadout_path == (tmp_path / "loadouts" / "custom.yaml").resolve()
     for name, value in override.items():
-        if name != "loadout_path":
+        if name == "detectors":
+            assert config.detectors == tuple(value)
+        elif name != "loadout_path":
             assert getattr(config, name) == value
     (season_dir / "overrides.yaml").write_text(
         yaml.safe_dump({"combat": {"max_engagements": 2}}), encoding="utf-8",
@@ -103,6 +112,12 @@ def test_missing_required_key_names_key(tmp_path: Path, key: str) -> None:
         ("max_engagements", value) for value in (0, -1, True, 1.5, "1")
     ] + [
         ("loadout_path", value) for value in (None, True, 7, [], {})
+    ] + [
+        ("detectors", value) for value in (None, True, "screen_mode", {}, [], [""], [" "], [1], [[]], ["a", "a"])
+    ] + [
+        ("history_capacity", value) for value in (None, True, 0, -1, 1.5, "64")
+    ] + [
+        ("record_output_dir", value) for value in (None, True, 1, [], "", " ")
     ],
 )
 def test_invalid_values_name_key(tmp_path: Path, key: str, value: object) -> None:

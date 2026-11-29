@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -36,14 +37,23 @@ def build_detectors(
     detector_dir: str | Path,
     rois: dict[str, tuple[int, int, int, int]],
     season_overrides: dict[str, Any],
+    include: Collection[str] | None = None,
 ) -> dict[str, object]:
     detector_path = Path(detector_dir)
     if not detector_path.exists():
         raise FileNotFoundError(f"detector directory not found: {detector_path}")
 
+    config_paths = sorted(detector_path.glob("*.yaml"))
+    if include is not None:
+        available = {path.stem for path in config_paths}
+        for name in include:
+            if name not in available:
+                raise ValueError(f"unknown detector include name '{name}': no matching YAML in {detector_path}")
+        config_paths = [path for path in config_paths if path.stem in include]
+
     config_dir = detector_path.parent
     detectors: dict[str, object] = {}
-    for cfg_path in sorted(detector_path.glob("*.yaml")):
+    for cfg_path in config_paths:
         cfg = _load_yaml_mapping(cfg_path)
         detector_name = cfg_path.stem
 
@@ -136,7 +146,7 @@ def build_detectors(
             )
             continue
 
-    minimap_pin_cfg = _load_navigation_config(config_dir, season_overrides)
+    minimap_pin_cfg = _load_navigation_config(config_dir, season_overrides) if include is None else None
     if minimap_pin_cfg is not None:
         detectors["minimap_pin"] = MinimapPinDetector(
             minimap_pin_cfg,

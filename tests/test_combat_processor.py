@@ -406,6 +406,17 @@ def test_counters_are_frozen_independent_snapshots() -> None:
         snapshot.engagements = 1
     assert not hasattr(snapshot, "__dict__")
 
+def test_latest_state_before_first_tick_and_after_each_update() -> None:
+    rig = _rig()
+    assert rig.processor.latest_state is None
+    rig.tick(0)
+    assert rig.processor.latest_state is rig.diffs[-1][1]
+    rig.tick(1, enemy=True, low=True)
+    latest = rig.processor.latest_state
+    assert latest is rig.diffs[-1][1]
+    assert latest.frame_id == 1
+    assert latest.enemy_present and latest.health_low
+
 
 @pytest.mark.parametrize("latency", [-1, True, 1.5])
 def test_constructor_rejects_invalid_latency(latency: int) -> None:

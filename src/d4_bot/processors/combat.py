@@ -95,6 +95,10 @@ class CombatProcessor(FrameProcessor):
         return self._combat_state
 
     @property
+    def latest_state(self) -> GameState | None:
+        return self._previous_state
+
+    @property
     def status(self) -> str:
         return self._terminal_reason if self._terminal_reason is not None else "running"
 
