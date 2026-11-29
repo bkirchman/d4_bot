@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Callable, Mapping, Optional
+
+from framework.contrib.content_loops import CommandRegistry
+from framework.interfaces import Action, FrameProcessor, StampedFrame
+
+from d4_bot.combat.config import CombatConfig
+from d4_bot.combat.loadout import CombatLoadout
+from d4_bot.processors.navigation import _capture_fps_from_services
+from d4_bot.state import GameState, GameStateUpdater, StateDiff
+
+
+class CombatState(str, Enum):
+    START = "start"
+    IDLE = "idle"
+    ATTACKING = "attacking"
+    KILL_VERIFY = "kill_verify"
+    TERMINAL = "terminal"
+
+
+@dataclass(frozen=True, slots=True)
+class CombatCounters:
+    engagements: int
+    potions_used: int
+    sustains_sent: int
+    openers_sent: int
+    engage_casts: int
+    ticks: int
+
+
+class CombatProcessor(FrameProcessor):
+    def __init__(
+        self,
+        updater: GameStateUpdater,
+        state_differ: Callable[[GameState | None, GameState], StateDiff],
+        commands: CommandRegistry,
+        loadout: CombatLoadout,
+        config: CombatConfig,
+        latency_frames: int,
+        potion_cooldown_seconds: float,
+        run_opener: bool = True,
+    ) -> None:
+        if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
+            raise ValueError("latency_frames must be a non-negative integer")
+        if (
+            isinstance(potion_cooldown_seconds, bool)
+            or not isinstance(potion_cooldown_seconds, (int, float))
+            or not math.isfinite(potion_cooldown_seconds)
+            or potion_cooldown_seconds < 0
+        ):
+            raise ValueError("potion_cooldown_seconds must be finite and non-negative")
+        names = list(loadout.opener + loadout.engage)
+        if loadout.sustain is not None:
+            names.append(loadout.sustain.command)
+        if loadout.potion is not None:
+            names.append(loadout.potion.command)
+        for name in names:
+            if name not in commands:
+                raise ValueError(f"combat loadout uses unknown command '{name}'")
+
+        self._updater = updater
+        self._state_differ = state_differ
+        self._commands = commands
+        self._loadout = loadout
+        self._config = config
+        self._latency_frames = latency_frames
+        self._potion_cooldown_seconds = potion_cooldown_seconds
+        self._combat_state = CombatState.START
+        self._terminal_reason: str | None = None
+        self._previous_state: GameState | None = None
+        self._pending: deque[tuple[str, str]] = deque(
+            (name, "opener") for name in loadout.opener if run_opener
+        )
+        self._safety_checked = False
+        self._last_opener_timestamp: float | None = None
+        self._last_potion_timestamp: float | None = None
+        self._last_sustain_frame_id: int | None = None
+        self._idle_start = 0.0
+        self._engagement_start = 0.0
+        self._verify_start = 0
+        self._engagements = 0
+        self._potions_used = 0
+        self._sustains_sent = 0
+        self._openers_sent = 0
+        self._engage_casts = 0
+        self._ticks = 0
+
+    @property
+    def combat_state(self) -> CombatState:
+        return self._combat_state
+
+    @property
+    def status(self) -> str:
+        return self._terminal_reason if self._terminal_reason is not None else "running"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self._combat_state == CombatState.TERMINAL
+
+    @property
+    def terminal_reason(self) -> str | None:
+        return self._terminal_reason
+
+    @property
+    def counters(self) -> CombatCounters:
+        return CombatCounters(
+            engagements=self._engagements,
+            potions_used=self._potions_used,
+            sustains_sent=self._sustains_sent,
+            openers_sent=self._openers_sent,
+            engage_casts=self._engage_casts,
+            ticks=self._ticks,
+        )
+
+    def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Optional[Action]:
+        if not self._safety_checked:
+            self._check_sustain_safety(services)
+            self._safety_checked = True
+        state = self._updater.update(frame)
+        self._state_differ(self._previous_state, state)
+        self._previous_state = state
+        self._ticks += 1
+        if self.is_terminal:
+            return None
+        if state.screen_mode == "DEATH":
+            self._terminate("character_dead")
+            return None
+
+        self._advance(frame, state)
+        if self.is_terminal:
+            return None
+
+        potion = self._loadout.potion
+        if (
+            self._combat_state != CombatState.START
+            and potion is not None
+            and state.health_low
+            and (
+                self._last_potion_timestamp is None
+                or frame.timestamp - self._last_potion_timestamp >= self._potion_cooldown_seconds
+            )
+        ):
+            action = self._action(frame, potion.command)
+            self._last_potion_timestamp = frame.timestamp
+            self._potions_used += 1
+            return action
+
+        if self._pending:
+            name, kind = self._pending[0]
+            action = self._action(frame, name)
+            self._pending.popleft()
+            if kind == "opener":
+                self._last_opener_timestamp = frame.timestamp
+                self._openers_sent += 1
+            else:
+                self._engage_casts += 1
+            return action
+
+        sustain = self._loadout.sustain
+        if (
+            sustain is not None
+            and self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY)
+            and (
+                self._last_sustain_frame_id is None
+                or frame.frame_id - self._last_sustain_frame_id >= sustain.refresh_ticks
+            )
+        ):
+            action = self._action(frame, sustain.command)
+            self._last_sustain_frame_id = frame.frame_id
+            self._sustains_sent += 1
+            return action
+        return None
+
+    def _advance(self, frame: StampedFrame, state: GameState) -> None:
+        if self._combat_state == CombatState.START:
+            if not self._pending and (
+                self._last_opener_timestamp is None
+                or frame.timestamp - self._last_opener_timestamp >= self._config.opener_settle_seconds
+            ):
+                self._enter_idle(frame.timestamp)
+
+        if self._combat_state == CombatState.IDLE:
+            if state.enemy_present:
+                self._combat_state = CombatState.ATTACKING
+                self._engagement_start = frame.timestamp
+                self._last_sustain_frame_id = None
+                self._pending.extend((name, "engage") for name in self._loadout.engage)
+            elif frame.timestamp - self._idle_start >= self._config.idle_clear_seconds:
+                self._terminate("combat_clear")
+            return
+
+        if self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY):
+            if (
+                self._combat_state == CombatState.ATTACKING
+                and frame.timestamp - self._engagement_start >= self._config.engagement_timeout_seconds
+            ):
+                self._terminate("combat_timeout")
+                return
+            if self._combat_state == CombatState.ATTACKING and not state.enemy_present:
+                self._combat_state = CombatState.KILL_VERIFY
+                self._verify_start = frame.frame_id
+            if self._combat_state == CombatState.KILL_VERIFY:
+                if state.enemy_present:
+                    self._combat_state = CombatState.ATTACKING
+                elif frame.frame_id - self._verify_start >= (
+                    self._latency_frames + self._config.kill_verify_extra_ticks
+                ):
+                    self._engagements += 1
+                    self._pending.clear()
+                    self._last_sustain_frame_id = None
+                    self._enter_idle(frame.timestamp)
+                    maximum = self._config.max_engagements
+                    if maximum is not None and self._engagements >= maximum:
+                        self._terminate("max_engagements")
+
+    def _enter_idle(self, timestamp: float) -> None:
+        self._combat_state = CombatState.IDLE
+        self._idle_start = timestamp
+
+    def _terminate(self, reason: str) -> None:
+        self._combat_state = CombatState.TERMINAL
+        self._terminal_reason = reason
+        self._pending.clear()
+
+    def _action(self, frame: StampedFrame, name: str) -> Action:
+        return Action(
+            frame_id=frame.frame_id, timestamp=frame.timestamp,
+            payload=dict(self._commands.get(name)()),
+        )
+
+    def _check_sustain_safety(self, services: Mapping[str, Any]) -> None:
+        fps = _capture_fps_from_services(services)
+        if not math.isfinite(fps) or fps <= 0:
+            raise ValueError("capture fps must be finite and positive")
+        sustain = self._loadout.sustain
+        if sustain is None:
+            return
+        payload = self._commands.get(sustain.command)()
+        durations = [value for key, value in payload.items() if key.endswith("_duration")]
+        if (
+            len(durations) != 1
+            or isinstance(durations[0], bool)
+            or not isinstance(durations[0], int)
+            or durations[0] <= 0
+        ):
+            raise ValueError(f"sustain command '{sustain.command}' must have one positive integer press duration")
+        duration_ms = durations[0]
+        refresh_ms = sustain.refresh_ticks / fps * 1000.0
+        if refresh_ms > duration_ms * 0.5:
+            raise ValueError(
+                f"sustain refresh period {refresh_ms:g} ms must be <= half "
+                f"the press duration {duration_ms:g} ms"
+            )

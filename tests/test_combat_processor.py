@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import FrozenInstanceError, dataclass, replace
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from framework.contrib.content_loops import CommandRegistry
+from framework.interfaces import Action, StampedFrame
+
+from d4_bot.combat.config import CombatConfig, load_combat_config
+from d4_bot.combat.loadout import CombatLoadout, PotionSpec, SustainSpec, load_combat_loadout
+from d4_bot.commands import build_command_registry, load_buttons_config
+from d4_bot.health import load_health_config
+from d4_bot.processors.combat import CombatProcessor, CombatState
+from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
+
+
+CONFIG_DIR = REPO_ROOT / "configs"
+BUTTONS = load_buttons_config(CONFIG_DIR / "buttons.yaml")
+CONFIG = load_combat_config(CONFIG_DIR, "s09")
+LOADOUT = load_combat_loadout(CONFIG.loadout_path, set(BUTTONS))
+COOLDOWN = load_health_config(CONFIG_DIR, "s09").potion_cooldown_s
+
+
+class ScriptedUpdater(GameStateUpdater):
+    def __init__(self) -> None:
+        self.states: deque[GameState] = deque()
+
+    def update(self, frame: StampedFrame) -> GameState:
+        state = self.states.popleft()
+        assert state.frame_id == frame.frame_id
+        return state
+
+
+@dataclass
+class Rig:
+    processor: CombatProcessor
+    updater: ScriptedUpdater
+    commands: CommandRegistry
+    config: CombatConfig
+    loadout: CombatLoadout
+    services: dict[str, Any]
+    diffs: list[tuple[GameState | None, GameState]]
+
+    def tick(
+        self, frame_id: int, *, timestamp: float | None = None,
+        enemy: bool = False, low: bool = False, mode: str = "IN_WORLD",
+    ) -> Action | None:
+        timestamp = frame_id / self.services["capture"].fps if timestamp is None else timestamp
+        self.updater.states.append(GameState(
+            frame_id=frame_id, timestamp=timestamp,
+            character_moving=False, character_moving_frame_id=frame_id,
+            enemy_present=enemy, enemy_present_frame_id=frame_id,
+            health_low=low, screen_mode=mode,
+        ))
+        return self.processor.process(StampedFrame(frame_id, timestamp, None), self.services)
+
+    def expect(self, action: Action | None, command: str, frame_id: int | None = None) -> None:
+        assert action is not None
+        assert action.payload == self.commands.get(command)()
+        if frame_id is not None:
+            assert action.frame_id == frame_id
+
+
+def _rig(
+    *, config: CombatConfig = CONFIG, loadout: CombatLoadout = LOADOUT,
+    latency: int = 6, cooldown: float = COOLDOWN, opener: bool = False, fps: float = 60,
+) -> Rig:
+    updater = ScriptedUpdater()
+    commands = build_command_registry(BUTTONS)
+    diffs: list[tuple[GameState | None, GameState]] = []
+
+    def state_differ(previous: GameState | None, current: GameState) -> StateDiff:
+        diffs.append((previous, current))
+        return diff(previous, current)
+
+    processor = CombatProcessor(updater, state_differ, commands, loadout, config, latency, cooldown, opener)
+    return Rig(processor, updater, commands, config, loadout, {"capture": SimpleNamespace(fps=fps)}, diffs)
+
+
+def _sustain(rig: Rig) -> SustainSpec:
+    assert rig.loadout.sustain is not None
+    return rig.loadout.sustain
+
+
+def _begin(rig: Rig) -> None:
+    assert rig.tick(0) is None
+    rig.expect(rig.tick(1, enemy=True), rig.loadout.engage[0], 1)
+    rig.expect(rig.tick(2, enemy=True), _sustain(rig).command, 2)
+
+
+def test_start_opener_once_and_settle_ignores_enemies_and_potions() -> None:
+    rig = _rig(opener=True)
+    rig.expect(rig.tick(0, low=True, enemy=True), LOADOUT.opener[0], 0)
+    assert rig.processor.combat_state == CombatState.START
+    assert rig.tick(1, timestamp=CONFIG.opener_settle_seconds / 2, enemy=True, low=True) is None
+    assert rig.processor.combat_state == CombatState.START
+    assert rig.tick(2, timestamp=CONFIG.opener_settle_seconds - 0.01) is None
+    assert rig.tick(3, timestamp=CONFIG.opener_settle_seconds) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.counters.openers_sent == 1
+    assert rig.processor.counters.potions_used == 0
+    assert rig.processor.status == "running"
+    assert rig.processor.terminal_reason is None
+
+
+@pytest.mark.parametrize("opener,loadout", [(False, LOADOUT), (True, replace(LOADOUT, opener=()))])
+def test_start_without_opener_enters_idle_immediately(opener: bool, loadout: CombatLoadout) -> None:
+    rig = _rig(opener=opener, loadout=loadout)
+    assert rig.tick(0) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.counters.openers_sent == 0
+
+
+def test_multiple_openers_settle_from_last_emission_and_fifo_engage_order() -> None:
+    loadout = replace(LOADOUT, opener=("press_rb", "press_x"), engage=("press_left_trigger", "press_y"))
+    rig = _rig(loadout=loadout, opener=True)
+    rig.expect(rig.tick(0, timestamp=0), "press_rb")
+    rig.expect(rig.tick(1, timestamp=1), "press_x")
+    assert rig.tick(2, timestamp=CONFIG.opener_settle_seconds) is None
+    assert rig.processor.combat_state == CombatState.START
+    rig.expect(rig.tick(3, timestamp=1 + CONFIG.opener_settle_seconds, enemy=True, low=True), "press_lb")
+    rig.expect(rig.tick(4, timestamp=1 + CONFIG.opener_settle_seconds, enemy=True), "press_left_trigger")
+    rig.expect(rig.tick(5, timestamp=1 + CONFIG.opener_settle_seconds, enemy=True), "press_y")
+    rig.expect(rig.tick(6, timestamp=1 + CONFIG.opener_settle_seconds, enemy=True), _sustain(rig).command)
+    assert rig.processor.counters.openers_sent == 2
+    assert rig.processor.counters.engage_casts == 2
+
+
+@pytest.mark.parametrize("refresh_ticks", [LOADOUT.sustain.refresh_ticks if LOADOUT.sustain else 15, 7])
+def test_engage_once_then_sustain_and_configured_refresh(refresh_ticks: int) -> None:
+    rig = _rig(loadout=replace(LOADOUT, sustain=SustainSpec("sustain_a", refresh_ticks)))
+    _begin(rig)
+    assert rig.tick(2 + refresh_ticks - 1, enemy=True) is None
+    rig.expect(rig.tick(2 + refresh_ticks, enemy=True), _sustain(rig).command)
+    assert rig.processor.counters.engage_casts == 1
+    assert rig.processor.counters.sustains_sent == 2
+    assert rig.processor.counters.engagements == 0
+
+
+def test_flicker_does_not_recast_or_count_and_keeps_refreshing() -> None:
+    rig = _rig()
+    _begin(rig)
+    refresh = _sustain(rig).refresh_ticks
+    rig.expect(rig.tick(2 + refresh), _sustain(rig).command)
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    assert rig.tick(2 + refresh + 4, enemy=True) is None
+    assert rig.processor.combat_state == CombatState.ATTACKING
+    rig.expect(rig.tick(2 + refresh * 2, enemy=True), _sustain(rig).command)
+    assert rig.processor.counters.engagements == 0
+    assert rig.processor.counters.engage_casts == 1
+
+
+@pytest.mark.parametrize("latency", [2, 7])
+@pytest.mark.parametrize("extra", [0, 19])
+def test_exact_latency_plus_extra_kill_window_and_new_engagement(latency: int, extra: int) -> None:
+    rig = _rig(latency=latency, config=replace(CONFIG, kill_verify_extra_ticks=extra))
+    _begin(rig)
+    start = 3
+    assert rig.tick(start) is None
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    before = start + latency + extra - 1
+    action = rig.tick(before)
+    if action is not None:
+        rig.expect(action, _sustain(rig).command)
+    assert rig.processor.counters.engagements == 0
+    end = start + latency + extra
+    assert rig.tick(end) is None
+    assert rig.processor.counters.engagements == 1
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.tick(end + 1) is None
+    rig.expect(rig.tick(end + 2, enemy=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(end + 3, enemy=True), _sustain(rig).command)
+    assert rig.processor.counters.engage_casts == 2
+
+
+def test_zero_kill_window_finishes_on_first_absent_tick() -> None:
+    rig = _rig(latency=0, config=replace(CONFIG, kill_verify_extra_ticks=0))
+    _begin(rig)
+    assert rig.tick(3) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.counters.engagements == 1
+
+
+def test_idle_potion_cooldown_uses_timestamp_not_frames() -> None:
+    rig = _rig(config=replace(CONFIG, idle_clear_seconds=COOLDOWN * 4))
+    rig.expect(rig.tick(0, timestamp=0, low=True), "press_lb")
+    assert rig.tick(100, timestamp=COOLDOWN - 0.01, low=True) is None
+    rig.expect(rig.tick(101, timestamp=COOLDOWN, low=True), "press_lb")
+    assert rig.processor.counters.potions_used == 2
+    assert rig.processor.combat_state == CombatState.IDLE
+
+
+def test_attacking_potion_preserves_sustain_schedule_and_obeys_cooldown() -> None:
+    rig = _rig()
+    _begin(rig)
+    rig.expect(rig.tick(3, enemy=True, low=True), "press_lb")
+    assert rig.tick(4, enemy=True, low=True) is None
+    rig.expect(rig.tick(2 + _sustain(rig).refresh_ticks, enemy=True), _sustain(rig).command)
+    rig.expect(rig.tick(100, timestamp=3 / 60 + COOLDOWN, enemy=True, low=True), "press_lb")
+    assert rig.processor.combat_state == CombatState.ATTACKING
+    assert rig.processor.counters.potions_used == 2
+
+
+def test_potion_priority_defers_due_sustain_until_next_tick() -> None:
+    rig = _rig()
+    _begin(rig)
+    due = 2 + _sustain(rig).refresh_ticks
+    rig.expect(rig.tick(due, enemy=True, low=True), "press_lb")
+    assert rig.processor.counters.sustains_sent == 1
+    rig.expect(rig.tick(due + 1, enemy=True, low=True), _sustain(rig).command)
+    assert rig.processor.counters.sustains_sent == 2
+    assert rig.processor.counters.potions_used == 1
+
+
+def test_no_potion_never_emits_one_in_idle_or_attacking() -> None:
+    rig = _rig(loadout=replace(LOADOUT, potion=None))
+    assert rig.tick(0, low=True) is None
+    rig.expect(rig.tick(1, enemy=True, low=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(2, enemy=True, low=True), _sustain(rig).command)
+    assert rig.tick(3, enemy=True, low=True) is None
+    assert rig.processor.counters.potions_used == 0
+
+
+def test_no_sustain_keeps_opener_engage_potion_and_kill_counting() -> None:
+    rig = _rig(loadout=replace(LOADOUT, sustain=None), opener=True)
+    rig.expect(rig.tick(0), LOADOUT.opener[0])
+    rig.expect(rig.tick(1, timestamp=CONFIG.opener_settle_seconds, enemy=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(2, timestamp=CONFIG.opener_settle_seconds, enemy=True, low=True), "press_lb")
+    assert rig.tick(3, timestamp=CONFIG.opener_settle_seconds) is None
+    assert rig.tick(3 + 6 + CONFIG.kill_verify_extra_ticks, timestamp=CONFIG.opener_settle_seconds) is None
+    assert rig.processor.counters.engagements == 1
+    assert rig.processor.counters.sustains_sent == 0
+
+
+def test_idle_clear_exact_threshold_and_timer_restarts_after_fight() -> None:
+    rig = _rig()
+    assert rig.tick(0, timestamp=5) is None
+    assert rig.tick(1, timestamp=5 + CONFIG.idle_clear_seconds - 0.01) is None
+    assert rig.tick(2, timestamp=5 + CONFIG.idle_clear_seconds) is None
+    assert rig.processor.status == "combat_clear"
+    assert rig.processor.is_terminal
+
+    rig = _rig()
+    _begin(rig)
+    rig.tick(3)
+    end = 3 + 6 + CONFIG.kill_verify_extra_ticks
+    assert rig.tick(end, timestamp=CONFIG.idle_clear_seconds) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.tick(end + 1, timestamp=CONFIG.idle_clear_seconds * 2 - 0.01) is None
+    assert not rig.processor.is_terminal
+    assert rig.tick(end + 2, timestamp=CONFIG.idle_clear_seconds * 2) is None
+    assert rig.processor.status == "combat_clear"
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_timeout_preserves_start_across_flicker_and_stops_all_emissions(verify: bool) -> None:
+    rig = _rig()
+    _begin(rig)
+    if verify:
+        rig.tick(3)
+    start = 1 / 60
+    action = rig.tick(4, timestamp=start + CONFIG.engagement_timeout_seconds - 0.01, enemy=True)
+    if action is not None:
+        rig.expect(action, _sustain(rig).command)
+    assert not rig.processor.is_terminal
+    assert rig.tick(5, timestamp=start + CONFIG.engagement_timeout_seconds, enemy=True, low=True) is None
+    assert rig.processor.status == "combat_timeout"
+    snapshot = rig.processor.counters
+    for frame_id in range(6, 10):
+        assert rig.tick(frame_id, timestamp=start + CONFIG.engagement_timeout_seconds + 1, enemy=True, low=True) is None
+    assert rig.processor.counters.sustains_sent == snapshot.sustains_sent
+    assert rig.processor.counters.potions_used == snapshot.potions_used
+
+
+@pytest.mark.parametrize("phase", ["start", "idle", "attacking", "sustaining", "kill_verify"])
+def test_death_in_any_phase_emits_nothing_and_discards_pending(phase: str) -> None:
+    loadout = replace(LOADOUT, engage=("press_left_trigger", "press_x"))
+    rig = _rig(loadout=loadout, opener=phase == "start")
+    if phase == "idle":
+        rig.tick(0)
+    elif phase in ("attacking", "sustaining", "kill_verify"):
+        rig.tick(0)
+        rig.tick(1, enemy=True)
+        if phase == "kill_verify":
+            rig.tick(2)
+        elif phase == "sustaining":
+            rig.tick(2, enemy=True)
+            rig.expect(rig.tick(3, enemy=True), _sustain(rig).command)
+    assert rig.tick(4, enemy=True, low=True, mode="DEATH") is None
+    assert rig.processor.status == "character_dead"
+    assert rig.processor.terminal_reason == "character_dead"
+    assert rig.processor.combat_state == CombatState.TERMINAL
+    assert rig.tick(5, enemy=True, low=True) is None
+
+
+@pytest.mark.parametrize("maximum,engagements", [(2, 2), (None, 12)])
+def test_maximum_engagements_and_unlimited(maximum: int | None, engagements: int) -> None:
+    rig = _rig(config=replace(CONFIG, max_engagements=maximum))
+    rig.tick(0)
+    frame_id = 1
+    for count in range(1, engagements + 1):
+        rig.expect(rig.tick(frame_id, enemy=True), LOADOUT.engage[0])
+        rig.expect(rig.tick(frame_id + 1, enemy=True), _sustain(rig).command)
+        rig.tick(frame_id + 2)
+        end = frame_id + 2 + 6 + CONFIG.kill_verify_extra_ticks
+        assert rig.tick(end) is None
+        assert rig.processor.counters.engagements == count
+        assert rig.processor.is_terminal == (maximum is not None and count >= maximum)
+        frame_id = end + 1
+    if maximum is not None:
+        assert rig.processor.status == "max_engagements"
+        assert rig.tick(frame_id, enemy=True, low=True) is None
+    else:
+        assert rig.processor.status == "running"
+
+
+def test_real_sustain_safety_boundary_and_single_first_tick_check() -> None:
+    rig = _rig()
+    assert rig.tick(0) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    rig.services["capture"].fps = 1
+    rig.expect(rig.tick(1, enemy=True), LOADOUT.engage[0])
+
+
+@pytest.mark.parametrize("fps,refresh", [(60, 16), (30, 15)])
+def test_sustain_safety_rejects_refresh_over_half_duration(fps: float, refresh: int) -> None:
+    rig = _rig(fps=fps, loadout=replace(LOADOUT, sustain=SustainSpec("sustain_a", refresh)))
+    payload = rig.commands.get("sustain_a")()
+    duration = next(value for key, value in payload.items() if key.endswith("_duration"))
+    with pytest.raises(ValueError) as exc:
+        rig.tick(0)
+    assert f"{refresh / fps * 1000:g} ms" in str(exc.value)
+    assert f"{duration:g} ms" in str(exc.value)
+
+
+@pytest.mark.parametrize("fps", [0, -1, float("nan"), float("inf")])
+def test_invalid_capture_fps_is_explicit_error(fps: float) -> None:
+    rig = _rig(fps=fps)
+    with pytest.raises(ValueError, match="capture fps"):
+        rig.tick(0, timestamp=0)
+
+
+def test_missing_capture_fps_is_explicit_error() -> None:
+    rig = _rig()
+    rig.services.clear()
+    with pytest.raises(ValueError, match="fps"):
+        rig.processor.process(StampedFrame(0, 0, None), rig.services)
+
+
+@pytest.mark.parametrize("payload", [{}, {"button_duration": 0}, {"button_duration": True}, {"button_duration": 1.5}])
+def test_sustain_requires_positive_integer_duration(payload: dict) -> None:
+    rig = _rig()
+    rig.commands.register("sustain_a", lambda: payload)
+    with pytest.raises(ValueError, match="sustain_a.*positive integer press duration"):
+        rig.tick(0)
+
+
+def test_scripted_300_ticks_one_action_per_tick_and_none_after_terminal() -> None:
+    rig = _rig(config=replace(CONFIG, max_engagements=2), opener=True)
+    emissions: list[Action] = []
+    terminal_seen = False
+    for frame_id in range(300):
+        enemy = 100 <= frame_id < 140 or 180 <= frame_id < 220
+        if frame_id in (115, 116, 194, 195):
+            enemy = False
+        action = rig.tick(frame_id, enemy=enemy, low=frame_id % 23 == 0)
+        assert action is None or isinstance(action, Action)
+        if terminal_seen:
+            assert action is None
+        if action is not None:
+            assert action.frame_id == frame_id
+            assert action.timestamp == frame_id / 60
+            assert action.payload in [rig.commands.get(name)() for name in BUTTONS]
+            emissions.append(action)
+        terminal_seen = rig.processor.is_terminal
+    assert len({action.frame_id for action in emissions}) == len(emissions)
+    assert rig.processor.status == "max_engagements"
+    assert rig.processor.counters.engagements == 2
+    assert rig.processor.counters.engage_casts == 2
+    assert rig.processor.counters.openers_sent == 1
+    assert rig.processor.counters.ticks == 300
+    assert len(rig.diffs) == 300
+    assert rig.diffs[0][0] is None
+    assert rig.diffs[1][0] == rig.diffs[0][1]
+
+
+def test_counters_are_frozen_independent_snapshots() -> None:
+    rig = _rig()
+    snapshot = rig.processor.counters
+    assert snapshot.ticks == 0
+    rig.tick(0)
+    assert snapshot.ticks == 0
+    assert rig.processor.counters.ticks == 1
+    with pytest.raises(FrozenInstanceError):
+        snapshot.engagements = 1
+    assert not hasattr(snapshot, "__dict__")
+
+
+@pytest.mark.parametrize("latency", [-1, True, 1.5])
+def test_constructor_rejects_invalid_latency(latency: int) -> None:
+    with pytest.raises(ValueError, match="latency_frames"):
+        _rig(latency=latency)
+
+
+@pytest.mark.parametrize("cooldown", [-1, float("inf"), float("-inf"), float("nan"), True, "1"])
+def test_constructor_rejects_invalid_cooldown(cooldown: float) -> None:
+    with pytest.raises(ValueError, match="potion_cooldown_seconds"):
+        _rig(cooldown=cooldown)
+
+
+@pytest.mark.parametrize("field", ["opener", "engage", "sustain", "potion"])
+def test_constructor_rejects_unknown_command_in_every_surface(field: str) -> None:
+    if field == "sustain":
+        loadout = replace(LOADOUT, sustain=SustainSpec("missing", 15))
+    elif field == "potion":
+        loadout = replace(LOADOUT, potion=PotionSpec("missing"))
+    elif field == "opener":
+        loadout = replace(LOADOUT, opener=("missing",))
+    else:
+        loadout = replace(LOADOUT, engage=("missing",))
+    with pytest.raises(ValueError, match="missing"):
+        _rig(loadout=loadout)
+
+
+def test_zero_cooldown_allows_potions_on_successive_ticks() -> None:
+    rig = _rig(cooldown=0)
+    rig.expect(rig.tick(0, low=True), "press_lb")
+    rig.expect(rig.tick(1, low=True), "press_lb")
+    assert rig.processor.counters.potions_used == 2
+
+
+def test_empty_engage_starts_sustain_immediately() -> None:
+    rig = _rig(loadout=replace(LOADOUT, engage=()))
+    assert rig.tick(0) is None
+    rig.expect(rig.tick(1, enemy=True), _sustain(rig).command)
+    assert rig.processor.counters.engage_casts == 0
+
+
+def test_verified_kill_discards_unemitted_engage_commands() -> None:
+    rig = _rig(
+        loadout=replace(LOADOUT, engage=("press_left_trigger", "press_x")),
+        config=replace(CONFIG, kill_verify_extra_ticks=0), latency=0,
+    )
+    rig.tick(0)
+    rig.expect(rig.tick(1, enemy=True), "press_left_trigger")
+    assert rig.tick(2) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.tick(3) is None
+    assert rig.processor.counters.engage_casts == 1
+    assert rig.processor.counters.sustains_sent == 0
