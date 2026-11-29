@@ -21,6 +21,7 @@ from framework.contrib.detection import BorderedBarResult, FillLevelResult, Scre
 from framework.interfaces import Action, CaptureSource, OutputDevice, StampedFrame
 from d4_bot.combat.config import load_combat_config
 from d4_bot.commands import build_command_registry, load_buttons_config
+from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 
 
 class FakeCapture(CaptureSource):
@@ -143,6 +144,9 @@ class Stack:
             self.selection = include
             assert "nav_arrow" not in include and "minimap_motion" not in include
             detectors = {
+                "minimap_enemy_dots": FakeDetector(
+                    lambda frame: MinimapEnemyDotsResult(0, 0, False, {40: 0, 60: 0, 80: 0, 100: 0}),
+                ),
                 "target_bar_presence": FakeDetector(
                     lambda frame: BorderedBarResult(enemy(frame.frame_id), None, None, None),
                 ),
@@ -359,7 +363,8 @@ def test_empty_record_dir_writes_events_and_decorates_only_recorded_actions(
     assert {"transition", "action", "terminal"} == {event["event"] for event in events}
     required = {
         "frame_id", "timestamp", "combat_state", "event",
-        "enemy_present", "target_bar_present", "health_low", "screen_mode",
+        "enemy_present", "enemy_nearby", "dots_in_radius", "diagnostic_counts",
+        "target_bar_present", "health_low", "screen_mode",
     }
     for event in events:
         assert required <= event.keys()
@@ -367,6 +372,9 @@ def test_empty_record_dir_writes_events_and_decorates_only_recorded_actions(
         assert event["timestamp"] == 100 + event["frame_id"] / stack.capture.fps
         assert event["combat_state"] in {state.value for state in runner.CombatState}
         assert event["screen_mode"] == "IN_WORLD"
+        assert event["enemy_nearby"] is False
+        assert event["dots_in_radius"] == 0
+        assert event["diagnostic_counts"] == {"40": 0, "60": 0, "80": 0, "100": 0}
         if event["event"] == "action":
             assert event["payload"] == stack.payloads[event["command"]]
     assert events[-1]["event"] == "terminal"
@@ -439,7 +447,9 @@ def test_countdown_before_start_and_verbose_throttling(tmp_path: Path, monkeypat
     assert text.index("run_combat:") < text.index("Starting in") < text.index("[f=0] CAST")
     diagnostics = [line for line in text.splitlines() if "enemy_present=" in line]
     assert len(diagnostics) == stack.capture.frame_id // runner.VERBOSE_STATE_INTERVAL_TICKS
-    assert all("target_bar_present=" in line and "health_low=" in line and "screen_mode=" in line for line in diagnostics)
+    assert all("target_bar_present=" in line and "health_low=" in line and "screen_mode=" in line
+               and "enemy_nearby=" in line and "dots_in_radius=" in line and "diagnostic_counts=" in line
+               for line in diagnostics)
     assert text.count("] ACTION ") == len(stack.output.actions)
 
 

@@ -181,6 +181,9 @@ def _event(
         "combat_state": processor.combat_state.value if processor is not None else CombatState.START.value,
         "event": event,
         "enemy_present": state.enemy_present if state is not None else None,
+        "enemy_nearby": state.enemy_nearby if state is not None else None,
+        "dots_in_radius": state.minimap_enemy_dots.dots_in_radius if state is not None and state.minimap_enemy_dots else None,
+        "diagnostic_counts": state.minimap_enemy_dots.diagnostic_counts if state is not None and state.minimap_enemy_dots else None,
         "target_bar_present": state.target_bar_present if state is not None else None,
         "health_low": state.health_low if state is not None else None,
         "screen_mode": state.screen_mode if state is not None else None,
@@ -308,6 +311,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     assert state is not None
                     print(
                         f"[f={frame.frame_id}] state={current_state.name} enemy_present={state.enemy_present} "
+                        f"enemy_nearby={state.enemy_nearby} "
+                        f"dots_in_radius={state.minimap_enemy_dots.dots_in_radius if state.minimap_enemy_dots else None} "
+                        f"diagnostic_counts={state.minimap_enemy_dots.diagnostic_counts if state.minimap_enemy_dots else None} "
                         f"target_bar_present={state.target_bar_present} health_low={state.health_low} "
                         f"screen_mode={state.screen_mode}", file=deps.stdout,
                     )

@@ -347,7 +347,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 
 ### F-DET-4 — Enemy health-bar presence detector
 
-- **Purpose:** Detect whether the game's targeting UI health bar is present, providing the canonical combat engagement signal for `GameState.enemy_present`.
+- **Purpose:** Detect whether the game's targeting UI health bar is present, providing the unchanged `GameState.enemy_present` signal. Combat engagement also uses the separately debounced minimap signal described in ADR-029.
 - **Layer:** d4_bot detector wiring (`src/d4_bot/detectors/`) using framework detector primitives.
 - **Origin:** New detector policy chosen for M1 combat: rely on stable HUD targeting UI rather than visual monster detection.
 - **Surface (spec):** `EnemyHealthBarDetector(config: dict)` implementing the framework detector interface.
@@ -429,9 +429,9 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Consumes:** `GameStateUpdater`, `StateDiff`, command registry payloads, and `capture.latency_frames` (or injected `latency_frames`) for all verdict-gating windows.
 - **Surface (spec):** `CombatProcessor(updater, state_differ, commands, latency_frames: int, config: dict, loadout: dict)` implementing `process(frame: StampedFrame, services: ProcessorServices) -> Action | None`.
 - **State machine (explicit enum):**
-  - `IDLE` — watch for `enemy_appeared` edge from F-DET-4.
+  - `IDLE` — engage when `enemy_present` or debounced `enemy_nearby` is true.
   - `ENGAGE` — preserve/acquire facing that produced targeting; initialize attack rotation context.
-  - `ATTACKING` — execute F-CBT-2 loadout steps while enemy health-bar remains present.
+  - `ATTACKING` — execute F-CBT-2 loadout steps while either engagement signal remains true.
   - `KILL_VERIFY_PRE_EFFECT` — after a candidate kill/loss signal, hold verdicts until the latency gate expires.
   - `SWEEP` — short facing sweeps to reacquire off-cone targets; reacquire returns to `ENGAGE`, completed sweep with no target returns `combat_clear`.
   - `TERMINAL` — no emission; exposes terminal status to the entry script.
@@ -439,6 +439,7 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
   - No kill, stuck, or arrival-style verdict may evaluate inside the post-action pre-effect window.
   - The gate duration is computed from runtime `latency_frames` plus action duration where applicable; no literal frame counts in processor logic.
   - Mid-fight health-bar loss shorter than the gate is treated as transient loss/reposition, not kill confirmation.
+  - A kill-verification verdict requires both signals false for the configured window, measured against the latest signal origin frame ID, not merely the current tick.
 - **Failure outcomes:**
   - `combat_timeout` when target presence persists beyond configured engage timeout.
   - `character_dead` when F-DET-7 reports committed DEATH after entry hysteresis (superseding F-DET-6).

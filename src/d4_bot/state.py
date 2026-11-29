@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
+from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -39,6 +40,18 @@ class GameState:
     target_bar_present: bool | None = None
     target_bar_frame_id: int | None = None
     enemy_present_frame_id: int | None = None
+    enemy_nearby: bool = False
+    enemy_nearby_frame_id: int | None = None
+    minimap_enemy_dots: MinimapEnemyDotsResult | None = None
+
+    @property
+    def enemy_engaged(self) -> bool:
+        return self.enemy_present or self.enemy_nearby
+
+    @property
+    def enemy_engaged_frame_id(self) -> int | None:
+        ids = (self.enemy_present_frame_id, self.enemy_nearby_frame_id)
+        return max((frame_id for frame_id in ids if frame_id is not None), default=None)
 
     def staleness(self, field_frame_id: int) -> int:
         return self.frame_id - field_frame_id
@@ -86,6 +99,15 @@ class GameStateUpdater:
             if enemy_config is not None else None
         )
         self._enemy_present_frame_id: int | None = None
+        self._nearby_flag: DebouncedFlag | None = None
+        if enemy_config is not None and "minimap_enemy_dots" in self._detectors:
+            if enemy_config.nearby_enter_evaluations is None or enemy_config.nearby_exit_evaluations is None:
+                raise ValueError("minimap_enemy_dots requires nearby enemy debounce configuration")
+            self._nearby_flag = DebouncedFlag(
+                enemy_config.nearby_enter_evaluations, enemy_config.nearby_exit_evaluations,
+            )
+        self._enemy_nearby_frame_id: int | None = None
+        self._minimap_enemy_dots: MinimapEnemyDotsResult | None = None
 
     def update(self, frame: StampedFrame) -> GameState:
         detector_results: dict[str, Any] = {}
@@ -154,6 +176,20 @@ class GameStateUpdater:
                 self._enemy_present_frame_id = target_bar_frame_id
             enemy_present_frame_id = self._enemy_present_frame_id
 
+        nearby_result = detector_results.get("minimap_enemy_dots")
+        if nearby_result is not None and not isinstance(nearby_result, MinimapEnemyDotsResult):
+            raise TypeError("Detector 'minimap_enemy_dots' must return MinimapEnemyDotsResult or None")
+        if nearby_result is not None:
+            self._minimap_enemy_dots = nearby_result
+        enemy_nearby = False
+        if self._nearby_flag is not None:
+            nearby_frame_id = getattr(self._detectors["minimap_enemy_dots"], "last_inference_frame_id", None)
+            enemy_nearby = self._nearby_flag.update(
+                nearby_result.present if nearby_result is not None else None, nearby_frame_id,
+            )
+            if nearby_result is not None and nearby_frame_id is not None:
+                self._enemy_nearby_frame_id = nearby_frame_id
+
         screen_result = detector_results.get("screen_mode")
         screen_mode = "UNKNOWN"
         screen_mode_frame_id: int | None = None
@@ -218,4 +254,7 @@ class GameStateUpdater:
             target_bar_frame_id=target_bar_frame_id,
             enemy_present=enemy_present,
             enemy_present_frame_id=enemy_present_frame_id,
+            enemy_nearby=enemy_nearby,
+            enemy_nearby_frame_id=self._enemy_nearby_frame_id,
+            minimap_enemy_dots=self._minimap_enemy_dots,
         )

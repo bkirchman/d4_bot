@@ -1,3 +1,5 @@
 # PLACEHOLDER: tuned in the live combat test.
 enter_evaluations: 2
 exit_evaluations: 3
+nearby_enter_evaluations: 2 # PLACEHOLDER: tune live
+nearby_exit_evaluations: 3 # PLACEHOLDER: tune live

@@ -189,7 +189,7 @@ class CombatProcessor(FrameProcessor):
                 self._enter_idle(frame.timestamp)
 
         if self._combat_state == CombatState.IDLE:
-            if state.enemy_present:
+            if state.enemy_engaged:
                 self._combat_state = CombatState.ATTACKING
                 self._engagement_start = frame.timestamp
                 self._last_sustain_frame_id = None
@@ -205,13 +205,13 @@ class CombatProcessor(FrameProcessor):
             ):
                 self._terminate("combat_timeout")
                 return
-            if self._combat_state == CombatState.ATTACKING and not state.enemy_present:
+            if self._combat_state == CombatState.ATTACKING and not state.enemy_engaged:
                 self._combat_state = CombatState.KILL_VERIFY
                 self._verify_start = frame.frame_id
             if self._combat_state == CombatState.KILL_VERIFY:
-                if state.enemy_present:
+                if state.enemy_engaged:
                     self._combat_state = CombatState.ATTACKING
-                elif frame.frame_id - self._verify_start >= (
+                elif state.enemy_engaged_frame_id is not None and state.enemy_engaged_frame_id - self._verify_start >= (
                     self._latency_frames + self._config.kill_verify_extra_ticks
                 ):
                     self._engagements += 1

@@ -42,7 +42,7 @@ def test_real_combat_defaults_and_loadout() -> None:
     assert config.engagement_timeout_seconds == 60.0
     assert config.kill_verify_extra_ticks == 12
     assert config.max_engagements == 10
-    assert config.detectors == ("target_bar_presence", "health_globe", "screen_mode")
+    assert config.detectors == ("target_bar_presence", "minimap_enemy_dots", "health_globe", "screen_mode")
     assert config.history_capacity == 64
     assert config.record_output_dir == "frames/combat_run"
     buttons = load_buttons_config(CONFIG_DIR / "buttons.yaml")

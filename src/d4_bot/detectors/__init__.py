@@ -20,6 +20,7 @@ from framework.contrib.detection import (
 from framework.contrib.ml import YoloDetector
 
 from .minimap_pin import MinimapPinDetector
+from .minimap_enemy_dots import MinimapEnemyDotsDetector
 from .bordered_bar import CadencedBorderedBarDetector
 from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
 
 
 SUPPORTED_DETECTOR_TYPES = (
-    "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar"
+    "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count"
 )
 
 
@@ -77,6 +78,13 @@ def build_detectors(
 
         if detector_type == "bordered_bar":
             detectors[detector_name] = _build_bordered_bar(cfg, rois, cfg_path)
+            continue
+
+        if detector_type == "dot_count":
+            roi = _resolve_roi(cfg, rois, cfg_path)
+            if roi is None:
+                raise ValueError(f"detector config '{cfg_path}' missing required key 'roi'")
+            detectors[detector_name] = MinimapEnemyDotsDetector(roi, cfg)
             continue
 
         roi = _resolve_roi(cfg, rois, cfg_path)
@@ -177,6 +185,8 @@ def build_detector_registry(
             registry.register(name, detector.update)
         elif isinstance(detector, MinimapPinDetector):
             registry.register(name, lambda frame, detector=detector: detector.update(frame).pin_visible)
+        elif isinstance(detector, MinimapEnemyDotsDetector):
+            registry.register(name, lambda frame, detector=detector: detector.detect(frame).present)
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
         elif isinstance(detector, CadencedBorderedBarDetector):

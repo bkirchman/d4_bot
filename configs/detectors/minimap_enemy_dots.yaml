@@ -1,0 +1,12 @@
+type: dot_count
+roi: minimap
+hue_range: [8, 22]
+saturation_min: 150
+value_min: 180
+min_area: 6
+max_area: 60
+center_offset: null # null means the ROI centre
+radius_px: 50 # PLACEHOLDER: tune against Blazing Scream reach and minimap scale
+min_dots: 2 # PLACEHOLDER: exclude a lone stray orange icon
+diagnostic_radii: [40, 60, 80, 100]
+cadence: 2

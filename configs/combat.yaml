@@ -6,6 +6,6 @@ combat:
   engagement_timeout_seconds: 60.0 # continuous engagement longer than this -> combat_timeout
   kill_verify_extra_ticks: 12 # PLACEHOLDER: added to latency_frames to form the kill-verify window; tuned live
   max_engagements: 10 # null = unlimited
-  detectors: [target_bar_presence, health_globe, screen_mode] # detector config names in configs/detectors
+  detectors: [target_bar_presence, minimap_enemy_dots, health_globe, screen_mode] # detector config names in configs/detectors
   history_capacity: 64
   record_output_dir: frames/combat_run

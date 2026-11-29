@@ -774,3 +774,12 @@ First-draft evidence failed in two places: inventory and skills menus leave the 
 - **CPU OCR inline or Tesseract.** Rejected: measured latency is too high for the synchronous loop.
 - **Cadenced OCR detector or odd-tick scheduling.** Rejected: neither avoids redundant reads reliably or bounds stalls as directly as change gating and a rate limit.
 - **Background OCR thread now.** Rejected: adds concurrency and synchronization before live measurements show it is needed.
+
+### ADR-029 — Combine target-bar and nearby minimap enemy signals
+
+**Date:** 2026-11-29.
+**Status:** Accepted; live calibration remains open.
+
+**Context and decision.** The target bar can disappear while enemies remain adjacent. Combat engages while the target bar is present OR debounced orange minimap enemy dots are within the configured radius. `enemy_present` and its edge retain their target-bar meaning. The minimap signal requires Subo's Seeker perk with Subo as the ACTIVE mercenary; it is not active in the Reinforcement slot or in a party. Orange dots represent regular enemies; red dots and skulls represent objective enemies and are intentionally excluded from v0.
+
+**Consequences.** Radius and minimum dot count are placeholders pending live measurement against Blazing Scream reach and minimap scale. The initial 50-pixel radius avoids a false positive in the low-health negative recording observed at 60 pixels with two dots. Diagnostic counts at configured radii support calibration. Independent evaluation-count debounce and origin-frame IDs preserve cadence and latency gating; a bar flicker cannot recast the once-per-engagement skill while nearby remains true.

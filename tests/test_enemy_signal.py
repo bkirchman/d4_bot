@@ -114,6 +114,7 @@ def test_enemy_config_loads_shipped_defaults() -> None:
 
 def _write_enemy_config(config_dir: Path, values: dict[str, object]) -> None:
     config_dir.mkdir(parents=True, exist_ok=True)
+    values = {"nearby_enter_evaluations": 2, "nearby_exit_evaluations": 3, **values}
     (config_dir / "enemy.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
 
 
@@ -144,7 +145,7 @@ def test_enemy_season_override_replaces_values_and_must_be_mapping(tmp_path: Pat
         yaml.safe_dump({"enemy": {"enter_evaluations": 4, "exit_evaluations": 5}}),
         encoding="utf-8",
     )
-    assert load_enemy_config(tmp_path, "test") == EnemyConfig(4, 5)
+    assert load_enemy_config(tmp_path, "test") == EnemyConfig(4, 5, 2, 3)
 
     override_path.write_text(yaml.safe_dump({"enemy": ["not", "a", "mapping"]}), encoding="utf-8")
     with pytest.raises(ValueError, match="season override 'enemy' must be a mapping"):

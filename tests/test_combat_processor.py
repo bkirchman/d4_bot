@@ -54,13 +54,15 @@ class Rig:
 
     def tick(
         self, frame_id: int, *, timestamp: float | None = None,
-        enemy: bool = False, low: bool = False, mode: str = "IN_WORLD",
+        enemy: bool = False, nearby: bool = False, low: bool = False, mode: str = "IN_WORLD",
+        origin: int | None = None,
     ) -> Action | None:
         timestamp = frame_id / self.services["capture"].fps if timestamp is None else timestamp
         self.updater.states.append(GameState(
             frame_id=frame_id, timestamp=timestamp,
             character_moving=False, character_moving_frame_id=frame_id,
             enemy_present=enemy, enemy_present_frame_id=frame_id,
+            enemy_nearby=nearby, enemy_nearby_frame_id=frame_id if origin is None else origin,
             health_low=low, screen_mode=mode,
         ))
         return self.processor.process(StampedFrame(frame_id, timestamp, None), self.services)
@@ -159,6 +161,50 @@ def test_flicker_does_not_recast_or_count_and_keeps_refreshing() -> None:
     rig.expect(rig.tick(2 + refresh * 2, enemy=True), _sustain(rig).command)
     assert rig.processor.counters.engagements == 0
     assert rig.processor.counters.engage_casts == 1
+
+
+def test_nearby_only_starts_and_bar_flicker_keeps_attacking_and_sustaining() -> None:
+    rig = _rig()
+    assert rig.tick(0) is None
+    rig.expect(rig.tick(1, nearby=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(2, enemy=True, nearby=True), _sustain(rig).command)
+    refresh = _sustain(rig).refresh_ticks
+    rig.expect(rig.tick(2 + refresh, nearby=True), _sustain(rig).command)
+    assert rig.processor.combat_state == CombatState.ATTACKING
+    assert rig.processor.counters.engage_casts == 1
+    assert rig.processor.counters.engagements == 0
+
+
+def test_both_signals_absent_for_full_window_ends_nearby_engagement() -> None:
+    rig = _rig()
+    rig.tick(0)
+    rig.tick(1, nearby=True)
+    rig.tick(2, nearby=True)
+    rig.tick(3)
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    end = 3 + 6 + CONFIG.kill_verify_extra_ticks
+    rig.tick(end - 1)
+    assert rig.processor.counters.engagements == 0
+    rig.tick(end)
+    assert rig.processor.counters.engagements == 1
+
+
+def test_kill_verify_waits_for_origin_frame_not_current_tick() -> None:
+    rig = _rig()
+    rig.tick(0)
+    rig.tick(1, nearby=True)
+    rig.tick(2, nearby=True)
+    rig.tick(3)
+    end = 3 + 6 + CONFIG.kill_verify_extra_ticks
+    state = GameState(
+        frame_id=end, timestamp=end / 60, character_moving=False, character_moving_frame_id=end,
+        enemy_present_frame_id=3, enemy_nearby_frame_id=3,
+    )
+    rig.updater.states.append(state)
+    rig.processor.process(StampedFrame(end, end / 60, None), rig.services)
+    assert rig.processor.counters.engagements == 0
+    rig.tick(end + 1)
+    assert rig.processor.counters.engagements == 1
 
 
 @pytest.mark.parametrize("latency", [2, 7])
