@@ -16,7 +16,7 @@ if str(SRC_ROOT) not in sys.path:
 from framework.contrib.detection import FillLevelResult, ScreenModeResult
 from framework.interfaces import StampedFrame
 from d4_bot.health import HealthConfig, load_health_config
-from d4_bot.state import GameState, GameStateUpdater
+from d4_bot.state import GameState, GameStateUpdater, diff
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ def health_config() -> HealthConfig:
 
 
 def test_shipped_health_config(health_config: HealthConfig) -> None:
-    assert health_config == HealthConfig(0.60, 0.70, 4, 5.0)
+    assert health_config == HealthConfig(0.60, 0.70, 4, 5.0, 600)
 
 
 class HealthDetector:
@@ -156,19 +156,30 @@ def _write_config(config_dir: Path, config: dict) -> None:
     (config_dir / "health.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
 
 
-@pytest.mark.parametrize("key", ["low_threshold", "release_threshold", "max_age_frames", "potion_cooldown_s"])
+def _config_values() -> dict:
+    return {
+        "low_threshold": 0.6, "release_threshold": 0.7, "max_age_frames": 4,
+        "potion_cooldown_s": 5.0, "screen_unknown_hold_frames": 600,
+    }
+
+
+@pytest.mark.parametrize("key", [
+    "low_threshold", "release_threshold", "max_age_frames", "potion_cooldown_s", "screen_unknown_hold_frames",
+])
 def test_config_missing_key(tmp_path: Path, key: str) -> None:
-    cfg = {"low_threshold": 0.6, "release_threshold": 0.7, "max_age_frames": 4, "potion_cooldown_s": 5.0}
+    cfg = _config_values()
     del cfg[key]
     _write_config(tmp_path, cfg)
     with pytest.raises(ValueError, match=f"missing required key '{key}'"):
         load_health_config(tmp_path, "test")
 
 
-@pytest.mark.parametrize("key", ["low_threshold", "release_threshold", "max_age_frames", "potion_cooldown_s"])
+@pytest.mark.parametrize("key", [
+    "low_threshold", "release_threshold", "max_age_frames", "potion_cooldown_s", "screen_unknown_hold_frames",
+])
 @pytest.mark.parametrize("value", ["not numeric", True, None])
 def test_config_rejects_non_numeric(tmp_path: Path, key: str, value: object) -> None:
-    cfg = {"low_threshold": 0.6, "release_threshold": 0.7, "max_age_frames": 4, "potion_cooldown_s": 5.0}
+    cfg = _config_values()
     cfg[key] = value
     _write_config(tmp_path, cfg)
     with pytest.raises(ValueError, match=key):
@@ -183,12 +194,16 @@ def test_config_rejects_non_numeric(tmp_path: Path, key: str, value: object) -> 
         ({"release_threshold": float("inf")}, "release_threshold"),
         ({"max_age_frames": -1}, "max_age_frames"),
         ({"max_age_frames": 2.5}, "max_age_frames"),
+        ({"screen_unknown_hold_frames": -1}, "screen_unknown_hold_frames"),
+        ({"screen_unknown_hold_frames": 2.5}, "screen_unknown_hold_frames"),
+        ({"screen_unknown_hold_frames": float("nan")}, "screen_unknown_hold_frames"),
+        ({"screen_unknown_hold_frames": float("inf")}, "screen_unknown_hold_frames"),
         ({"potion_cooldown_s": -1}, "potion_cooldown_s"),
         ({"low_threshold": -0.1}, "thresholds"),
     ],
 )
 def test_config_rejects_invalid_values(tmp_path: Path, changes: dict, message: str) -> None:
-    cfg = {"low_threshold": 0.6, "release_threshold": 0.7, "max_age_frames": 4, "potion_cooldown_s": 5.0}
+    cfg = _config_values()
     cfg.update(changes)
     _write_config(tmp_path, cfg)
     with pytest.raises(ValueError, match=message):
@@ -196,12 +211,160 @@ def test_config_rejects_invalid_values(tmp_path: Path, changes: dict, message: s
 
 
 def test_season_override_and_placeholder_loading(tmp_path: Path) -> None:
-    _write_config(tmp_path, {"low_threshold": 0.6, "release_threshold": 0.7, "max_age_frames": 4, "potion_cooldown_s": 5.0})
+    _write_config(tmp_path, _config_values())
     override_path = tmp_path / "seasons" / "test" / "overrides.yaml"
     override_path.parent.mkdir(parents=True)
-    override_path.write_text(yaml.safe_dump({"health": {"low_threshold": 0.4, "potion_cooldown_s": 12.0}}), encoding="utf-8")
+    override_path.write_text(yaml.safe_dump({"health": {
+        "low_threshold": 0.4, "potion_cooldown_s": 12.0, "screen_unknown_hold_frames": 120,
+    }}), encoding="utf-8")
     config = load_health_config(tmp_path, "test")
-    assert config == HealthConfig(0.4, 0.7, 4, 12.0)
+    assert config == HealthConfig(0.4, 0.7, 4, 12.0, 120)
     override_path.write_text(yaml.safe_dump({"health": "invalid"}), encoding="utf-8")
     with pytest.raises(ValueError, match="season override 'health' must be a mapping"):
         load_health_config(tmp_path, "test")
+
+
+@pytest.mark.parametrize("hold_frames", [0, 7, 600])
+def test_unknown_hold_inclusive_boundary_and_expiry(health_config: HealthConfig, hold_frames: int) -> None:
+    harness = VerdictHarness(replace(health_config, screen_unknown_hold_frames=hold_frames))
+    origin = 10
+    assert harness.update(origin, "IN_WORLD", 0.8).health_status == "OK"
+    state = harness.update(origin + hold_frames, "UNKNOWN", health_config.low_threshold / 2)
+    assert (state.health_status, state.health_low) == ("LOW", True)
+    assert state.screen_mode == "UNKNOWN"
+    assert not state.mounted
+    expired = harness.update(origin + hold_frames + 1, "UNKNOWN", health_config.low_threshold / 2)
+    assert (expired.health_status, expired.health_low) == ("OCCLUDED", False)
+
+
+@pytest.mark.parametrize("mode", ["MAP", "MENU_OTHER", "DEATH", "LOADING"])
+def test_positive_nonworld_mode_overrides_hold_immediately(health_config: HealthConfig, mode: str) -> None:
+    harness = VerdictHarness(health_config)
+    assert harness.update(0, "IN_WORLD", 0.2).health_low
+    state = harness.update(1, mode, 0.2)
+    assert (state.health_status, state.health_low) == ("OCCLUDED", False)
+    assert state.screen_mode == mode
+
+
+def test_unknown_without_in_world_never_starts_hold(health_config: HealthConfig) -> None:
+    harness = VerdictHarness(health_config)
+    for frame_id in (0, 1, health_config.screen_unknown_hold_frames):
+        state = harness.update(frame_id, "UNKNOWN", 0.2)
+        assert (state.health_status, state.health_low) == ("OCCLUDED", False)
+
+
+def test_new_in_world_reading_resets_hold_window(health_config: HealthConfig) -> None:
+    harness = VerdictHarness(health_config)
+    hold = health_config.screen_unknown_hold_frames
+    harness.update(0, "IN_WORLD", 0.8)
+    assert harness.update(hold, "UNKNOWN", 0.2).health_low
+    reset = hold + 1
+    assert harness.update(reset, "IN_WORLD", 0.8).health_status == "OK"
+    assert harness.update(reset + hold, "UNKNOWN", 0.2).health_low
+    assert harness.update(reset + hold + 1, "UNKNOWN", 0.2).health_status == "OCCLUDED"
+
+
+def test_cached_in_world_uses_detector_origin_not_consumer_frame(health_config: HealthConfig) -> None:
+    config = replace(health_config, screen_unknown_hold_frames=7)
+    harness = VerdictHarness(config)
+    origin = 10
+    harness.update(origin, "IN_WORLD", 0.8)
+    harness.update(origin + 1, "IN_WORLD", 0.8, screen_id=origin)
+    assert harness.update(origin + config.screen_unknown_hold_frames, "UNKNOWN", 0.2).health_low
+    expired = harness.update(origin + config.screen_unknown_hold_frames + 1, "UNKNOWN", 0.2)
+    assert (expired.health_status, expired.health_low) == ("OCCLUDED", False)
+
+
+@pytest.mark.parametrize("missing", ["health", "screen", "screen_result"])
+def test_missing_reading_overrides_active_hold(health_config: HealthConfig, missing: str) -> None:
+    harness = VerdictHarness(health_config)
+    assert harness.update(0, "IN_WORLD", 0.2).health_low
+    assert harness.update(1, "UNKNOWN", 0.2).health_low
+    if missing == "health":
+        harness.health.last_inference_frame_id = None
+    elif missing == "screen":
+        harness.screen.last_inference_frame_id = None
+    else:
+        harness.screen.result = None
+    state = harness.updater.update(StampedFrame(2, 0.0, None))
+    assert (state.health_status, state.health_low) == ("UNKNOWN", False)
+
+
+@pytest.mark.parametrize("stale", ["health", "screen"])
+def test_stale_reading_overrides_active_unknown_hold(health_config: HealthConfig, stale: str) -> None:
+    harness = VerdictHarness(health_config)
+    assert harness.update(0, "IN_WORLD", 0.2).health_low
+    frame_id = health_config.max_age_frames + 1
+    health_id = 0 if stale == "health" else frame_id
+    screen_id = 0 if stale == "screen" else frame_id
+    state = harness.update(frame_id, "UNKNOWN", 0.2, health_id=health_id, screen_id=screen_id)
+    assert (state.health_status, state.health_low) == ("UNKNOWN", False)
+
+
+def test_hold_changes_only_health_not_screen_diff_or_mounted(health_config: HealthConfig) -> None:
+    harness = VerdictHarness(health_config)
+    harness.screen.mounted_evidence = ("horse_corner",)
+    harness.update(0, "IN_WORLD", 0.8)
+    harness.screen.result = ScreenModeResult("IN_WORLD", "IN_WORLD", ("horse_corner",))
+    previous = harness.updater.update(StampedFrame(0, 0.0, None))
+    assert previous.mounted
+    current = harness.update(1, "UNKNOWN", 0.2)
+    edges = diff(previous, current)
+    assert current.health_low
+    assert current.screen_mode == "UNKNOWN"
+    assert not current.mounted
+    assert edges.screen_mode_changed
+    assert not edges.death_entered
+    dead = harness.update(2, "DEATH", 0.2)
+    assert diff(current, dead).death_entered
+    assert not dead.health_low
+
+
+def test_unknown_hold_uses_frame_ids_not_timestamp(health_config: HealthConfig) -> None:
+    harness = VerdictHarness(health_config)
+    harness.update(0, "IN_WORLD", 0.8)
+    harness.screen.result = ScreenModeResult("UNKNOWN", "UNKNOWN", ())
+    harness.screen.last_inference_frame_id = 1
+    harness.health.result = FillLevelResult(True, None, 0.2, None)
+    harness.health.last_inference_frame_id = 1
+    assert harness.updater.update(StampedFrame(1, float("inf"), None)).health_low
+
+
+def test_zero_hold_config_is_valid(tmp_path: Path) -> None:
+    cfg = _config_values()
+    cfg["screen_unknown_hold_frames"] = 0
+    _write_config(tmp_path, cfg)
+    assert load_health_config(tmp_path, "test").screen_unknown_hold_frames == 0
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.5, None, "600"])
+def test_health_config_direct_constructor_validates_hold(value: object) -> None:
+    with pytest.raises(ValueError, match="screen_unknown_hold_frames"):
+        HealthConfig(0.6, 0.7, 4, 5.0, value)
+
+
+def test_combat_potion_emits_during_health_only_unknown_hold(health_config: HealthConfig) -> None:
+    from d4_bot.combat.config import load_combat_config
+    from d4_bot.combat.loadout import load_combat_loadout
+    from d4_bot.commands import build_command_registry, load_buttons_config
+    from d4_bot.processors.combat import CombatProcessor
+
+    config_dir = REPO_ROOT / "configs"
+    config = load_combat_config(config_dir, "s09")
+    buttons = load_buttons_config(config_dir / "buttons.yaml")
+    commands = build_command_registry(buttons)
+    loadout = load_combat_loadout(config.loadout_path, set(buttons))
+    harness = VerdictHarness(health_config)
+    processor = CombatProcessor(
+        harness.updater, diff, commands, loadout, config,
+        latency_frames=0, potion_cooldown_seconds=health_config.potion_cooldown_s, run_opener=False,
+    )
+    capture = type("Capture", (), {"fps": 60.0})()
+    harness.update(0, "IN_WORLD", 0.8)
+    assert processor.process(StampedFrame(0, 0.0, None), {"capture": capture}) is None
+    state = harness.update(1, "UNKNOWN", health_config.low_threshold / 2)
+    assert state.health_low and state.screen_mode == "UNKNOWN"
+    action = processor.process(StampedFrame(1, 0.0, None), {"capture": capture})
+    assert action is not None and loadout.potion is not None
+    assert action.payload == commands.get(loadout.potion.command)()
+    assert processor.counters.potions_used == 1

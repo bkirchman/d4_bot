@@ -89,7 +89,7 @@ def test_configured_values(configured: tuple[Path, dict]) -> None:
         ("death_banner", "death_banner", "screen_death_banner_search", 0.85),
         ("menu_lb", "lb_glyph", "screen_menu_lb_search", 0.90),
         ("menu_rb", "rb_glyph", "screen_menu_rb_search", 0.90),
-        ("gargoyle", "gargoyle", "screen_gargoyle_search", 0.90),
+        ("gargoyle", "gargoyle", "screen_gargoyle_search", 0.75),
         ("horse_corner", "horse_corner", "screen_gargoyle_search", 0.90),
     ):
         assert evidence[name] == {

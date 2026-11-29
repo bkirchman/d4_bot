@@ -80,6 +80,7 @@ class GameStateUpdater:
         self._detectors = dict(detectors)
         self._health_config = health_config
         self._health_status = "UNKNOWN"
+        self._last_in_world_frame_id: int | None = None
         self._enemy_flag = (
             DebouncedFlag(enemy_config.enter_evaluations, enemy_config.exit_evaluations)
             if enemy_config is not None else None
@@ -163,6 +164,8 @@ class GameStateUpdater:
             screen_detector = self._detectors["screen_mode"]
             screen_mode = screen_result.mode
             screen_mode_frame_id = getattr(screen_detector, "last_inference_frame_id")
+            if screen_mode == "IN_WORLD":
+                self._last_in_world_frame_id = screen_mode_frame_id
             mounted = screen_mode == "IN_WORLD" and any(
                 name in screen_result.matched for name in getattr(screen_detector, "mounted_evidence")
             )
@@ -174,7 +177,11 @@ class GameStateUpdater:
             or frame.frame_id - screen_mode_frame_id > self._health_config.max_age_frames
         ):
             health_status = "UNKNOWN"
-        elif screen_mode != "IN_WORLD":
+        elif screen_mode != "IN_WORLD" and not (
+            screen_mode == "UNKNOWN"
+            and self._last_in_world_frame_id is not None
+            and frame.frame_id - self._last_in_world_frame_id <= self._health_config.screen_unknown_hold_frames
+        ):
             health_status = "OCCLUDED"
         elif not health_liquid_found:
             health_status = "LOW" if self._health_status == "LOW" else "OCCLUDED"

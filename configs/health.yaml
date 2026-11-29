@@ -1,6 +1,8 @@
 low_threshold: 0.60
 release_threshold: 0.70
 max_age_frames: 4
+# PLACEHOLDER: about 10 s at 60 fps; tune from live low-health recordings.
+screen_unknown_hold_frames: 600
 # PLACEHOLDER: varies in game; loaded and validated for future M1 potion policy,
 # not used by the health verdict.
 potion_cooldown_s: 5.0
