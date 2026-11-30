@@ -753,6 +753,8 @@ First-draft evidence failed in two places: inventory and skills menus leave the 
 - **Separate revive-screen detector.** Rejected: duplicates the DEATH rule.
 - **Per-screen menu modes in screen_mode.** Rejected: multiplies modes; menu identity is a sub-state.
 
+Amendment 2026-11-30: horse_corner threshold 0.90 -> 0.80. Live mounted frames score 0.88 (recording m2_r2_mount); all other frames <= 0.22.
+
 ### ADR-028 — Text is read by a change-gated, rate-limited, urgency-suppressed synchronous reader (easyocr on GPU first)
 
 **Date:** 2026-11-28.
