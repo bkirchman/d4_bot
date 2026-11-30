@@ -36,7 +36,7 @@ class CombatCounters:
 class CombatProcessor(FrameProcessor):
     def __init__(
         self,
-        updater: GameStateUpdater,
+        updater: GameStateUpdater | None,
         state_differ: Callable[[GameState | None, GameState], StateDiff],
         commands: CommandRegistry,
         loadout: CombatLoadout,
@@ -122,10 +122,20 @@ class CombatProcessor(FrameProcessor):
         )
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Optional[Action]:
+        if self._updater is None:
+            raise RuntimeError("process() requires an updater; use step() when the caller owns the GameStateUpdater")
         if not self._safety_checked:
             self._check_sustain_safety(services)
             self._safety_checked = True
         state = self._updater.update(frame)
+        return self.step(frame, state, services)
+
+    def step(
+        self, frame: StampedFrame, state: GameState, services: Mapping[str, Any],
+    ) -> Optional[Action]:
+        if not self._safety_checked:
+            self._check_sustain_safety(services)
+            self._safety_checked = True
         self._state_differ(self._previous_state, state)
         self._previous_state = state
         self._ticks += 1

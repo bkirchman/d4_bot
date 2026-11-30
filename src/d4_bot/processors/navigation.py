@@ -45,7 +45,7 @@ class ActiveRecoveryRung:
 class NavigationProcessor(FrameProcessor):
     def __init__(
         self,
-        updater: GameStateUpdater,
+        updater: GameStateUpdater | None,
         state_differ: Callable[[GameState | None, GameState], StateDiff],
         commands: CommandRegistry,
         latency_frames: int,
@@ -300,7 +300,20 @@ class NavigationProcessor(FrameProcessor):
         if self.is_terminal:
             return None
 
+        if self._updater is None:
+            raise RuntimeError("process() requires an updater; use step() when the caller owns the GameStateUpdater")
         state = self._updater.update(frame)
+        return self.step(frame, state, services)
+
+    def step(
+        self,
+        frame: StampedFrame,
+        state: GameState,
+        services: Mapping[str, Any],
+    ) -> Optional[Action]:
+        if self.is_terminal:
+            return None
+
         state_diff = self._state_differ(self._prev_state, state)
         self._prev_state = state
         self._update_stale_ticks_metric(frame.frame_id, state)
