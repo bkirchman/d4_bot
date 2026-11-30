@@ -44,4 +44,4 @@ evidence:
     type: template_match
     template: configs/templates/screen_mode/horse_corner.png
     roi: screen_gargoyle_search
-    threshold: 0.90
+    threshold: 0.80
