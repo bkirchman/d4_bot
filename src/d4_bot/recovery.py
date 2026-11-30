@@ -128,6 +128,11 @@ class StuckMonitor:
     def stuck_event_count(self) -> int:
         return self._stuck_event_count
 
+    def reset_window(self) -> None:
+        """Discard motion history and restart the ladder, preserving the run's budget and terminal state."""
+        self._raw_motion_history.clear()
+        self._ladder.reset()
+
     def update(self, state: GameState, *, pre_effect_elapsed: bool = True) -> RecoveryDirective | None:
         if self._terminal:
             return self._terminal_directive

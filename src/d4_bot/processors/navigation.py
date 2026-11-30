@@ -183,6 +183,7 @@ class NavigationProcessor(FrameProcessor):
 
         self._state = NavigationState.STEERING
         self._terminal_status: str | None = None
+        self._suspended = False
         self._prev_state: GameState | None = None
 
         self._last_significant_change_frame_id: int | None = None
@@ -292,6 +293,38 @@ class NavigationProcessor(FrameProcessor):
     def is_terminal(self) -> bool:
         return self._terminal_status is not None
 
+    @property
+    def is_suspended(self) -> bool:
+        """Whether navigation is paused pending an explicit resume."""
+        return self._suspended
+
+    def suspend(self) -> None:
+        """Pause navigation without changing its state; terminal processors are unchanged."""
+        if self._suspended or self.is_terminal:
+            return
+        self._suspended = True
+
+    def resume(self) -> None:
+        """Resume with fresh transient state, preserving run-wide outcomes and latency history."""
+        if not self._suspended:
+            return
+        self._suspended = False
+        self._active_recovery = None
+        if not self.is_terminal:
+            self._state = NavigationState.STEERING
+        self._stuck_monitor.reset_window()
+        self._last_known_good_direction = None
+        self._last_known_good_direction_frame_id = None
+        self._previous_burst_direction = None
+        self._last_emission_attempt_frame_id = None
+        self._search_started_frame_id = None
+        self._nav_lost_started_frame_id = None
+        self._both_lost_ticks = 0
+        self._nav_arrow_lost_ticks = 0
+        self._prev_state = None
+        self._last_non_stale_detection_observed_frame_id = None
+        self._stale_ticks_since_non_stale_detection = 0
+
     def process(
         self,
         frame: StampedFrame,
@@ -311,6 +344,10 @@ class NavigationProcessor(FrameProcessor):
         state: GameState,
         services: Mapping[str, Any],
     ) -> Optional[Action]:
+        if self._suspended:
+            raise RuntimeError(
+                "NavigationProcessor.step() called while suspended; call resume() first"
+            )
         if self.is_terminal:
             return None
 
