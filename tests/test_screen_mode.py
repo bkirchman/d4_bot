@@ -65,9 +65,9 @@ def test_configured_values(configured: tuple[Path, dict]) -> None:
     assert cfg["mounted_evidence"] == ["horse_corner"]
     assert cfg["rules"] == [
         {"name": "DEATH", "any_of": ["death_banner"]},
-        {"name": "MAP", "any_of": ["map_tab"]},
         {"name": "MENU_OTHER", "all_of": ["menu_lb", "menu_rb"]},
         {"name": "IN_WORLD", "any_of": ["gargoyle", "horse_corner"]},
+        {"name": "MAP", "any_of": ["map_tab"]},
     ]
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
     assert {name: rois[name] for name in (
