@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import FrozenInstanceError, dataclass, replace
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from framework.interfaces import Action, StampedFrame
 from d4_bot.combat.config import CombatConfig, load_combat_config
 from d4_bot.combat.loadout import CombatLoadout, PotionSpec, SustainSpec, load_combat_loadout
 from d4_bot.commands import build_command_registry, load_buttons_config
+from d4_bot.detectors.minimap_enemy_dots import ClusterBearing, MinimapEnemyDotsResult
 from d4_bot.health import load_health_config
 from d4_bot.processors.combat import CombatProcessor, CombatState
 from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
@@ -670,3 +672,267 @@ def test_non_world_gate_blocks_idle_engagement_and_potion() -> None:
     assert rig.processor.counters.engage_casts == 0
     assert rig.processor.counters.potions_used == 0
     rig.expect(rig.tick(2, enemy=True), LOADOUT.engage[0])
+
+
+def _aim_rig(
+    *, config: CombatConfig = CONFIG, episodic: bool = False, opener: bool = False,
+    loadout: CombatLoadout = LOADOUT,
+) -> Rig:
+    rig = _rig(config=config, loadout=loadout)
+    rig.processor = CombatProcessor(
+        None, diff, rig.commands, loadout, config, 0, COOLDOWN, opener,
+        standalone_survival=not episodic, episodic=episodic,
+    )
+    return rig
+
+
+def _aim_tick(
+    rig: Rig, frame_id: int, *, cluster: ClusterBearing | None = None,
+    enemy: bool = True, timestamp: float | None = None, mode: str = "IN_WORLD",
+) -> Action | None:
+    timestamp = frame_id / 60 if timestamp is None else timestamp
+    result = MinimapEnemyDotsResult(0, 0, False, {}, nearest_cluster=cluster) if cluster is not None else None
+    state = GameState(
+        frame_id=frame_id, timestamp=timestamp, character_moving=False,
+        character_moving_frame_id=frame_id, enemy_present=enemy,
+        enemy_present_frame_id=frame_id, screen_mode=mode, minimap_enemy_dots=result,
+    )
+    return rig.processor.step(StampedFrame(frame_id, timestamp, None), state, rig.services)
+
+
+def _bearing(degrees: float) -> ClusterBearing:
+    radians = math.radians(degrees)
+    return ClusterBearing(20 * math.cos(radians), 20 * math.sin(radians), 20, 1)
+
+
+@pytest.mark.parametrize("duration", [500, 501])
+def test_aim_duration_must_be_shorter_than_sustain_on_first_step(duration: int) -> None:
+    rig = _aim_rig(config=replace(CONFIG, aim_move_duration_ms=duration))
+    with pytest.raises(ValueError, match="aim_move_duration_ms.*must be shorter than the sustain press duration"):
+        _aim_tick(rig, 0)
+
+
+@pytest.mark.parametrize("episodic", [False, True], ids=["standalone", "episodic"])
+def test_first_sustain_combines_button_and_signed_aim_in_one_packet(episodic: bool) -> None:
+    config = replace(CONFIG, aim_stick_magnitude=80, aim_move_duration_ms=150)
+    rig = _aim_rig(config=config, episodic=episodic)
+    cluster = ClusterBearing(-6, 16, math.hypot(-6, 16), 2)
+    rig.expect(_aim_tick(rig, 0, cluster=cluster), LOADOUT.engage[0])
+    assert rig.processor.counters.aims_sent == 0
+    action = _aim_tick(rig, 1, cluster=cluster)
+    assert action is not None
+    payload = action.payload
+    assert LOADOUT.sustain is not None
+    plain = rig.commands.get(LOADOUT.sustain.command)()
+    assert {key: payload[key] for key in plain} == plain
+    assert payload["move_x"] < 0 < payload["move_y"]
+    assert math.hypot(payload["move_x"], payload["move_y"]) == pytest.approx(80, abs=1)
+    assert payload["move_duration"] == 150
+    assert len(payload) == len(plain) + 3
+    assert rig.commands.get(LOADOUT.sustain.command)() == plain
+    assert rig.processor.counters.aims_sent == rig.processor.counters.sustains_sent == 1
+
+
+def test_cluster_straight_up_aims_negative_y() -> None:
+    rig = _aim_rig()
+    _aim_tick(rig, 0)
+    action = _aim_tick(rig, 1, cluster=ClusterBearing(0, -20, 20, 1))
+    assert action is not None
+    assert action.payload["move_x"] == 0
+    assert action.payload["move_y"] == -CONFIG.aim_stick_magnitude
+
+
+@pytest.mark.parametrize("cluster", [None, ClusterBearing(0, 0, 0, 1), ClusterBearing(0, 0, -1, 1)])
+def test_missing_or_nonpositive_cluster_distance_sends_plain_sustain(cluster: ClusterBearing | None) -> None:
+    rig = _aim_rig()
+    _aim_tick(rig, 0)
+    rig.expect(_aim_tick(rig, 1, cluster=cluster), _sustain(rig).command)
+    assert rig.processor.counters.aims_sent == 0
+    assert rig.processor._last_aim_bearing is None
+
+
+@pytest.mark.parametrize(
+    "initial,next_bearing,threshold,aims",
+    [(0, 30, 45, 1), (0, 90, 45, 2), (170, -170, 45, 1), (0, 90, 90, 2), (0, 0, 0, 2)],
+    ids=["below-threshold", "above-threshold", "wrap-around", "inclusive-threshold", "zero-threshold"],
+)
+def test_sustain_reaim_uses_wrapped_inclusive_angular_threshold(
+    initial: float, next_bearing: float, threshold: float, aims: int,
+) -> None:
+    rig = _aim_rig(config=replace(CONFIG, aim_threshold_degrees=threshold))
+    _aim_tick(rig, 0)
+    assert _aim_tick(rig, 1, cluster=_bearing(initial)) is not None
+    previous_bearing = rig.processor._last_aim_bearing
+    refresh = 1 + _sustain(rig).refresh_ticks
+    action = _aim_tick(rig, refresh, cluster=_bearing(next_bearing))
+    assert action is not None
+    assert ("move_duration" in action.payload) == (aims == 2)
+    assert rig.processor.counters.aims_sent == aims
+    if aims == 1:
+        assert rig.processor._last_aim_bearing == previous_bearing
+
+
+def test_aiming_does_not_change_refresh_cadence_or_accumulate_small_drift() -> None:
+    rig = _aim_rig()
+    _aim_tick(rig, 0)
+    _aim_tick(rig, 1, cluster=_bearing(0))
+    refresh = _sustain(rig).refresh_ticks
+    assert _aim_tick(rig, refresh, cluster=_bearing(90)) is None
+    rig.expect(_aim_tick(rig, 1 + refresh, cluster=_bearing(30)), _sustain(rig).command)
+    action = _aim_tick(rig, 1 + refresh * 2, cluster=_bearing(60))
+    assert action is not None and "move_duration" in action.payload
+    assert rig.processor.counters.aims_sent == 2
+    assert rig.processor.counters.sustains_sent == 3
+
+
+def test_new_engagement_resets_aim_but_kill_verify_reentry_does_not() -> None:
+    rig = _aim_rig(config=replace(CONFIG, max_engagements=None, kill_verify_extra_ticks=2))
+    _aim_tick(rig, 0)
+    _aim_tick(rig, 1, cluster=_bearing(0))
+    original = rig.processor._last_aim_bearing
+    _aim_tick(rig, 2, enemy=False)
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    _aim_tick(rig, 3)
+    assert rig.processor.combat_state == CombatState.ATTACKING
+    assert rig.processor._last_aim_bearing == original
+    _aim_tick(rig, 4, enemy=False)
+    _aim_tick(rig, 6, enemy=False)
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.counters.engagements == 1
+    rig.expect(_aim_tick(rig, 7), LOADOUT.engage[0])
+    assert rig.processor._last_aim_bearing is None
+    action = _aim_tick(rig, 8, cluster=_bearing(0))
+    assert action is not None and "move_duration" in action.payload
+    assert rig.processor.counters.aims_sent == 2
+
+
+def test_episodic_requires_external_survival() -> None:
+    rig = _rig()
+    with pytest.raises(ValueError, match=r"episodic mode requires standalone_survival=False \(the arbiter owns survival\)"):
+        CombatProcessor(None, diff, rig.commands, LOADOUT, CONFIG, 0, COOLDOWN, episodic=True)
+
+
+def test_episodic_idle_never_terminates_and_properties_are_read_only() -> None:
+    rig = _aim_rig(episodic=True)
+    assert not rig.processor.episode_active
+    assert rig.processor.last_episode_result is None
+    assert _aim_tick(rig, 0, enemy=False) is None
+    assert _aim_tick(rig, 1000, timestamp=CONFIG.idle_clear_seconds * 2, enemy=False) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert not rig.processor.episode_active
+    assert rig.processor.status == "running"
+    for name in ("episode_active", "last_episode_result"):
+        with pytest.raises(AttributeError):
+            setattr(rig.processor, name, True)
+
+
+def test_episodic_clear_counts_engagements_ignores_limit_and_reengages() -> None:
+    rig = _aim_rig(episodic=True, config=replace(CONFIG, max_engagements=1, kill_verify_extra_ticks=1))
+    for start in (0, 10):
+        rig.expect(_aim_tick(rig, start), LOADOUT.engage[0])
+        assert rig.processor.episode_active
+        _aim_tick(rig, start + 1, cluster=_bearing(0))
+        _aim_tick(rig, start + 2, enemy=False)
+        assert rig.processor.episode_active
+        assert _aim_tick(rig, start + 3, enemy=False) is None
+        assert rig.processor.combat_state == CombatState.IDLE
+        assert rig.processor.last_episode_result == "cleared"
+        assert rig.processor.status == "running"
+    assert rig.processor.counters.engagements == 2
+    assert rig.processor.counters.aims_sent == 2
+    assert rig.processor.counters.combat_timeouts == 0
+
+
+def test_episodic_timeout_clears_pending_returns_idle_and_can_reengage() -> None:
+    loadout = replace(LOADOUT, engage=("press_left_trigger", "press_x"))
+    rig = _aim_rig(
+        episodic=True, loadout=loadout, config=replace(CONFIG, engagement_timeout_seconds=0.1),
+    )
+    rig.expect(_aim_tick(rig, 0, timestamp=0), "press_left_trigger")
+    assert _aim_tick(rig, 1, timestamp=0.1) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.last_episode_result == "timeout"
+    assert rig.processor.counters.combat_timeouts == 1
+    assert rig.processor.counters.engagements == 0
+    assert rig.processor.counters.engage_casts == 1
+    assert not rig.processor._pending
+    assert rig.processor._last_sustain_frame_id is None
+    assert rig.processor.status == "running"
+    rig.expect(_aim_tick(rig, 2, timestamp=0.2), "press_left_trigger")
+    assert rig.processor.episode_active
+
+
+@pytest.mark.parametrize("aimed", [False, True], ids=["plain", "aimed"])
+@pytest.mark.parametrize("outcome", ["cleared", "timeout"])
+def test_episode_active_covers_remaining_button_hold_until_exact_expiry(aimed: bool, outcome: str) -> None:
+    config = replace(
+        CONFIG, kill_verify_extra_ticks=1,
+        engagement_timeout_seconds=0.125 if outcome == "timeout" else 1.0,
+    )
+    rig = _aim_rig(episodic=True, config=config)
+    _aim_tick(rig, 0, timestamp=10)
+    _aim_tick(rig, 1, timestamp=10.0625, cluster=_bearing(0) if aimed else None)
+    assert rig.processor.episode_active
+    if outcome == "cleared":
+        _aim_tick(rig, 2, timestamp=10.125, enemy=False)
+        _aim_tick(rig, 3, timestamp=10.1875, enemy=False)
+    else:
+        _aim_tick(rig, 2, timestamp=10.125)
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.last_episode_result == outcome
+    assert rig.processor.episode_active
+    _aim_tick(rig, 100, timestamp=10.5625 - 1 / 60, enemy=False, mode="UNKNOWN")
+    assert rig.processor.episode_active
+    _aim_tick(rig, 101, timestamp=10.5625, enemy=False, mode="UNKNOWN")
+    assert not rig.processor.episode_active
+    assert rig.processor.status == "running"
+
+
+def test_episode_active_tracks_last_not_first_sustain_timestamp() -> None:
+    rig = _aim_rig(episodic=True, config=replace(CONFIG, kill_verify_extra_ticks=1))
+    _aim_tick(rig, 0, timestamp=0)
+    _aim_tick(rig, 1, timestamp=0.125)
+    _aim_tick(rig, 16, timestamp=0.375)
+    _aim_tick(rig, 17, timestamp=0.4, enemy=False)
+    _aim_tick(rig, 18, timestamp=0.425, enemy=False)
+    _aim_tick(rig, 19, timestamp=0.75, enemy=False)
+    assert rig.processor.episode_active
+    _aim_tick(rig, 20, timestamp=0.875, enemy=False)
+    assert not rig.processor.episode_active
+
+
+def test_episodic_opener_runs_once_and_non_world_gate_blocks_actions() -> None:
+    rig = _aim_rig(episodic=True, opener=True, config=replace(CONFIG, kill_verify_extra_ticks=1))
+    assert _aim_tick(rig, 0, mode="UNKNOWN") is None
+    assert not rig.processor.episode_active
+    rig.expect(_aim_tick(rig, 1, timestamp=0), LOADOUT.opener[0])
+    assert not rig.processor.episode_active
+    assert _aim_tick(rig, 2, timestamp=CONFIG.opener_settle_seconds / 2) is None
+    rig.expect(_aim_tick(rig, 3, timestamp=CONFIG.opener_settle_seconds), LOADOUT.engage[0])
+    assert _aim_tick(rig, 4, mode="DEATH", timestamp=CONFIG.opener_settle_seconds + 0.1) is None
+    assert rig.processor.combat_state == CombatState.ATTACKING
+    _aim_tick(rig, 5, enemy=False, timestamp=CONFIG.opener_settle_seconds + 0.2)
+    _aim_tick(rig, 6, enemy=False, timestamp=CONFIG.opener_settle_seconds + 0.3)
+    rig.expect(_aim_tick(rig, 7, timestamp=CONFIG.opener_settle_seconds + 0.4), LOADOUT.engage[0])
+    assert rig.processor.counters.openers_sent == 1
+    assert rig.processor.status == "running"
+
+
+@pytest.mark.parametrize("terminal", ["combat_timeout", "combat_clear", "max_engagements"])
+def test_standalone_terminal_statuses_and_timeout_counter_remain_unchanged(terminal: str) -> None:
+    config = replace(CONFIG, engagement_timeout_seconds=1, idle_clear_seconds=1,
+                     max_engagements=1, kill_verify_extra_ticks=1)
+    rig = _aim_rig(config=config)
+    if terminal == "combat_clear":
+        _aim_tick(rig, 0, enemy=False, timestamp=0)
+        _aim_tick(rig, 1, enemy=False, timestamp=1)
+    elif terminal == "combat_timeout":
+        _aim_tick(rig, 0, timestamp=0)
+        _aim_tick(rig, 1, timestamp=1)
+    else:
+        _aim_tick(rig, 0)
+        _aim_tick(rig, 1, enemy=False)
+        _aim_tick(rig, 2, enemy=False)
+    assert rig.processor.terminal_reason == terminal
+    assert rig.processor.counters.combat_timeouts == 0
+    assert not rig.processor.episode_active

@@ -22,6 +22,7 @@ KEYS = (
     "loadout_path", "opener_settle_seconds", "idle_clear_seconds",
     "engagement_timeout_seconds", "kill_verify_extra_ticks", "max_engagements",
     "detectors", "history_capacity", "record_output_dir",
+    "aim_threshold_degrees", "aim_stick_magnitude", "aim_move_duration_ms",
 )
 
 
@@ -138,4 +139,38 @@ def test_combat_root_and_override_must_be_mappings(tmp_path: Path, value: object
     season_dir.mkdir(parents=True)
     (season_dir / "overrides.yaml").write_text(yaml.safe_dump({"combat": value}), encoding="utf-8")
     with pytest.raises(ValueError, match="combat.*mapping"):
+        load_combat_config(tmp_path, "test")
+
+
+def test_shipped_aiming_config_values() -> None:
+    config = load_combat_config(CONFIG_DIR, "s09")
+    assert config.aim_threshold_degrees == 45.0
+    assert config.aim_stick_magnitude == 100
+    assert config.aim_move_duration_ms == 200
+
+
+@pytest.mark.parametrize("value", [0, 180])
+def test_aim_threshold_accepts_inclusive_boundaries(tmp_path: Path, value: float) -> None:
+    values = _values()
+    values["aim_threshold_degrees"] = value
+    _write_config(tmp_path, values)
+    assert load_combat_config(tmp_path, "test").aim_threshold_degrees == value
+
+
+@pytest.mark.parametrize("value", [-1, 181, float("nan"), float("inf"), float("-inf"), True, "45", None])
+def test_aim_threshold_rejects_invalid_values(tmp_path: Path, value: object) -> None:
+    values = _values()
+    values["aim_threshold_degrees"] = value
+    _write_config(tmp_path, values)
+    with pytest.raises(ValueError, match="aim_threshold_degrees"):
+        load_combat_config(tmp_path, "test")
+
+
+@pytest.mark.parametrize("key", ["aim_stick_magnitude", "aim_move_duration_ms"])
+@pytest.mark.parametrize("value", [0, -1, True, False, 1.5, "100", None])
+def test_aim_positive_integer_config_rejects_invalid_values(tmp_path: Path, key: str, value: object) -> None:
+    values = _values()
+    values[key] = value
+    _write_config(tmp_path, values)
+    with pytest.raises(ValueError, match=key):
         load_combat_config(tmp_path, "test")

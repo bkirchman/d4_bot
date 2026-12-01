@@ -353,7 +353,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         _event(events, last_frame, processor, "terminal", status=status)
         print(
             f"TERMINAL status={status} engagements={counters.engagements} potions_used={counters.potions_used} "
-            f"sustains_sent={counters.sustains_sent} engage_casts={counters.engage_casts} "
+            f"sustains_sent={counters.sustains_sent} aims_sent={counters.aims_sent} engage_casts={counters.engage_casts} "
             f"openers_sent={counters.openers_sent} ticks={counters.ticks} elapsed_s={elapsed:.3f} "
             f"fps={loop.achieved_fps}", file=deps.stdout,
         )

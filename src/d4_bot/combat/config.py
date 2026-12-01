@@ -18,8 +18,22 @@ class CombatConfig:
     detectors: tuple[str, ...]
     history_capacity: int
     record_output_dir: str
+    aim_threshold_degrees: float
+    aim_stick_magnitude: int
+    aim_move_duration_ms: int
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.aim_threshold_degrees, bool)
+            or not isinstance(self.aim_threshold_degrees, (int, float))
+            or not math.isfinite(self.aim_threshold_degrees)
+            or not 0 <= self.aim_threshold_degrees <= 180
+        ):
+            raise ValueError("combat config 'aim_threshold_degrees' must be finite and between 0 and 180")
+        for name in ("aim_stick_magnitude", "aim_move_duration_ms"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"combat config '{name}' must be an integer at least 1")
         for name in ("opener_settle_seconds", "idle_clear_seconds", "engagement_timeout_seconds"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -70,6 +84,7 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         "loadout_path", "opener_settle_seconds", "idle_clear_seconds",
         "engagement_timeout_seconds", "kill_verify_extra_ticks", "max_engagements",
         "detectors", "history_capacity", "record_output_dir",
+        "aim_threshold_degrees", "aim_stick_magnitude", "aim_move_duration_ms",
     )
     for key in keys:
         if key not in values:
@@ -88,4 +103,7 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         detectors=tuple(values["detectors"]),
         history_capacity=values["history_capacity"],
         record_output_dir=values["record_output_dir"],
+        aim_threshold_degrees=values["aim_threshold_degrees"],
+        aim_stick_magnitude=values["aim_stick_magnitude"],
+        aim_move_duration_ms=values["aim_move_duration_ms"],
     )

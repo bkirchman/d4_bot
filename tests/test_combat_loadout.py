@@ -97,6 +97,7 @@ def _base_loadout() -> dict:
         "sustain": {
             "command": "sustain_a",
             "refresh_ticks": 1,
+            "hold_behaviour": "aim",
         },
         "potion": {"command": "press_lb"},
         "rotation": [],
@@ -108,7 +109,7 @@ def _base_loadout() -> dict:
     [
         ("opener", ["missing"]),
         ("engage", ["missing"]),
-        ("sustain", {"command": "missing", "refresh_ticks": 1}),
+        ("sustain", {"command": "missing", "refresh_ticks": 1, "hold_behaviour": "aim"}),
         ("potion", {"command": "missing"}),
         ("rotation", [{"command": "missing", "delay_ticks": 0, "gate": "none"}]),
     ],
@@ -136,7 +137,7 @@ def test_loadout_rejects_old_or_unknown_sustain_keys(tmp_path: Path, key: str) -
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 
-@pytest.mark.parametrize("key", ["command", "refresh_ticks"])
+@pytest.mark.parametrize("key", ["command", "refresh_ticks", "hold_behaviour"])
 def test_loadout_rejects_missing_sustain_keys(tmp_path: Path, key: str) -> None:
     data = _base_loadout()
     del data["sustain"][key]
@@ -184,4 +185,28 @@ def test_loadout_rejects_unknown_top_level_key_and_missing_name(tmp_path: Path) 
     data = _base_loadout()
     del data["name"]
     with pytest.raises(ValueError, match="name: is required"):
+        load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
+
+
+def test_sustain_hold_behaviour_aim_is_accepted(tmp_path: Path) -> None:
+    loadout = load_combat_loadout(_write_loadout(tmp_path, _base_loadout()), REGISTRY_NAMES)
+    assert loadout.sustain is not None
+    assert loadout.sustain.hold_behaviour == "aim"
+    shipped = load_combat_loadout(LOADOUT_PATH, REGISTRY_NAMES)
+    assert shipped.sustain is not None
+    assert shipped.sustain.hold_behaviour == "aim"
+
+
+def test_sustain_hold_behaviour_move_is_explicitly_unsupported(tmp_path: Path) -> None:
+    data = _base_loadout()
+    data["sustain"]["hold_behaviour"] = "move"
+    with pytest.raises(ValueError, match="sustain.hold_behaviour: 'move' is not supported in M2 v1"):
+        load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
+
+
+@pytest.mark.parametrize("value", ["other", "", None, True, 1, [], {}])
+def test_sustain_hold_behaviour_rejects_unknown_values(tmp_path: Path, value: object) -> None:
+    data = _base_loadout()
+    data["sustain"]["hold_behaviour"] = value
+    with pytest.raises(ValueError, match="sustain.hold_behaviour"):
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)

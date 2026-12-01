@@ -12,6 +12,7 @@ import yaml
 class SustainSpec:
     command: str
     refresh_ticks: int
+    hold_behaviour: str = "aim"
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,16 +96,21 @@ def load_combat_loadout(path: str | Path, registry_names: Collection[str]) -> Co
     if sustain_value is not None:
         sustain_map = _mapping(sustain_value, loadout_path, "sustain")
         for key in sustain_map:
-            if key not in {"command", "refresh_ticks"}:
+            if key not in {"command", "refresh_ticks", "hold_behaviour"}:
                 raise _fail(loadout_path, f"sustain.{key}", "unknown key")
-        for key in ("command", "refresh_ticks"):
+        for key in ("command", "refresh_ticks", "hold_behaviour"):
             if key not in sustain_map:
                 raise _fail(loadout_path, f"sustain.{key}", "is required")
         command = _command(sustain_map["command"], loadout_path, "sustain.command", registry_names)
         refresh_ticks = _positive_int(
             sustain_map["refresh_ticks"], loadout_path, "sustain.refresh_ticks", allow_zero=False,
         )
-        sustain = SustainSpec(command, refresh_ticks)
+        hold_behaviour = sustain_map["hold_behaviour"]
+        if hold_behaviour == "move":
+            raise _fail(loadout_path, "sustain.hold_behaviour", "'move' is not supported in M2 v1")
+        if hold_behaviour != "aim":
+            raise _fail(loadout_path, "sustain.hold_behaviour", "must be 'aim'")
+        sustain = SustainSpec(command, refresh_ticks, hold_behaviour)
 
     potion = None
     potion_value = loaded.get("potion")

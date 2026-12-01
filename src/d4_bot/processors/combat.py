@@ -11,7 +11,7 @@ from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.combat.config import CombatConfig
 from d4_bot.combat.loadout import CombatLoadout
-from d4_bot.processors.navigation import _capture_fps_from_services
+from d4_bot.processors.navigation import _capture_fps_from_services, _clamp
 from d4_bot.state import GameState, GameStateUpdater, StateDiff
 from d4_bot.survival import SurvivalReflex
 
@@ -32,6 +32,8 @@ class CombatCounters:
     openers_sent: int
     engage_casts: int
     ticks: int
+    aims_sent: int
+    combat_timeouts: int
 
 
 class CombatProcessor(FrameProcessor):
@@ -48,7 +50,10 @@ class CombatProcessor(FrameProcessor):
         *,
         standalone_survival: bool = True,
         left_world_seconds: float | None = None,
+        episodic: bool = False,
     ) -> None:
+        if episodic and standalone_survival:
+            raise ValueError("episodic mode requires standalone_survival=False (the arbiter owns survival)")
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative integer")
         if (
@@ -73,6 +78,7 @@ class CombatProcessor(FrameProcessor):
         self._loadout = loadout
         self._config = config
         self._latency_frames = latency_frames
+        self._episodic = episodic
         self._survival = (
             SurvivalReflex(
                 commands,
@@ -91,6 +97,11 @@ class CombatProcessor(FrameProcessor):
         self._safety_checked = False
         self._last_opener_timestamp: float | None = None
         self._last_sustain_frame_id: int | None = None
+        self._last_sustain_timestamp: float | None = None
+        self._latest_frame_timestamp: float | None = None
+        self._sustain_press_ms = 0
+        self._last_aim_bearing: float | None = None
+        self._last_episode_result: str | None = None
         self._idle_start = 0.0
         self._engagement_start = 0.0
         self._verify_start = 0
@@ -99,6 +110,8 @@ class CombatProcessor(FrameProcessor):
         self._openers_sent = 0
         self._engage_casts = 0
         self._ticks = 0
+        self._aims_sent = 0
+        self._combat_timeouts = 0
 
     @property
     def combat_state(self) -> CombatState:
@@ -121,6 +134,21 @@ class CombatProcessor(FrameProcessor):
         return self._terminal_reason
 
     @property
+    def episode_active(self) -> bool:
+        if self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY):
+            return True
+        return (
+            self._combat_state == CombatState.IDLE
+            and self._last_sustain_timestamp is not None
+            and self._latest_frame_timestamp is not None
+            and self._latest_frame_timestamp < self._last_sustain_timestamp + self._sustain_press_ms / 1000
+        )
+
+    @property
+    def last_episode_result(self) -> str | None:
+        return self._last_episode_result
+
+    @property
     def counters(self) -> CombatCounters:
         return CombatCounters(
             engagements=self._engagements,
@@ -129,6 +157,8 @@ class CombatProcessor(FrameProcessor):
             openers_sent=self._openers_sent,
             engage_casts=self._engage_casts,
             ticks=self._ticks,
+            aims_sent=self._aims_sent,
+            combat_timeouts=self._combat_timeouts,
         )
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Optional[Action]:
@@ -148,6 +178,7 @@ class CombatProcessor(FrameProcessor):
             self._safety_checked = True
         self._state_differ(self._previous_state, state)
         self._previous_state = state
+        self._latest_frame_timestamp = frame.timestamp
         self._ticks += 1
         if self.is_terminal:
             return None
@@ -190,7 +221,27 @@ class CombatProcessor(FrameProcessor):
             )
         ):
             action = self._action(frame, sustain.command)
+            cluster = state.minimap_enemy_dots.nearest_cluster if state.minimap_enemy_dots is not None else None
+            if sustain.hold_behaviour == "aim" and cluster is not None and cluster.distance > 0:
+                bearing = math.atan2(cluster.dy, cluster.dx)
+                difference = (
+                    abs(math.degrees(math.atan2(
+                        math.sin(bearing - self._last_aim_bearing),
+                        math.cos(bearing - self._last_aim_bearing),
+                    )))
+                    if self._last_aim_bearing is not None else None
+                )
+                if difference is None or difference >= self._config.aim_threshold_degrees:
+                    magnitude = self._config.aim_stick_magnitude
+                    payload = dict(action.payload)
+                    payload["move_x"] = _clamp(round(cluster.dx / cluster.distance * magnitude), -magnitude, magnitude)
+                    payload["move_y"] = _clamp(round(cluster.dy / cluster.distance * magnitude), -magnitude, magnitude)
+                    payload["move_duration"] = self._config.aim_move_duration_ms
+                    action = Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
+                    self._last_aim_bearing = bearing
+                    self._aims_sent += 1
             self._last_sustain_frame_id = frame.frame_id
+            self._last_sustain_timestamp = frame.timestamp
             self._sustains_sent += 1
             return action
         return None
@@ -208,8 +259,9 @@ class CombatProcessor(FrameProcessor):
                 self._combat_state = CombatState.ATTACKING
                 self._engagement_start = frame.timestamp
                 self._last_sustain_frame_id = None
+                self._last_aim_bearing = None
                 self._pending.extend((name, "engage") for name in self._loadout.engage)
-            elif frame.timestamp - self._idle_start >= self._config.idle_clear_seconds:
+            elif not self._episodic and frame.timestamp - self._idle_start >= self._config.idle_clear_seconds:
                 self._terminate("combat_clear")
             return
 
@@ -218,7 +270,14 @@ class CombatProcessor(FrameProcessor):
                 self._combat_state == CombatState.ATTACKING
                 and frame.timestamp - self._engagement_start >= self._config.engagement_timeout_seconds
             ):
-                self._terminate("combat_timeout")
+                if self._episodic:
+                    self._combat_timeouts += 1
+                    self._pending.clear()
+                    self._last_sustain_frame_id = None
+                    self._enter_idle(frame.timestamp)
+                    self._last_episode_result = "timeout"
+                else:
+                    self._terminate("combat_timeout")
                 return
             if self._combat_state == CombatState.ATTACKING and not state.enemy_engaged:
                 self._combat_state = CombatState.KILL_VERIFY
@@ -233,9 +292,12 @@ class CombatProcessor(FrameProcessor):
                     self._pending.clear()
                     self._last_sustain_frame_id = None
                     self._enter_idle(frame.timestamp)
-                    maximum = self._config.max_engagements
-                    if maximum is not None and self._engagements >= maximum:
-                        self._terminate("max_engagements")
+                    if self._episodic:
+                        self._last_episode_result = "cleared"
+                    else:
+                        maximum = self._config.max_engagements
+                        if maximum is not None and self._engagements >= maximum:
+                            self._terminate("max_engagements")
 
     def _enter_idle(self, timestamp: float) -> None:
         self._combat_state = CombatState.IDLE
@@ -269,6 +331,12 @@ class CombatProcessor(FrameProcessor):
         ):
             raise ValueError(f"sustain command '{sustain.command}' must have one positive integer press duration")
         duration_ms = durations[0]
+        self._sustain_press_ms = duration_ms
+        if sustain.hold_behaviour == "aim" and self._config.aim_move_duration_ms >= duration_ms:
+            raise ValueError(
+                f"aim_move_duration_ms {self._config.aim_move_duration_ms} must be shorter than "
+                f"the sustain press duration {duration_ms}"
+            )
         refresh_ms = sustain.refresh_ticks / fps * 1000.0
         if refresh_ms > duration_ms * 0.5:
             raise ValueError(

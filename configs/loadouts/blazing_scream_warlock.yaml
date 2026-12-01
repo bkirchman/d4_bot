@@ -3,6 +3,7 @@ opener: [press_rb]
 engage: [press_left_trigger]
 sustain:
   command: sustain_a
+  hold_behaviour: aim # stick aims while A is held (Blazing Scream roots the character)
   refresh_ticks: 15 # PLACEHOLDER: re-send period in ticks; processor requires refresh period <= half the command's press duration; tuned live
 potion:
   command: press_lb

@@ -6,6 +6,9 @@ combat:
   engagement_timeout_seconds: 60.0 # continuous engagement longer than this -> combat_timeout
   kill_verify_extra_ticks: 12 # PLACEHOLDER: added to latency_frames to form the kill-verify window; tuned live
   max_engagements: 10 # null = unlimited
+  aim_threshold_degrees: 45.0 # PLACEHOLDER: re-aim when the nearest cluster's bearing differs from the last aim by at least this; 0 = re-aim on every sustain refresh; tuned live
+  aim_stick_magnitude: 100 # full deflection, same as move_nav_burst
+  aim_move_duration_ms: 200 # PLACEHOLDER: stick hold per aim; must be < the sustain press duration so the stick releases before A; tuned live
   detectors: [target_bar_presence, minimap_enemy_dots, health_globe, screen_mode] # detector config names in configs/detectors
   history_capacity: 64
   record_output_dir: frames/combat_run
