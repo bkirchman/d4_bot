@@ -318,11 +318,18 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 if args.verbose and processor.counters.ticks % VERBOSE_STATE_INTERVAL_TICKS == 0:
                     state = processor.latest_state
                     assert state is not None
+                    nearest = state.minimap_enemy_dots.nearest_cluster if state.minimap_enemy_dots else None
+                    nearest_text = (
+                        f"{nearest.dx:.1f},{nearest.dy:.1f},{nearest.distance:.1f},{nearest.est_count}"
+                        if nearest is not None else "None"
+                    )
                     print(
                         f"[f={frame.frame_id}] state={current_state.name} enemy_present={state.enemy_present} "
                         f"enemy_nearby={state.enemy_nearby} "
                         f"dots_in_radius={state.minimap_enemy_dots.dots_in_radius if state.minimap_enemy_dots else None} "
                         f"diagnostic_counts={state.minimap_enemy_dots.diagnostic_counts if state.minimap_enemy_dots else None} "
+                        f"est_in_radius={state.minimap_enemy_dots.est_in_radius if state.minimap_enemy_dots else None} "
+                        f"nearest={nearest_text} "
                         f"target_bar_present={state.target_bar_present} health_low={state.health_low} "
                         f"screen_mode={state.screen_mode}", file=deps.stdout,
                     )

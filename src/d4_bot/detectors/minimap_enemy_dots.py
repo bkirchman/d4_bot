@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,11 +11,30 @@ from framework.interfaces import StampedFrame
 
 
 @dataclass(frozen=True, slots=True)
+class DotBlob:
+    dx: float
+    dy: float
+    area: int
+    est_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class ClusterBearing:
+    dx: float
+    dy: float
+    distance: float
+    est_count: int
+
+
+@dataclass(frozen=True, slots=True)
 class MinimapEnemyDotsResult:
     dots_total: int
     dots_in_radius: int
     present: bool
     diagnostic_counts: dict[int, int]
+    dots: tuple[DotBlob, ...] = ()
+    est_in_radius: int = 0
+    nearest_cluster: ClusterBearing | None = None
 
 
 class MinimapEnemyDotsDetector:
@@ -27,6 +47,9 @@ class MinimapEnemyDotsDetector:
         self.value_min = self._integer(config, "value_min", 0, 255)
         self.min_area = self._integer(config, "min_area", 1)
         self.max_area = self._integer(config, "max_area", self.min_area)
+        self.single_dot_area = self._integer(config, "single_dot_area", 1)
+        self.bearing_radius_px = self._integer(config, "bearing_radius_px", 1)
+        self.cluster_radius_px = self._integer(config, "cluster_radius_px", 1, self.bearing_radius_px)
         self.radius_px = self._integer(config, "radius_px", 1)
         self.min_dots = self._integer(config, "min_dots", 1)
         self.cadence = self._integer(config, "cadence", 1)
@@ -79,20 +102,46 @@ class MinimapEnemyDotsDetector:
             np.array((self.hue_range[1], 255, 255), dtype=np.uint8),
         )
         count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        distances = [
-            float((centroids[index][0] - self.center[0]) ** 2 + (centroids[index][1] - self.center[1]) ** 2)
-            for index in range(1, count)
-            if self.min_area <= stats[index, cv2.CC_STAT_AREA] <= self.max_area
-        ]
+        blobs: list[DotBlob] = []
+        for index in range(1, count):
+            area = int(stats[index, cv2.CC_STAT_AREA])
+            if self.min_area <= area <= self.max_area:
+                blobs.append(DotBlob(
+                    dx=float(centroids[index][0] - self.center[0]),
+                    dy=float(centroids[index][1] - self.center[1]),
+                    area=area,
+                    est_count=max(1, round(area / self.single_dot_area)),
+                ))
+        blobs.sort(key=lambda dot: dot.dx ** 2 + dot.dy ** 2)
+        dots = tuple(blobs)
+        distances = [dot.dx ** 2 + dot.dy ** 2 for dot in dots]
         nearby = sum(distance <= self.radius_px ** 2 for distance in distances)
+        est_in_radius = sum(
+            dot.est_count for dot, distance in zip(dots, distances)
+            if distance <= self.radius_px ** 2
+        )
+        nearest_cluster = None
+        if dots and distances[0] <= self.bearing_radius_px ** 2:
+            nearest = dots[0]
+            cluster = [
+                dot for dot in dots
+                if (dot.dx - nearest.dx) ** 2 + (dot.dy - nearest.dy) ** 2 <= self.cluster_radius_px ** 2
+            ]
+            est_count = sum(dot.est_count for dot in cluster)
+            dx = sum(dot.dx * dot.est_count for dot in cluster) / est_count
+            dy = sum(dot.dy * dot.est_count for dot in cluster) / est_count
+            nearest_cluster = ClusterBearing(dx=dx, dy=dy, distance=math.hypot(dx, dy), est_count=est_count)
         return MinimapEnemyDotsResult(
             dots_total=len(distances),
             dots_in_radius=nearby,
-            present=nearby >= self.min_dots,
+            present=est_in_radius >= self.min_dots,
             diagnostic_counts={
                 radius: sum(distance <= radius ** 2 for distance in distances)
                 for radius in self.diagnostic_radii
             },
+            dots=dots,
+            est_in_radius=est_in_radius,
+            nearest_cluster=nearest_cluster,
         )
 
     def update(self, frame: StampedFrame) -> MinimapEnemyDotsResult | None:

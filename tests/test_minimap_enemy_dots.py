@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 
 import cv2
 import numpy as np
@@ -184,3 +184,183 @@ def test_single_dot_within_radius_is_present_with_shipped_config() -> None:
     assert result.dots_in_radius == 1
     assert result.present is True
     assert detector.detect(_image()).present is False
+
+
+@pytest.mark.parametrize("hsv", [(12, 120, 170), (12, 170, 210)])
+def test_measured_dot_colours_produce_single_blob_and_correct_offset(hsv: tuple[int, int, int]) -> None:
+    image = _image()
+    colour = cv2.cvtColor(np.array([[hsv]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[114:117, 164:167] = colour
+
+    result = _detector().detect(image)
+
+    assert result.dots_total == 1
+    dot = result.dots[0]
+    assert dot.dx == pytest.approx(20, abs=0.5)
+    assert dot.dy == pytest.approx(10, abs=0.5)
+    assert dot.area == 9
+    assert dot.est_count == 1
+    assert result.est_in_radius == 1
+    assert result.present
+
+
+@pytest.mark.parametrize("hsv", [(5, 200, 130), (3, 230, 110)])
+def test_map_and_path_colours_are_not_detected(hsv: tuple[int, int, int]) -> None:
+    image = _image()
+    colour = cv2.cvtColor(np.array([[hsv]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[104:107, 144:147] = colour
+    result = _detector().detect(image)
+    assert result.dots_total == result.est_in_radius == 0
+    assert result.dots == ()
+    assert result.nearest_cluster is None
+    assert not result.present
+
+
+def test_merged_blob_estimates_two_enemies_and_present_uses_estimated_count() -> None:
+    image = _image()
+    colour = cv2.cvtColor(np.array([[[12, 170, 210]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[103:107, 153:158] = colour
+    result = _detector(min_dots=2).detect(image)
+    assert result.dots_total == result.dots_in_radius == 1
+    assert result.dots[0].area == 20
+    assert result.dots[0].est_count == result.est_in_radius == 2
+    assert result.present
+    assert result.diagnostic_counts == {40: 1, 60: 1, 80: 1, 100: 1}
+    assert not _detector(min_dots=3).detect(image).present
+
+
+def test_dots_sorted_by_distance_and_nearest_cluster_is_pair_mean() -> None:
+    image = _image()
+    for x in (175, 185, 225):
+        _dot(image, x, 105)
+    result = _detector().detect(image)
+    assert [dot.dx for dot in result.dots] == [30, 40, 80]
+    cluster = result.nearest_cluster
+    assert cluster is not None
+    assert (cluster.dx, cluster.dy, cluster.distance, cluster.est_count) == (35, 0, 35, 2)
+
+
+def test_nearest_cluster_uses_est_count_weighted_mean() -> None:
+    image = _image()
+    _dot(image, 175, 105)
+    colour = cv2.cvtColor(np.array([[[15, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[104:106, 181:191] = colour
+    result = _detector().detect(image)
+    cluster = result.nearest_cluster
+    assert cluster is not None
+    assert cluster.est_count == 3
+    assert cluster.dx == pytest.approx((30 + 40.5 * 2) / 3)
+    assert cluster.dy == pytest.approx(-1 / 3)
+    assert cluster.distance == pytest.approx(np.hypot(cluster.dx, cluster.dy))
+
+
+def test_nearest_cluster_radius_inclusive_and_not_transitive() -> None:
+    image = _image()
+    for x in (175, 195, 215):
+        _dot(image, x, 105)
+    result = _detector().detect(image)
+    cluster = result.nearest_cluster
+    assert cluster is not None
+    assert (cluster.dx, cluster.dy, cluster.est_count) == (40, 0, 2)
+
+
+def test_nearest_cluster_requires_seed_within_inclusive_bearing_radius() -> None:
+    image = _image()
+    _dot(image, 245, 105)
+    result = _detector().detect(image)
+    assert result.nearest_cluster is not None
+    assert result.nearest_cluster.distance == 100
+    image = _image()
+    _dot(image, 246, 105)
+    result = _detector().detect(image)
+    assert result.dots_total == 1
+    assert result.nearest_cluster is None
+
+
+def test_cluster_includes_neighbours_beyond_seed_bearing_radius() -> None:
+    image = _image()
+    _dot(image, 240, 105)
+    _dot(image, 250, 105)
+    cluster = _detector().detect(image).nearest_cluster
+    assert cluster is not None
+    assert (cluster.dx, cluster.est_count) == (100, 2)
+
+
+def test_dot_below_player_has_positive_dy_with_roi_and_center_offsets() -> None:
+    image = np.zeros((230, 320, 3), dtype=np.uint8)
+    _dot(image, 130, 120)
+    detector = MinimapEnemyDotsDetector(
+        (10, 20, 290, 210), {**CONFIG, "center_offset": [120, 80]},
+    )
+    result = detector.detect(image)
+    assert result.dots[0].dx == 0
+    assert result.dots[0].dy == 20
+
+
+def test_area_filters_reject_fragments_and_large_icon() -> None:
+    image = _image()
+    colour = cv2.cvtColor(np.array([[[12, 120, 170]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[100:102, 140:142] = colour
+    image[110:115, 150:179] = colour
+    result = _detector().detect(image)
+    assert result.dots == ()
+    assert result.est_in_radius == 0
+
+
+@pytest.mark.parametrize("key", ["single_dot_area", "bearing_radius_px", "cluster_radius_px"])
+def test_new_detector_keys_are_required(key: str) -> None:
+    config = dict(CONFIG)
+    del config[key]
+    with pytest.raises(ValueError, match=key):
+        MinimapEnemyDotsDetector((0, 0, 290, 210), config)
+
+
+@pytest.mark.parametrize("key", ["single_dot_area", "bearing_radius_px", "cluster_radius_px"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, None, "10"])
+def test_new_detector_keys_reject_invalid_positive_integers(key: str, value: object) -> None:
+    with pytest.raises(ValueError, match=key):
+        _detector(**{key: value})
+
+
+def test_cluster_radius_cannot_exceed_bearing_radius() -> None:
+    with pytest.raises(ValueError, match="cluster_radius_px"):
+        _detector(cluster_radius_px=101)
+    _detector(cluster_radius_px=100)
+
+
+def test_blob_and_cluster_records_are_frozen_and_slotted() -> None:
+    image = _image()
+    _dot(image, 165, 105)
+    result = _detector().detect(image)
+    assert isinstance(result.dots, tuple)
+    assert result.nearest_cluster is not None
+    for record in (result.dots[0], result.nearest_cluster):
+        assert not hasattr(record, "__dict__")
+        with pytest.raises(FrozenInstanceError):
+            setattr(record, "dx", 1.0)
+
+
+@pytest.mark.parametrize("with_cluster", [False, True])
+def test_verbose_state_logs_estimate_and_formatted_nearest_cluster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_cluster: bool,
+) -> None:
+    from test_run_combat import Stack
+
+    image = _image()
+    if with_cluster:
+        _dot(image, 165, 115)
+    result = _detector(min_dots=2).detect(image)
+    stack = Stack(tmp_path, monkeypatch, enemy=lambda _: False, config={"idle_clear_seconds": 0.6})
+    build_detectors = stack.deps.build_detectors
+
+    def detectors(*args, **kwargs):
+        built = build_detectors(*args, **kwargs)
+        built["minimap_enemy_dots"].result = lambda _: result
+        return built
+
+    stack.deps = replace(stack.deps, build_detectors=detectors)
+    assert stack.run("--skip-opener", "--verbose") == 0
+    lines = [line for line in stack.stdout.getvalue().splitlines() if "enemy_present=" in line]
+    assert lines
+    expected = "est_in_radius=1 nearest=20.0,10.0,22.4,1" if with_cluster else "est_in_radius=0 nearest=None"
+    assert all(expected in line for line in lines)
