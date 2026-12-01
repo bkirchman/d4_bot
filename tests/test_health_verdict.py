@@ -25,7 +25,7 @@ def health_config() -> HealthConfig:
 
 
 def test_shipped_health_config(health_config: HealthConfig) -> None:
-    assert health_config == HealthConfig(0.60, 0.70, 4, 5.0, 600)
+    assert health_config == HealthConfig(0.60, 0.70, 4, 1.0, 600)
 
 
 class HealthDetector:
