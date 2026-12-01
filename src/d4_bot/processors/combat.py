@@ -13,6 +13,7 @@ from d4_bot.combat.config import CombatConfig
 from d4_bot.combat.loadout import CombatLoadout
 from d4_bot.processors.navigation import _capture_fps_from_services
 from d4_bot.state import GameState, GameStateUpdater, StateDiff
+from d4_bot.survival import SurvivalReflex
 
 
 class CombatState(str, Enum):
@@ -44,6 +45,9 @@ class CombatProcessor(FrameProcessor):
         latency_frames: int,
         potion_cooldown_seconds: float,
         run_opener: bool = True,
+        *,
+        standalone_survival: bool = True,
+        left_world_seconds: float | None = None,
     ) -> None:
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative integer")
@@ -69,7 +73,15 @@ class CombatProcessor(FrameProcessor):
         self._loadout = loadout
         self._config = config
         self._latency_frames = latency_frames
-        self._potion_cooldown_seconds = potion_cooldown_seconds
+        self._survival = (
+            SurvivalReflex(
+                commands,
+                loadout.potion.command if loadout.potion is not None else None,
+                potion_cooldown_seconds,
+                left_world_seconds,
+            )
+            if standalone_survival else None
+        )
         self._combat_state = CombatState.START
         self._terminal_reason: str | None = None
         self._previous_state: GameState | None = None
@@ -78,13 +90,11 @@ class CombatProcessor(FrameProcessor):
         )
         self._safety_checked = False
         self._last_opener_timestamp: float | None = None
-        self._last_potion_timestamp: float | None = None
         self._last_sustain_frame_id: int | None = None
         self._idle_start = 0.0
         self._engagement_start = 0.0
         self._verify_start = 0
         self._engagements = 0
-        self._potions_used = 0
         self._sustains_sent = 0
         self._openers_sent = 0
         self._engage_casts = 0
@@ -114,7 +124,7 @@ class CombatProcessor(FrameProcessor):
     def counters(self) -> CombatCounters:
         return CombatCounters(
             engagements=self._engagements,
-            potions_used=self._potions_used,
+            potions_used=self._survival.potions_used if self._survival is not None else 0,
             sustains_sent=self._sustains_sent,
             openers_sent=self._openers_sent,
             engage_casts=self._engage_casts,
@@ -141,28 +151,20 @@ class CombatProcessor(FrameProcessor):
         self._ticks += 1
         if self.is_terminal:
             return None
-        if state.screen_mode == "DEATH":
-            self._terminate("character_dead")
-            return None
+        if self._survival is not None:
+            terminal_reason = self._survival.check_terminal(frame, state)
+            if terminal_reason is not None:
+                self._terminate(terminal_reason)
+                return None
 
         self._advance(frame, state)
         if self.is_terminal:
             return None
 
-        potion = self._loadout.potion
-        if (
-            self._combat_state != CombatState.START
-            and potion is not None
-            and state.health_low
-            and (
-                self._last_potion_timestamp is None
-                or frame.timestamp - self._last_potion_timestamp >= self._potion_cooldown_seconds
-            )
-        ):
-            action = self._action(frame, potion.command)
-            self._last_potion_timestamp = frame.timestamp
-            self._potions_used += 1
-            return action
+        if self._combat_state != CombatState.START and self._survival is not None:
+            action = self._survival.maybe_potion(frame, state)
+            if action is not None:
+                return action
 
         if self._pending:
             name, kind = self._pending[0]

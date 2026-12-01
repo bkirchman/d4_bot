@@ -1,0 +1,5 @@
+# Run ends when the committed screen mode is MENU_OTHER, MAP or UNKNOWN
+# (not IN_WORLD, not DEATH) continuously for this long. Covers accidental
+# door/NPC interactions and loading screens. Mount crossfades (~0.5-1 s) and
+# the Metamorphosis burst stay well below it. PLACEHOLDER, tune live.
+left_world_seconds: 3.0

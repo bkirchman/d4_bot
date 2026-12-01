@@ -516,3 +516,54 @@ def test_verified_kill_discards_unemitted_engage_commands() -> None:
     assert rig.tick(3) is None
     assert rig.processor.counters.engage_casts == 1
     assert rig.processor.counters.sustains_sent == 0
+
+
+@pytest.mark.parametrize("mode", ["MENU_OTHER", "MAP", "UNKNOWN"])
+def test_standalone_survival_left_world_terminates_before_combat_advance(mode: str) -> None:
+    rig = _rig(config=replace(CONFIG, idle_clear_seconds=3.0))
+    rig.processor = CombatProcessor(
+        rig.updater, diff, rig.commands, rig.loadout, rig.config, 0, COOLDOWN, False,
+        left_world_seconds=3.0,
+    )
+    assert rig.tick(0, timestamp=0, mode=mode) is None
+    assert rig.tick(1, timestamp=3.0 - 1 / 60, mode=mode) is None
+    assert rig.processor.status == "running"
+    assert rig.tick(2, timestamp=3.0, mode=mode, low=True, enemy=True) is None
+    assert rig.processor.status == "left_world"
+    assert rig.processor.combat_state == CombatState.TERMINAL
+    assert rig.processor.counters.potions_used == 0
+    assert rig.processor.counters.engage_casts == 0
+
+
+def test_standalone_survival_left_world_disabled_by_default() -> None:
+    rig = _rig(config=replace(CONFIG, idle_clear_seconds=1000.0))
+    for frame_id, mode in enumerate(("MENU_OTHER", "MAP", "UNKNOWN")):
+        assert rig.tick(frame_id, timestamp=frame_id * 100, mode=mode) is None
+    assert rig.processor.status == "running"
+    assert rig.tick(3, timestamp=201, mode="DEATH") is None
+    assert rig.processor.status == "character_dead"
+
+
+def test_external_survival_ignores_low_health_death_and_left_world() -> None:
+    rig = _rig(config=replace(CONFIG, engagement_timeout_seconds=1000.0))
+    rig.processor = CombatProcessor(
+        rig.updater, diff, rig.commands, rig.loadout, rig.config, 0, COOLDOWN, False,
+        standalone_survival=False, left_world_seconds=1.0,
+    )
+    rig.expect(rig.tick(0, low=True, enemy=True, mode="DEATH"), LOADOUT.engage[0])
+    rig.expect(rig.tick(1, low=True, enemy=True, mode="DEATH"), _sustain(rig).command)
+    for frame_id, mode in enumerate(("MAP", "UNKNOWN", "MENU_OTHER", "DEATH"), start=2):
+        action = rig.tick(frame_id, timestamp=frame_id * 10, low=True, enemy=True, mode=mode)
+        if action is not None:
+            assert action.payload == rig.commands.get(_sustain(rig).command)()
+        assert rig.processor.status == "running"
+    assert rig.processor.counters.potions_used == 0
+
+
+def test_standalone_survival_potion_preempts_pending_cast_at_same_priority() -> None:
+    rig = _rig()
+    assert LOADOUT.potion is not None
+    rig.expect(rig.tick(0, enemy=True, low=True), LOADOUT.potion.command)
+    assert rig.processor.counters.engage_casts == 0
+    assert rig.processor.counters.potions_used == 1
+    rig.expect(rig.tick(1, enemy=True, low=True), LOADOUT.engage[0])

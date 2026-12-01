@@ -100,7 +100,7 @@ class Stack:
     ) -> None:
         self.config_dir = tmp_path / "configs"
         self.config_dir.mkdir()
-        for name in ("combat.yaml", "hardware.yaml", "buttons.yaml", "rois.yaml", "health.yaml", "enemy.yaml"):
+        for name in ("combat.yaml", "hardware.yaml", "buttons.yaml", "rois.yaml", "health.yaml", "enemy.yaml", "survival.yaml"):
             shutil.copy2(REPO_ROOT / "configs" / name, self.config_dir / name)
         (self.config_dir / "loadouts").mkdir()
         shutil.copy2(

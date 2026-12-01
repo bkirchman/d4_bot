@@ -31,6 +31,7 @@ from d4_bot.enemy import load_enemy_config
 from d4_bot.health import load_health_config
 from d4_bot.processors.combat import CombatProcessor, CombatState
 from d4_bot.state import GameStateUpdater, diff
+from d4_bot.survival import load_survival_config
 
 
 DEFAULT_START_DELAY_SECONDS = 3.0
@@ -41,6 +42,7 @@ EXIT_CODES = {
     "max_engagements": 0,
     "combat_timeout": 2,
     "character_dead": 3,
+    "left_world": 4,
     "interrupted": 130,
 }
 
@@ -134,6 +136,7 @@ def _sustain_duration(loadout: CombatLoadout, payloads: Mapping[str, dict[str, A
 def _preflight(
     season: str, capture: CaptureSource, loadout: CombatLoadout, config: CombatConfig,
     duration_ms: int | None, detectors: Mapping[str, object], stdout: TextIO,
+    left_world_seconds: float,
 ) -> None:
     if not math.isfinite(capture.fps) or capture.fps <= 0:
         raise ValueError("capture fps must be finite and positive")
@@ -154,7 +157,8 @@ def _preflight(
     print(
         f"opener_settle_seconds={config.opener_settle_seconds:g} idle_clear_seconds={config.idle_clear_seconds:g} "
         f"engagement_timeout_seconds={config.engagement_timeout_seconds:g} "
-        f"kill_verify_extra_ticks={config.kill_verify_extra_ticks} max_engagements={config.max_engagements}",
+        f"kill_verify_extra_ticks={config.kill_verify_extra_ticks} max_engagements={config.max_engagements} "
+        f"left_world_seconds={left_world_seconds:g}",
         file=stdout,
     )
     print(f"detectors={list(detectors)}", file=stdout)
@@ -215,6 +219,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     hardware = load_hardware_config(config_dir)
     season = args.season or str(hardware["active_season"])
     config = load_combat_config(config_dir, season)
+    survival_config = load_survival_config(config_dir, season)
     if args.max_engagements is not None:
         config = replace(config, max_engagements=args.max_engagements)
     buttons = load_buttons_config(config_dir / "buttons.yaml")
@@ -252,6 +257,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 updater=updater, state_differ=diff, commands=commands, loadout=loadout, config=config,
                 latency_frames=capture.latency_frames, potion_cooldown_seconds=health_config.potion_cooldown_s,
                 run_opener=not args.skip_opener,
+                left_world_seconds=survival_config.left_world_seconds,
             )
             history = FrameHistory(capacity=config.history_capacity)
             recorder = FrameRecorder(output_dir=record_dir) if args.record else None
@@ -275,7 +281,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         first_timestamp: float | None = None
         last_frame = first_frame
         try:
-            _preflight(season, capture, loadout, config, duration_ms, detectors, deps.stdout)
+            _preflight(
+                season, capture, loadout, config, duration_ms, detectors, deps.stdout,
+                survival_config.left_world_seconds,
+            )
             if recorder is not None:
                 print(f"recording enabled: output_dir={record_dir}", file=deps.stdout)
             _countdown(args.start_delay, deps)
