@@ -157,6 +157,9 @@ class CombatProcessor(FrameProcessor):
                 self._terminate(terminal_reason)
                 return None
 
+        if state.screen_mode != "IN_WORLD":
+            return None
+
         self._advance(frame, state)
         if self.is_terminal:
             return None

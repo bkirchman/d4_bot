@@ -343,7 +343,7 @@ def test_health_config_direct_constructor_validates_hold(value: object) -> None:
         HealthConfig(0.6, 0.7, 4, 5.0, value)
 
 
-def test_combat_potion_emits_during_health_only_unknown_hold(health_config: HealthConfig) -> None:
+def test_combat_potion_waits_through_unknown_hold_until_first_in_world_frame(health_config: HealthConfig) -> None:
     from d4_bot.combat.config import load_combat_config
     from d4_bot.combat.loadout import load_combat_loadout
     from d4_bot.commands import build_command_registry, load_buttons_config
@@ -362,9 +362,16 @@ def test_combat_potion_emits_during_health_only_unknown_hold(health_config: Heal
     capture = type("Capture", (), {"fps": 60.0})()
     harness.update(0, "IN_WORLD", 0.8)
     assert processor.process(StampedFrame(0, 0.0, None), {"capture": capture}) is None
-    state = harness.update(1, "UNKNOWN", health_config.low_threshold / 2)
-    assert state.health_low and state.screen_mode == "UNKNOWN"
-    action = processor.process(StampedFrame(1, 0.0, None), {"capture": capture})
+    for frame_id in range(1, 4):
+        state = harness.update(frame_id, "UNKNOWN", health_config.low_threshold / 2)
+        assert state.health_low and state.health_status == "LOW"
+        assert state.screen_mode == "UNKNOWN"
+        assert processor.process(StampedFrame(frame_id, 0.0, None), {"capture": capture}) is None
+        assert processor.counters.potions_used == 0
+    state = harness.update(4, "IN_WORLD", health_config.low_threshold / 2)
+    assert state.health_low and state.screen_mode == "IN_WORLD"
+    action = processor.process(StampedFrame(4, 0.0, None), {"capture": capture})
     assert action is not None and loadout.potion is not None
+    assert action.frame_id == 4
     assert action.payload == commands.get(loadout.potion.command)()
     assert processor.counters.potions_used == 1

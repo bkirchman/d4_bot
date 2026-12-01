@@ -170,3 +170,17 @@ def test_legacy_config_without_minimap_detector_remains_usable() -> None:
     assert not state.enemy_nearby
     assert state.enemy_nearby_frame_id is None
     assert state.minimap_enemy_dots is None
+
+
+def test_single_dot_within_radius_is_present_with_shipped_config() -> None:
+    detector = _detector()
+    assert detector.min_dots == 1
+    image = _image()
+    _dot(image, 145 + detector.radius_px, 105)
+
+    result = detector.detect(image)
+
+    assert result.dots_total == 1
+    assert result.dots_in_radius == 1
+    assert result.present is True
+    assert detector.detect(_image()).present is False

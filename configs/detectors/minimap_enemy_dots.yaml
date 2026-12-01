@@ -7,6 +7,6 @@ min_area: 6
 max_area: 60
 center_offset: null # null means the ROI centre
 radius_px: 40 # PLACEHOLDER: tune against Blazing Scream reach and minimap scale
-min_dots: 2 # PLACEHOLDER: exclude a lone stray orange icon
+min_dots: 1 # PLACEHOLDER: 1 since touching dots merge into one blob (combat_run_13); a lone stray icon is capped by engagement_timeout
 diagnostic_radii: [40, 60, 80, 100]
 cadence: 2

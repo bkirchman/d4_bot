@@ -550,12 +550,15 @@ def test_external_survival_ignores_low_health_death_and_left_world() -> None:
         rig.updater, diff, rig.commands, rig.loadout, rig.config, 0, COOLDOWN, False,
         standalone_survival=False, left_world_seconds=1.0,
     )
-    rig.expect(rig.tick(0, low=True, enemy=True, mode="DEATH"), LOADOUT.engage[0])
-    rig.expect(rig.tick(1, low=True, enemy=True, mode="DEATH"), _sustain(rig).command)
-    for frame_id, mode in enumerate(("MAP", "UNKNOWN", "MENU_OTHER", "DEATH"), start=2):
-        action = rig.tick(frame_id, timestamp=frame_id * 10, low=True, enemy=True, mode=mode)
-        if action is not None:
-            assert action.payload == rig.commands.get(_sustain(rig).command)()
+    assert rig.tick(0, low=True, enemy=True, mode="DEATH") is None
+    assert rig.processor.combat_state == CombatState.START
+    assert rig.processor.status == "running"
+    rig.expect(rig.tick(1, low=True, enemy=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(2, low=True, enemy=True), _sustain(rig).command)
+    for frame_id, mode in enumerate(("MAP", "UNKNOWN", "MENU_OTHER", "DEATH"), start=3):
+        before = rig.processor.combat_state
+        assert rig.tick(frame_id, timestamp=frame_id * 10, low=True, enemy=True, mode=mode) is None
+        assert rig.processor.combat_state == before
         assert rig.processor.status == "running"
     assert rig.processor.counters.potions_used == 0
 
@@ -567,3 +570,103 @@ def test_standalone_survival_potion_preempts_pending_cast_at_same_priority() -> 
     assert rig.processor.counters.engage_casts == 0
     assert rig.processor.counters.potions_used == 1
     rig.expect(rig.tick(1, enemy=True, low=True), LOADOUT.engage[0])
+
+
+@pytest.mark.parametrize("already_verifying", [False, True], ids=["attacking", "kill-verify"])
+def test_death_sequence_unknown_frames_emit_nothing_and_do_not_count_engagement(
+    already_verifying: bool,
+) -> None:
+    rig = _rig(config=replace(CONFIG, max_engagements=1))
+    _begin(rig)
+    first_unknown = 3
+    if already_verifying:
+        rig.tick(3)
+        assert rig.processor.combat_state == CombatState.KILL_VERIFY
+        first_unknown = 4
+    before = rig.processor.combat_state
+    end = first_unknown + rig.processor._latency_frames + rig.config.kill_verify_extra_ticks + 2
+    for frame_id in range(first_unknown, end):
+        assert rig.tick(frame_id, mode="UNKNOWN", low=True) is None
+        assert rig.processor.combat_state == before
+        assert rig.processor.counters.engagements == 0
+        assert rig.processor.status == "running"
+    assert rig.tick(end, mode="DEATH", low=True) is None
+    assert rig.processor.terminal_reason == "character_dead"
+    assert rig.processor.counters.engagements == 0
+
+
+def test_opener_waits_until_first_in_world_frame() -> None:
+    rig = _rig(opener=True)
+    for frame_id in range(3):
+        assert rig.tick(frame_id, mode="UNKNOWN", enemy=True, low=True) is None
+        assert rig.processor.combat_state == CombatState.START
+        assert rig.processor.counters.openers_sent == 0
+        assert rig.processor.counters.potions_used == 0
+    rig.expect(rig.tick(3, enemy=True, low=True), LOADOUT.opener[0], 3)
+    assert rig.processor.counters.openers_sent == 1
+
+
+def test_sustain_stops_outside_world_and_resumes_in_world() -> None:
+    rig = _rig()
+    _begin(rig)
+    for frame_id in range(3, 3 + _sustain(rig).refresh_ticks * 2):
+        assert rig.tick(frame_id, mode="MENU_OTHER", enemy=True, low=True) is None
+        assert rig.processor.combat_state == CombatState.ATTACKING
+        assert rig.processor.counters.sustains_sent == 1
+        assert rig.processor.counters.potions_used == 0
+    resumed_frame = 3 + _sustain(rig).refresh_ticks * 2
+    rig.expect(rig.tick(resumed_frame, enemy=True), _sustain(rig).command, resumed_frame)
+    assert rig.processor.counters.sustains_sent == 2
+
+
+@pytest.mark.parametrize("mode", ["UNKNOWN", "MENU_OTHER", "MAP", "DEATH"])
+def test_non_world_gate_blocks_opener_and_kill_verification_with_external_survival(mode: str) -> None:
+    rig = _rig()
+    rig.processor = CombatProcessor(
+        rig.updater, diff, rig.commands, rig.loadout, rig.config, 0, COOLDOWN, True,
+        standalone_survival=False,
+    )
+    assert rig.tick(0, mode=mode, enemy=True, low=True) is None
+    assert rig.processor.combat_state == CombatState.START
+    rig.expect(rig.tick(1), LOADOUT.opener[0])
+    rig.expect(rig.tick(2, timestamp=10, enemy=True), LOADOUT.engage[0])
+    rig.expect(rig.tick(3, timestamp=10.1, enemy=True), _sustain(rig).command)
+    rig.tick(4, timestamp=10.2)
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    before = rig.processor.counters
+    for frame_id in range(5, 5 + rig.config.kill_verify_extra_ticks + 2):
+        assert rig.tick(frame_id, timestamp=11, mode=mode, low=True) is None
+        assert rig.processor.combat_state == CombatState.KILL_VERIFY
+        assert rig.processor.counters.engagements == before.engagements
+        assert rig.processor.counters.sustains_sent == before.sustains_sent
+        assert rig.processor.status == "running"
+    assert rig.processor.counters.potions_used == 0
+
+
+@pytest.mark.parametrize("attacking", [False, True], ids=["idle-clear", "engagement-timeout"])
+def test_non_world_gate_preserves_elapsed_wall_time_for_combat_timers(attacking: bool) -> None:
+    rig = _rig()
+    if attacking:
+        _begin(rig)
+        deadline = 1 / rig.services["capture"].fps + rig.config.engagement_timeout_seconds
+        expected = "combat_timeout"
+    else:
+        assert rig.tick(0) is None
+        deadline = rig.config.idle_clear_seconds
+        expected = "combat_clear"
+    before = rig.processor.combat_state
+    assert rig.tick(1000, timestamp=deadline, mode="UNKNOWN", enemy=attacking, low=True) is None
+    assert rig.processor.combat_state == before
+    assert rig.processor.status == "running"
+    assert rig.tick(1001, timestamp=deadline + 1 / 60, enemy=attacking) is None
+    assert rig.processor.terminal_reason == expected
+
+
+def test_non_world_gate_blocks_idle_engagement_and_potion() -> None:
+    rig = _rig()
+    assert rig.tick(0) is None
+    assert rig.tick(1, mode="MAP", enemy=True, low=True) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    assert rig.processor.counters.engage_casts == 0
+    assert rig.processor.counters.potions_used == 0
+    rig.expect(rig.tick(2, enemy=True), LOADOUT.engage[0])
