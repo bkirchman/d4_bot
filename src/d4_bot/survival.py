@@ -59,6 +59,7 @@ class SurvivalReflex:
         self._potions_used = 0
         self._terminal_reason: str | None = None
         self._not_in_world_since: float | None = None
+        self._expected_absence_until: float | None = None
 
     @property
     def potions_used(self) -> int:
@@ -72,6 +73,18 @@ class SurvivalReflex:
     def not_in_world_since(self) -> float | None:
         return self._not_in_world_since
 
+    @property
+    def expected_absence_until(self) -> float | None:
+        return self._expected_absence_until
+
+    def expect_absence_until(self, timestamp: float) -> None:
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+            raise ValueError("expected absence deadline must be a finite timestamp")
+        self._expected_absence_until = timestamp
+
+    def clear_expected_absence(self) -> None:
+        self._expected_absence_until = None
+
     def check_terminal(self, frame: StampedFrame, state: GameState) -> str | None:
         """Return a sticky death/left-world reason, resetting interrupted absence streaks."""
         if self._terminal_reason is not None:
@@ -80,6 +93,12 @@ class SurvivalReflex:
             self._not_in_world_since = None
             if state.screen_mode == "DEATH":
                 self._terminal_reason = "character_dead"
+        elif (
+            state.screen_mode in ("MENU_OTHER", "MAP", "UNKNOWN")
+            and self._expected_absence_until is not None
+            and frame.timestamp < self._expected_absence_until
+        ):
+            self._not_in_world_since = None
         elif (
             self._left_world_seconds is not None
             and state.screen_mode in ("MENU_OTHER", "MAP", "UNKNOWN")

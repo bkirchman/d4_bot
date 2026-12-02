@@ -1,0 +1,9 @@
+# PLACEHOLDER values; tune in the first live run.
+map:
+  open_command: press_back
+  close_command: press_b
+  open_timeout_seconds: 3.0 # press -> committed MAP
+  read_timeout_seconds: 2.0 # MAP -> enough agreeing reads
+  close_timeout_seconds: 3.0 # press -> committed IN_WORLD
+  favors_reads_required: 3 # consecutive agreeing contiguous reads
+  session_max_seconds: 10.0 # expected-absence window armed at open

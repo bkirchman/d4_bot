@@ -5,6 +5,7 @@ from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
+from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -43,6 +44,8 @@ class GameState:
     enemy_nearby: bool = False
     enemy_nearby_frame_id: int | None = None
     minimap_enemy_dots: MinimapEnemyDotsResult | None = None
+    grim_favors: int | None = None
+    grim_favors_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -206,6 +209,15 @@ class GameStateUpdater:
                 name in screen_result.matched for name in getattr(screen_detector, "mounted_evidence")
             )
 
+        favors_result = detector_results.get("grim_favors")
+        if favors_result is not None and not isinstance(favors_result, SegmentBarResult):
+            raise TypeError("Detector 'grim_favors' must return SegmentBarResult or None")
+        grim_favors = None
+        grim_favors_frame_id = None
+        if screen_mode == "MAP" and favors_result is not None and favors_result.contiguous:
+            grim_favors = favors_result.filled
+            grim_favors_frame_id = favors_result.frame_id
+
         if (
             health_fill_frame_id is None
             or screen_mode_frame_id is None
@@ -257,4 +269,6 @@ class GameStateUpdater:
             enemy_nearby=enemy_nearby,
             enemy_nearby_frame_id=self._enemy_nearby_frame_id,
             minimap_enemy_dots=self._minimap_enemy_dots,
+            grim_favors=grim_favors,
+            grim_favors_frame_id=grim_favors_frame_id,
         )

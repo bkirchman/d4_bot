@@ -145,6 +145,43 @@ def test_death_during_left_world_streak_takes_priority_and_resets_timer() -> Non
     assert reflex.not_in_world_since is None
 
 
+@pytest.mark.parametrize("mode", ["MAP", "MENU_OTHER", "UNKNOWN"])
+def test_expected_absence_resets_timer_and_expires(mode: str) -> None:
+    reflex = _reflex(left_world=3)
+    reflex.check_terminal(_frame(0), _state(mode))
+    reflex.expect_absence_until(10)
+    assert reflex.expected_absence_until == 10
+    for timestamp in (1, 5, 9.99):
+        assert reflex.check_terminal(_frame(timestamp), _state(mode)) is None
+        assert reflex.not_in_world_since is None
+    assert reflex.check_terminal(_frame(10), _state(mode)) is None
+    assert reflex.not_in_world_since == 10
+    assert reflex.check_terminal(_frame(12.99), _state(mode)) is None
+    assert reflex.check_terminal(_frame(13), _state(mode)) == "left_world"
+
+
+def test_expected_absence_death_takes_priority() -> None:
+    reflex = _reflex()
+    reflex.expect_absence_until(100)
+    assert reflex.check_terminal(_frame(10), _state("DEATH")) == "character_dead"
+
+
+def test_clear_expected_absence_restores_normal_rule() -> None:
+    reflex = _reflex(left_world=3)
+    reflex.expect_absence_until(100)
+    assert reflex.check_terminal(_frame(5), _state("MAP")) is None
+    reflex.clear_expected_absence()
+    assert reflex.expected_absence_until is None
+    assert reflex.check_terminal(_frame(6), _state("MAP")) is None
+    assert reflex.check_terminal(_frame(9), _state("MAP")) == "left_world"
+
+
+@pytest.mark.parametrize("value", [True, float("nan"), float("inf"), "10"])
+def test_expected_absence_rejects_invalid_deadline(value: float) -> None:
+    with pytest.raises(ValueError, match="deadline"):
+        _reflex().expect_absence_until(value)
+
+
 @pytest.mark.parametrize("mode", ["MENU_OTHER", "MAP", "UNKNOWN"])
 def test_left_world_disabled_when_none(mode: str) -> None:
     reflex = _reflex(left_world=None)

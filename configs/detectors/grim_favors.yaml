@@ -1,0 +1,9 @@
+type: segment_bar
+roi: grim_favors_bar
+segments: 10
+inset_px: 3 # measured 2026-12-02 census map frames
+hue_range: [170, 10] # measured: filled 0.99-1.00, empty 0.00 at 5/10
+saturation_min: 120
+value_min: 90
+segment_fill_threshold: 0.5
+cadence: 2
