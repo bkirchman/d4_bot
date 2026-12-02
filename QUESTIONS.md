@@ -107,6 +107,13 @@
    detector fails.
 
 ## Doc updates pending
+- **IRW-1 firmware naming discrepancy.** The request/context names
+  `bot_framework/firmware/xbox_controller/xbox_controller.ino`, but the tracked
+  and Arduino-selected sketch is
+  `bot_framework/firmware/xbox_controller/arduino_controller_fixed/arduino_controller_fixed.ino`.
+  Its protocol reference is `bot_framework/firmware/xbox_controller/protocol.md`.
+  Keep the existing sketch name for IRW-1; reconcile future references with the
+  actual path rather than renaming the sketch or editing existing ADR bodies.
 8. ~~**Core-interface drift is a recurring failure mode.** Two incidents now (this one; the earlier `process` argument name churn). Before any phase whose prompt cites a framework class signature, the standing rule is: have Copilot quote the actual source file back before writing code. Consider adding a lightweight signature-check script that greps FEATURE_SPECS §0 signatures against framework source and fails on mismatch — deferred, but worth a session when it bites a third time.~~
    **Resolved 2026-07-18**: FrameProcessor signature drift was formally captured in ARCHITECTURE ADR-019 and reflected in FEATURE_SPECS §0 and BUILD_PLAN workflow text; Phase 4a work (including ADR-014's overlapping-burst emission) confirmed the quote-the-source discipline as the working practice. Signature-check script remains deferred and is tracked as future hardening, not a blocker for 4a closeout.
 
