@@ -46,6 +46,9 @@ class GameState:
     minimap_enemy_dots: MinimapEnemyDotsResult | None = None
     grim_favors: int | None = None
     grim_favors_frame_id: int | None = None
+    skill_bar_colored: bool | None = None
+    in_town: bool = False
+    in_town_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -218,6 +221,15 @@ class GameStateUpdater:
             grim_favors = favors_result.filled
             grim_favors_frame_id = favors_result.frame_id
 
+        skill_bar_colored = detector_results.get("skill_bar_color")
+        if skill_bar_colored is not None and not isinstance(skill_bar_colored, bool):
+            raise TypeError("Detector 'skill_bar_color' must return bool or None")
+        in_town = screen_mode == "IN_WORLD" and not mounted and skill_bar_colored is False
+        in_town_frame_id = (
+            getattr(self._detectors["skill_bar_color"], "last_inference_frame_id", frame.frame_id)
+            if skill_bar_colored is not None else None
+        )
+
         if (
             health_fill_frame_id is None
             or screen_mode_frame_id is None
@@ -271,4 +283,7 @@ class GameStateUpdater:
             minimap_enemy_dots=self._minimap_enemy_dots,
             grim_favors=grim_favors,
             grim_favors_frame_id=grim_favors_frame_id,
+            skill_bar_colored=skill_bar_colored,
+            in_town=in_town,
+            in_town_frame_id=in_town_frame_id,
         )

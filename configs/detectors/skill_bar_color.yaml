@@ -1,0 +1,7 @@
+type: color_match
+roi: skill_bar
+hue_range: [0, 179]
+saturation_min: 81
+value_min: 0
+pixel_threshold: 3848 # 20% of ROI; census town <= 0.025, world >= 0.39
+cadence: 2

@@ -143,14 +143,17 @@ def build_detectors(
             continue
 
         if detector_type == "color_match":
+            from .cadence import CadencedDetector
+
             hue_range = tuple(int(v) for v in _require_key(cfg, "hue_range", cfg_path))
-            detectors[detector_name] = ColorMatchDetector(
+            detector = ColorMatchDetector(
                 hue_range=hue_range,
                 saturation_min=int(_require_key(cfg, "saturation_min", cfg_path)),
                 value_min=int(_require_key(cfg, "value_min", cfg_path)),
                 pixel_threshold=int(_require_key(cfg, "pixel_threshold", cfg_path)),
                 roi=roi,
             )
+            detectors[detector_name] = CadencedDetector(detector, cadence)
             continue
 
         if detector_type == "template_match":
@@ -180,6 +183,8 @@ def build_detector_registry(
     *,
     state_provider: Callable[[], GameState | None] | None = None,
 ) -> DetectorRegistry:
+    from .cadence import CadencedDetector
+
     detectors = build_detectors(detector_dir, rois, season_overrides)
     registry = DetectorRegistry()
 
@@ -196,6 +201,16 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector.update(frame).pin_visible)
         elif isinstance(detector, MinimapEnemyDotsDetector):
             registry.register(name, lambda frame, detector=detector: detector.detect(frame).present)
+        elif isinstance(detector, CadencedDetector) and isinstance(detector.detector, ColorMatchDetector):
+            registry.register(name, lambda frame, detector=detector: detector.detector(frame))
+        elif isinstance(detector, SegmentBarDetector):
+            def segment_present(frame: Any, detector: SegmentBarDetector = detector) -> bool:
+                fractions = detector._cadenced.detector(frame)
+                filled = tuple(value >= detector.segment_fill_threshold for value in fractions)
+                count = sum(filled)
+                return count > 0 and filled == (True,) * count + (False,) * (len(filled) - count)
+
+            registry.register(name, segment_present)
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
         elif isinstance(detector, CadencedBorderedBarDetector):
