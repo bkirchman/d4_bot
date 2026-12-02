@@ -71,12 +71,16 @@ Default order, dependency-driven:
 | # | Milestone | Depends on | Repo(s) touched |
 |---|---|---|---|
 | M1 | Combat foundation (P-2) | Phase 4 complete | d4_bot; possibly contrib detectors |
-| M2 | Processor + YAML-loop composition (ADR-006 gap) | M1 useful but not strictly required | bot_framework |
+| M2 | Cautious travel: arbiter composing navigation + combat (ADR-030) | M1 | d4_bot (framework extraction deferred to a second consumer) |
+| M2b | Mounted travel (mount command, horse cooldown indicator, nav tuning at horse speed) | M2 | d4_bot |
+| M2c | Pursue: walk toward minimap enemy clusters beyond reach | M2 | d4_bot |
 | M3 | Map interaction (P-4) | M2 (composition makes map flows expressible) | d4_bot; calibration ruling may touch framework |
 | M4 | Inventory read-first (P-3) | none hard; benefits from M2 | d4_bot; possible contrib grid-nav mechanism |
 | M5 | Operator launcher (P-1) | ≥2 activities existing to launch | d4_bot |
 | M6 | Fishing absorption (diablo_bot → d4_bot YAML activity; archive diablo_bot) | M2 | d4_bot |
 | M7 | Halo migration (per HALO_MIGRATION.md: parity-first, inference-only, frozen models) | stable framework post-M2; framework tag | bot_framework + new halo_bot |
+
+Operator direction 2026-12-01: the first useful product is the FF-1 whisper loop (fight-enemies whisper type first: find, travel, clear until complete; turn in at the Tree when Grim Favors are full). Its planning pass folds in M2c and the waypoint-teleport and favors-reading parts of M3. Pending that planning pass, the table order is unchanged.
 
 **Sequencing pressure note (unresolved, OD-2):** M4 (inventory) is the most self-contained and demo-able milestone and can jump the queue for video-content cadence without breaking dependencies. The table above is the dependency-clean default; content cadence may reorder M3/M4/M5.
 

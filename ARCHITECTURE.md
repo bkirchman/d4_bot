@@ -785,3 +785,29 @@ Amendment 2026-11-30: horse_corner threshold 0.90 -> 0.80. Live mounted frames s
 **Context and decision.** The target bar can disappear while enemies remain adjacent. Combat engages while the target bar is present OR debounced orange minimap enemy dots are within the configured radius. `enemy_present` and its edge retain their target-bar meaning. The minimap signal requires Subo's Seeker perk with Subo as the ACTIVE mercenary; it is not active in the Reinforcement slot or in a party. Orange dots represent regular enemies; red dots and skulls represent objective enemies and are intentionally excluded from v0.
 
 **Consequences.** Radius and minimum dot count are placeholders pending live measurement against Blazing Scream reach and minimap scale. The initial 50-pixel radius avoids a false positive in the low-health negative recording observed at 60 pixels with two dots. Diagnostic counts at configured radii support calibration. Independent evaluation-count debounce and origin-frame IDs preserve cadence and latency gating; a bar flicker cannot recast the once-per-engagement skill while nearby remains true.
+
+### ADR-030 — M2 cautious travel: arbiter in d4_bot, reflexes, per-episode combat
+
+**Date:** 2026-12-02.
+**Status:** Accepted; live acceptance (T8) pending.
+
+**Context.** M2 was defined in ROADMAP as framework processor composition. The first composed run walks to a human-pinned marker and fights on the way; it needs one controller owner per tick.
+
+**Decision.**
+
+1. `TravelProcessor` is the arbiter in d4_bot. Extraction to bot_framework waits for a second consumer.
+2. The travel modes are cautious (on foot, fight what is in reach) and mounted (M2b, future). "Fast travel" means the in-game waypoint teleport, not a travel mode.
+3. The arbiter owns the single `GameStateUpdater` and checks, in order: survival terminal; screen gate; start-of-run mounted guard; travel timeout; potion; then one of STARTING, NAVIGATE or FIGHT. When the screen is not IN_WORLD the arbiter emits nothing; if it is in NAVIGATE it suspends the non-fight mode and resumes it when IN_WORLD returns. In FIGHT, combat is not stepped (held buttons self-release); in STARTING nothing is stepped. The mounted guard consumes the first `latency_frames` IN_WORLD frames without emitting anything and terminates `mounted_at_start` on any mounted read. A potion tick steps no child.
+4. Potion, death and left-world handling are reflexes, not modes: `SurvivalReflex` is shared with `run_combat.py`. In v1 a qualifying sustained absence from the world ends the run.
+5. Composed combat uses `episodic=True`: the opener runs once in STARTING unless skipped; `combat_clear` and `max_engagements` do not end the run. KILL_VERIFY completion or an engagement timeout returns combat to IDLE; navigation resumes only after `episode_active` becomes false, including expiry of the last sustain press. Enemies returning during that hold re-engage inside the same FIGHT (replay `m2_r1_nav_fight` f1686–1708). `max_combat_timeouts` bounds repeated timed-out fights, including static dots.
+6. Navigation `suspend()` pauses steps; `resume()` resets transient state and the stuck window, not the per-run stuck budget.
+7. The non-fight mode is an injected `NonFightMode` protocol: navigation today; pursue and whisper-area clearing are future consumers.
+8. Blazing Scream roots the character while A is held and the stick aims it. A sustain refresh carries an aim (normalised stick vector toward the nearest minimap enemy cluster, plus `move_duration`) only when a nearest cluster with non-zero distance exists and either no aim has been sent this engagement or the bearing differs from the last aim by at least `aim_threshold_degrees`; otherwise the refresh is the plain sustain packet. The aim duration is shorter than the press duration; the single packet puts the button press before its duration key (firmware `protocol.md`). Loadout `hold_behaviour` distinguishes `aim` and `move`; the loader refuses `move` in v1.
+
+**Consequences.**
+- A NAVIGATE-to-FIGHT switch requires an engaged enemy, an unmounted read, minimum navigation dwell, and the re-engage cooldown after a prior episode; both configured tick counts must be at least `latency_frames`. STARTING steps combat independently of that switch condition after the guard, so a mounted read after the guard does not prevent STARTING combat; zero latency disables the guard.
+- `run_travel.py` exit codes are `arrived` 0; `guide_lost`, `stuck_unrecoverable`, `travel_timeout`, `combat_timeouts_exceeded` 2; `character_dead` 3; `left_world` 4; `mounted_at_start` 5; `interrupted` 130; unknown statuses 1.
+- `SurvivalReflex` ends the run `left_world` after a continuous absence in `MENU_OTHER`, `MAP` or `UNKNOWN` of `left_world_seconds` (3.0 s shipped). Shorter transitions do not end the run. A waypoint teleport measured in `frames/census/loading_teleport` is about 5.5 s out of world, so teleports currently end the run; the whisper-loop milestone plans an expected-transition window.
+- A is both Blazing Scream and Interact and cannot be remapped. The Tree of Whispers is in town, where attacks are disabled, so turn-in is unaffected; roaming NPCs on the route remain a risk.
+
+**Alternatives rejected.** Put the arbiter in bot_framework now: no second consumer. Separate press/release packets for aiming: contrary to the repository's self-releasing packet rule. Discard a child's action on potion ticks: that would break child bookkeeping; instead the child is not stepped.

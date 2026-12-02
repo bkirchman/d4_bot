@@ -268,6 +268,35 @@ hashes here, refresh CLAUDE.md.
 
 ---
 
+## Phase 6 — Cautious travel (M2 v1)
+
+**Prerequisites:** Phase 5b.
+
+| Task | Work | Status / commit |
+|---|---|---|
+| T0 | horse_corner threshold 0.90 -> 0.80 (R2 evidence) + stale rule-order test fix | `2c1cb30`, `991dcab`, `53ef6bc`, `b04462c` |
+| T1 | Minimap enemy dots and cluster bearings | `4559ea8` |
+| T2 | State-injected processor step methods | `a8157f7` |
+| T3 | Navigation suspension and safe resume | `3e8f97c` |
+| T4 | Combat aiming and episodic mode | `83db286` |
+| T5 | Shared survival reflex | `29e997b` |
+| FIX-B1 | Gate combat outside world and detect single enemy dots | `c00857c` |
+| FIX-B2 | Set potion cooldown to one second | `86be1d4` |
+| T6 | Cautious travel arbiter and runner | `7fd0a73` |
+| T7 | Document M2 decisions, features and plan | This task; pending commit |
+| T8 | Live acceptance | Pending |
+
+**v1 acceptance (live):**
+- Pin a marker beyond a mob area; run `run_travel.py`. The bot walks, enters FIGHT when enemies come within reach, faces them, casts Dark Prison once per engagement, sustains Blazing Scream, returns to NAVIGATE after the kill check, and ends `arrived`.
+- No `guide_lost` and no stuck event caused by a fight (suspend/resume holds).
+- Potion fires on real low health while NAVIGATING and while FIGHTING.
+- Starting mounted -> `mounted_at_start`, nothing emitted.
+- `character_dead` on a real death; Ctrl+C -> `interrupted`, nothing stuck (sustain self-releases).
+- Enemies approaching from behind are faced and hit (from a run where this happens, confirmed on the recording).
+- Existing `run_nav.py` and `run_combat.py` behaviour unchanged (tests green; one smoke run each).
+
+---
+
 ## Phase 5+ — Deferred (listed only; each needs its own planning pass)
 
 Milestone-level ordering and parity scope for these items now governed by ROADMAP.md; this table remains the d4_bot execution ledger.

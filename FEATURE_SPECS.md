@@ -339,6 +339,16 @@ Schemas are specified as key tables. All files are YAML. All keys snake_case. Th
 - **Surface (spec):** `StuckMonitor(latency_frames: int, config: dict)` with `update(state: GameState) -> bool`; `RecoveryLadder(commands, config)` with `next_action() -> Action | None` and `report_outcome(moved: bool) -> None`.
 - **Complexity:** M–H. **Acceptance (live):** walking deliberately into a wall triggers rung 1 within ~1.5 s of visible stop; ladder escalates on repeated failure; recovers and resumes steering in the corner-obstacle test.
 
+### F-NAV-4 — Navigation suspend/resume
+
+- **Purpose:** Pause navigation while another mode owns control and resume without judging combat-induced immobility as a stuck event.
+- **Layer:** d4_bot navigation.
+- **Surface:** `NavigationProcessor.suspend()`, `resume()`, `is_suspended`, and state-injected `step(frame, state, services)`. Suspending is idempotent; stepping while suspended raises `RuntimeError`. Resume clears transient direction, search, recovery, previous-state and stuck-window data while preserving the run-wide stuck-event count, terminal outcome and latency history.
+- **Runtime config:** No suspend-specific keys. The inherited `configs/navigation.yaml` values relevant to the stuck window are `stuck_window_ticks: 90`, `stuck_quiet_fraction: 0.5`, and `stuck_event_budget: 6`; `latency_frames` is injected from capture.
+- **Outputs/terminals:** No action is emitted by suspend/resume; navigation retains its existing `arrived`, `guide_lost` and `stuck_unrecoverable` outcomes.
+- **Do-NOT guardrails:** Do not step while suspended, reset the per-run stuck budget, send release packets, or change navigation verdicts during suspension.
+- **Acceptance:** Unit tests cover suspension and reset; live T8 requires no stuck event or `guide_lost` caused by a fight.
+
 ---
 
 ## 8. Combat Layer
@@ -502,6 +512,50 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Complexity:** M.
 - **Acceptance (live):** combat-only run exits with one of the declared terminal statuses and prints enough structured output for `verify_phase_*` style pass/fail checks.
 
+### F-DET-9 — Minimap enemy dots
+
+- **Purpose:** Detect nearby orange enemy blobs and provide a nearest-cluster bearing for combat (ADR-029). Subo's Seeker perk requires Subo as the active mercenary; reinforcement or party use does not supply the signal.
+- **Layer:** d4_bot detector and `GameStateUpdater`.
+- **Surface:** `MinimapEnemyDotsDetector(roi, config).update(frame)` returns a cadenced `MinimapEnemyDotsResult`; `detect(image)` returns a result immediately. `DotBlob` contains `dx`, `dy`, `area`, `est_count`; `nearest_cluster` is a `ClusterBearing` with `dx`, `dy`, `distance`, `est_count`, or `None`.
+- **Runtime config (`configs/detectors/minimap_enemy_dots.yaml`, shipped):** `type: dot_count`, `roi: minimap`, `hue_range: [10, 18]`, `saturation_min: 100`, `value_min: 160`, `min_area: 6`, `max_area: 60`, `single_dot_area: 10`, `bearing_radius_px: 100`, `cluster_radius_px: 20`, `center_offset: null`, `radius_px: 40`, `min_dots: 1`, `diagnostic_radii: [40, 60, 80, 100]`, `cadence: 2`. Independent target-bar and nearby debounce values in `configs/enemy.yaml` are `enter_evaluations: 2`, `exit_evaluations: 3`, `nearby_enter_evaluations: 2`, `nearby_exit_evaluations: 3`.
+- **Outputs/terminals:** `dots_total`, `dots_in_radius` and `diagnostic_counts` count blobs; `est_in_radius` sums estimated counts, `present` compares that estimate to `min_dots`, and `dots` and `nearest_cluster` expose geometry. This detector has no terminal status.
+- **Do-NOT guardrails:** Do not interpret orange blobs as guaranteed individual enemies, include red objective markers, bypass cadence/debounce, or treat placeholder radii as live-calibrated.
+- **Acceptance:** Replay and detector tests verify counts, clustering and bearing; live T8 validates reaching and aiming at enemies, including from behind.
+
+### F-SRV-1 — Survival reflex
+
+- **Purpose:** Share terminal and potion decisions between standalone combat and the composed travel arbiter.
+- **Layer:** d4_bot reflex.
+- **Surface:** `SurvivalReflex(commands, potion_command, potion_cooldown_seconds, left_world_seconds)`; `check_terminal(frame, state)` and `maybe_potion(frame, state)`; `potions_used` and `terminal_reason`.
+- **Runtime config:** `configs/survival.yaml`: `left_world_seconds: 3.0`. `configs/health.yaml`: `low_threshold: 0.60`, `release_threshold: 0.70`, `max_age_frames: 4`, `screen_unknown_hold_frames: 600`, `potion_cooldown_s: 1.0`. The shipped loadout uses `potion.command: press_lb`; in `buttons.yaml`, `press_lb` is `type: button_duration`, `index: 4`, `duration_ms: 80`.
+- **Outputs/terminals:** `character_dead` on DEATH; `left_world` after continuous `MENU_OTHER`, `MAP` or `UNKNOWN` for the configured duration; otherwise a cooldown-limited potion action on `health_low`, or `None`.
+- **Do-NOT guardrails:** Do not use wall clock, act on the potion and a child in the same travel tick, or assume every short screen transition ends the run.
+- **Acceptance:** Unit tests cover cooldown and terminal handling; live T8 tests low health in both modes and real death.
+
+### F-CBT-4 — Combat aiming and episodic mode
+
+- **Purpose:** Aim rooted Blazing Scream at nearby minimap clusters and return control safely between fights.
+- **Layer:** d4_bot combat.
+- **Surface:** `CombatProcessor(..., episodic=True, standalone_survival=False)` exposes `episodic`, `episode_active`, `last_episode_result`, `combat_state`, and counters. A sustain refresh carries an aim (normalised stick vector toward the nearest minimap enemy cluster, plus `move_duration`) only when a nearest cluster with non-zero distance exists and either no aim has been sent this engagement or the bearing differs from the last aim by at least `aim_threshold_degrees`; otherwise the refresh is the plain sustain packet.
+- **Runtime config (`configs/combat.yaml`, shipped):** `loadout_path: loadouts/blazing_scream_warlock.yaml`, `opener_settle_seconds: 1.5`, `idle_clear_seconds: 15.0`, `engagement_timeout_seconds: 60.0`, `kill_verify_extra_ticks: 12`, `max_engagements: 10`, `aim_threshold_degrees: 45.0`, `aim_stick_magnitude: 100`, `aim_move_duration_ms: 200`, `detectors: [target_bar_presence, minimap_enemy_dots, health_globe, screen_mode]`, `history_capacity: 64`, `record_output_dir: frames/combat_run`. The shipped loadout has `name: blazing_scream_warlock`, `opener: [press_rb]`, `engage: [press_left_trigger]`, `sustain: {command: sustain_a, hold_behaviour: aim, refresh_ticks: 15}`, `potion: {command: press_lb}`, `rotation: []`; `sustain_a` has a 500 ms press duration in `buttons.yaml`.
+- **Outputs/terminals:** Aimed or plain sustain actions; episodic results `cleared` or `timeout`, with counters. Episodic IDLE does not terminate for `combat_clear` or `max_engagements`; `episode_active` remains true until the last sustain expires, and a returning enemy can re-engage during that hold.
+- **Do-NOT guardrails:** No separate release action; aim duration must be shorter than the sustain press and refresh period at most half the press. The loadout loader rejects `hold_behaviour: move` in v1.
+- **Acceptance:** Processor tests cover episodic transitions, aiming and release timing; live T8 checks facing, one Dark Prison cast per engagement and Blazing Scream.
+
+---
+
+## 8a. Composition Layer
+
+### F-ARB-1 — Travel arbiter
+
+- **Purpose:** Walk toward a pinned marker, fight enemies within reach and return to navigation with one controller owner per tick (ADR-030).
+- **Layer:** d4_bot composition.
+- **Surface:** `TravelProcessor(updater, non_fight, combat, survival, config, latency_frames)` implements `process`; `NonFightMode` supplies `step`, `suspend`, `resume`, `is_suspended`, `is_terminal`, `terminal_status`. Exposes modes STARTING, NAVIGATE, FIGHT, TERMINAL, status, latest state, switch reason/frame and counters.
+- **Runtime config (`configs/travel.yaml`, shipped):** `min_navigate_dwell_ticks: 12`, `reengage_cooldown_ticks: 60`, `travel_timeout_seconds: 600.0`, `max_combat_timeouts: 2`, `history_capacity: 64`, `record_output_dir: frames/travel_run`; layered season overrides apply. Both tick counts must be at least injected `latency_frames`.
+- **Outputs/terminals:** Survival terminal checks precede the screen gate, initial mounted guard, travel timeout, potion, then child stepping. When the screen is not IN_WORLD the arbiter emits nothing; if it is in NAVIGATE it suspends the non-fight mode and resumes it when IN_WORLD returns. In FIGHT, combat is not stepped (held buttons self-release); in STARTING nothing is stepped. The initial guard consumes `latency_frames` IN_WORLD frames and reports `mounted_at_start` if mounted on any; zero latency disables the guard. NAVIGATE starts a fight only when unmounted, engaged, and dwell/cooldown are satisfied. STARTING steps combat after the guard without checking `mounted` again. Terminals pass through from survival or navigation, or are `mounted_at_start`, `travel_timeout`, `combat_timeouts_exceeded`.
+- **Do-NOT guardrails:** Do not step a child on a potion tick, step both children in one tick, use wall-clock sleeps or release actions, or resume navigation while the last combat sustain remains held. In FIGHT a mounted read does not block combat stepping.
+- **Acceptance:** Processor tests cover ownership and switching; T8 is the live acceptance in BUILD_PLAN Phase 6.
+
 ---
 
 ## 9. Flow Layer / Entry Points
@@ -516,6 +570,16 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 
 - **Purpose:** One executable acceptance check per BUILD_PLAN phase (ADR-011). Each prints PASS/FAIL lines per criterion and exits nonzero on any FAIL; live-only checks prompt the operator to confirm observed behavior (y/n) rather than pretending to automate the unautomatable.
 - **Complexity:** L each. **Acceptance:** self-evident.
+
+### F-FLOW-3 — `scripts/run_travel.py`
+
+- **Purpose:** Run the cautious navigation/combat composition on live capture.
+- **Layer:** d4_bot flow script.
+- **Surface:** `main(argv, deps=...)`; flags `--season`, `--config-dir`, `--skip-opener`, `--dry-run`, `--record`, `--record-dir`, `--verbose`, `--start-delay` (default 3.0 s). Builds all detectors, one updater, navigation, episodic combat, survival and the arbiter.
+- **Runtime config:** Uses all F-ARB-1 travel values, F-CBT-4 combat/loadout values, F-SRV-1 survival/health values and F-DET-9 detector/enemy values; default recording directory `frames/travel_run`. `configs/navigation.yaml` shipped keys: `steering_command: move_nav_burst`, `stick_magnitude: 100`, `character_anchor_x: 960`, `character_anchor_y: 450`, `minimap_pin_template_path: minimap_pin_template.png`, `minimap_pin_search_roi_x1: 1590`, `minimap_pin_search_roi_y1: 41`, `minimap_pin_search_roi_x2: 1922`, `minimap_pin_search_roi_y2: 271`, `minimap_pin_match_threshold: 0.7`, `minimap_pin_detector_cadence: 1`, `emission_interval_ms: 200`, `burst_duration_ms: 400`, `significant_direction_change_degrees: 15.0`, `stale_direction_tolerance_ticks: 60`, `search_grace_ticks: 24`, `arrival_confirm_ticks: 24`, `nav_arrow_only_arrival_backstop_ticks: 300`, `stuck_window_ticks: 90`, `stuck_quiet_fraction: 0.5`, `stuck_event_budget: 6`, `recovery_reverse_ticks: 30`, `recovery_interact_press_count: 6`, `recovery_interact_press_interval_ticks: 5`, `recovery_reapproach_offset_degrees: 45`, `recovery_reapproach_ticks: 30`, `history_capacity: 512`, `target_class_name: Navigation`, `record_output_dir: frames/nav_run`, `record_every_n: 1`, `record_jpeg_quality: 90`. The travel runner uses the travel recording/history settings rather than navigation's.
+- **Outputs/terminals:** Prints preflight, mode switches, actions and a terminal line with `status`, `episodes`, `engagements`, `combat_timeouts`, `potions_used`, `bursts_sent`, `sustains_sent`, `aims_sent`, `suspends`, `ticks`, `elapsed_s`, `fps`. Optional recording includes frames and `travel_events.jsonl` mode/action/terminal events. Exit codes: `arrived` 0; `guide_lost`, `stuck_unrecoverable`, `travel_timeout`, `combat_timeouts_exceeded` 2; `character_dead` 3; `left_world` 4; `mounted_at_start` 5; `interrupted` 130; unknown status 1.
+- **Do-NOT guardrails:** Refuse a non-empty recording directory; do not construct UDP output in dry-run or bypass detector requirements. Interrupt handling relies on timed self-release.
+- **Acceptance:** Script tests verify refusal, terminal fields and exit codes; T8 requires a live pinned-marker run.
 
 ---
 
@@ -546,6 +610,10 @@ Shared guardrail for all diagnostics: read-only with respect to configs; no cont
 - F-DIAG-1 → F-CFG-2 values → every ROI-consuming detector.
 
 BUILD_PLAN.md sequences phases along this graph.
+
+- F-DET-9 → F-CBT-4.
+- F-SRV-1 + F-CBT-4 + F-NAV-4 → F-ARB-1.
+- F-ARB-1 → F-FLOW-3.
 
 ---
 
