@@ -134,6 +134,10 @@ class CombatProcessor(FrameProcessor):
         return self._terminal_reason
 
     @property
+    def episodic(self) -> bool:
+        return self._episodic
+
+    @property
     def episode_active(self) -> bool:
         if self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY):
             return True

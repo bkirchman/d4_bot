@@ -10,7 +10,6 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from framework.contrib.config import load_layered_config
 from framework.contrib.recording import FrameRecorder
 from framework.interfaces import Action
 from framework.loop import BotLoop
@@ -20,30 +19,9 @@ from d4_bot.capture import build_capture, build_output, load_hardware_config
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
 from d4_bot.health import load_health_config
+from d4_bot.navigation_config import load_navigation_config, _validate_required_navigation_keys
 from d4_bot.processors.navigation import NavigationProcessor
 from d4_bot.state import GameStateUpdater, diff
-
-
-REQUIRED_NAV_CONFIG_KEYS = (
-    "steering_command",
-    "stick_magnitude",
-    "search_grace_ticks",
-    "arrival_confirm_ticks",
-    "nav_arrow_only_arrival_backstop_ticks",
-    "stuck_window_ticks",
-    "stuck_quiet_fraction",
-    "stuck_event_budget",
-    "recovery_reverse_ticks",
-    "recovery_interact_press_count",
-    "recovery_interact_press_interval_ticks",
-    "recovery_reapproach_offset_degrees",
-    "recovery_reapproach_ticks",
-    "emission_interval_ms",
-    "burst_duration_ms",
-    "significant_direction_change_degrees",
-    "stale_direction_tolerance_ticks",
-    "history_capacity",
-)
 
 
 def parse_args() -> argparse.Namespace:
@@ -198,21 +176,6 @@ def main() -> int:
     return 0
 
 
-def load_navigation_config(config_dir: Path, season: str) -> dict[str, Any]:
-    base_path = config_dir / "navigation.yaml"
-    overrides_path = config_dir / "seasons" / season / "overrides.yaml"
-
-    if overrides_path.exists():
-        merged = load_layered_config(base_path, overrides_path)
-    else:
-        merged = load_layered_config(base_path)
-
-    if isinstance(merged.get("navigation"), dict):
-        return dict(merged["navigation"])
-
-    return dict(merged)
-
-
 def _build_recorder_if_enabled(enabled: bool, navigation_config: dict[str, Any]) -> FrameRecorder | None:
     if not enabled:
         return None
@@ -230,12 +193,6 @@ def _build_recorder_if_enabled(enabled: bool, navigation_config: dict[str, Any])
     recorder = FrameRecorder(output_dir=output_dir, **kwargs)
     print(f"recording enabled: output_dir={output_dir}")
     return recorder
-
-
-def _validate_required_navigation_keys(config: dict[str, Any]) -> None:
-    for key in REQUIRED_NAV_CONFIG_KEYS:
-        if key not in config:
-            raise ValueError(f"navigation config missing required key '{key}'")
 
 
 def _decorate_action_for_recording(action: Action | None, processor: NavigationProcessor) -> Action | None:

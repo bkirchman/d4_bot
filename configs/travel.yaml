@@ -1,0 +1,7 @@
+travel:
+  min_navigate_dwell_ticks: 12 # PLACEHOLDER: ticks in NAVIGATE before a fight may start; must be >= latency_frames
+  reengage_cooldown_ticks: 60 # PLACEHOLDER: ticks after an episode ends before another may start; must be >= latency_frames
+  travel_timeout_seconds: 600.0 # PLACEHOLDER: whole-run limit -> travel_timeout
+  max_combat_timeouts: 2 # PLACEHOLDER: this many combat timeouts -> combat_timeouts_exceeded
+  history_capacity: 64
+  record_output_dir: frames/travel_run
