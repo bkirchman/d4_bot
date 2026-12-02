@@ -68,7 +68,7 @@ def test_census_skill_bar(relative: str, expected: bool) -> None:
     assert _detector().update(StampedFrame(0, 0, image)) is expected
 
 
-def test_screen_mode_color_evidence_still_classifies() -> None:
+def test_screen_mode_template_evidence_still_classifies() -> None:
     detector = build_detectors(CONFIG / "detectors", load_rois(CONFIG / "rois.yaml"), {}, include=["screen_mode"])["screen_mode"]
     image = _image("map_tab")
     first = detector.update(StampedFrame(0, 0, image))

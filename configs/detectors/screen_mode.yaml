@@ -19,12 +19,10 @@ evidence:
     roi: screen_death_banner_search
     threshold: 0.85
   map_tab:
-    type: color_match
-    roi: screen_map_tab
-    hue_range: [170, 10]
-    saturation_min: 150
-    value_min: 90
-    pixel_threshold: 1470
+    type: template_match
+    template: configs/templates/screen_mode/map_tab_active.png
+    roi: screen_tab_row
+    threshold: 0.80 # measured 2026-12-02: map 0.926-1.000 in both tab layouts; other screens <= 0.36
   menu_lb:
     type: template_match
     template: configs/templates/screen_mode/lb_glyph.png

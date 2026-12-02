@@ -17,6 +17,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from d4_bot.detectors import build_detector_registry, build_detectors, load_rois
 from d4_bot.detectors.screen_mode import CadencedScreenModeDetector
+from framework.contrib.detection import TemplateMatchDetector
 from framework.interfaces import StampedFrame
 
 
@@ -38,20 +39,16 @@ def _build(detector_dir: Path) -> CadencedScreenModeDetector:
     return detector
 
 
-def _image(*names: str, map_pixels: int = 1470) -> np.ndarray:
+def _image(*names: str) -> np.ndarray:
     image = np.zeros((1080, 1920, 3), dtype=np.uint8)
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
     cfg = yaml.safe_load((REPO_ROOT / "configs" / "detectors" / "screen_mode.yaml").read_text(encoding="utf-8"))
     for name in names:
         spec = cfg["evidence"][name]
-        x, y, w, _ = rois[spec["roi"]]
-        if name == "map_tab":
-            indices = np.arange(map_pixels)
-            image[y + indices // w, x + indices % w] = (0, 0, 255)
-        else:
-            template = cv2.imread(str(REPO_ROOT / spec["template"]), cv2.IMREAD_COLOR)
-            assert template is not None
-            image[y : y + template.shape[0], x : x + template.shape[1]] = template
+        x, y, _, _ = rois[spec["roi"]]
+        template = cv2.imread(str(REPO_ROOT / spec["template"]), cv2.IMREAD_COLOR)
+        assert template is not None
+        image[y : y + template.shape[0], x : x + template.shape[1]] = template
     return image
 
 
@@ -72,19 +69,22 @@ def test_configured_values(configured: tuple[Path, dict]) -> None:
     rois = load_rois(REPO_ROOT / "configs" / "rois.yaml")
     assert {name: rois[name] for name in (
         "screen_gargoyle_search", "screen_death_banner_search", "screen_map_tab",
-        "screen_menu_lb_search", "screen_menu_rb_search",
+        "screen_menu_lb_search", "screen_menu_rb_search", "screen_tab_row",
     )} == {
         "screen_gargoyle_search": (100, 966, 74, 65),
         "screen_death_banner_search": (730, 145, 450, 90),
         "screen_map_tab": (675, 15, 105, 35),
         "screen_menu_lb_search": (1480, 8, 90, 50),
         "screen_menu_rb_search": (1845, 8, 75, 50),
+        "screen_tab_row": (0, 0, 1920, 70),
     }
     evidence = cfg["evidence"]
     assert evidence["map_tab"] == {
-        "type": "color_match", "roi": "screen_map_tab", "hue_range": [170, 10],
-        "saturation_min": 150, "value_min": 90, "pixel_threshold": 1470,
+        "type": "template_match", "template": "configs/templates/screen_mode/map_tab_active.png",
+        "roi": "screen_tab_row", "threshold": 0.80,
     }
+    template = cv2.imread(str(REPO_ROOT / evidence["map_tab"]["template"]), cv2.IMREAD_COLOR)
+    assert template is not None and template.shape == (32, 94, 3)
     for name, template, roi, threshold in (
         ("death_banner", "death_banner", "screen_death_banner_search", 0.85),
         ("menu_lb", "lb_glyph", "screen_menu_lb_search", 0.90),
@@ -124,12 +124,68 @@ def test_rules_and_priority(configured: tuple[Path, dict], names: tuple[str, ...
     assert detector.mounted_evidence == ("horse_corner",)
 
 
-def test_map_pixel_threshold(configured: tuple[Path, dict]) -> None:
+def _map_tab_detector(cfg: dict) -> TemplateMatchDetector:
+    spec = cfg["evidence"]["map_tab"]
+    template = cv2.imread(str(REPO_ROOT / spec["template"]), cv2.IMREAD_COLOR)
+    assert template is not None
+    x, y, w, h = load_rois(REPO_ROOT / "configs" / "rois.yaml")[spec["roi"]]
+    return TemplateMatchDetector(template=template, roi=(x, y, x + w, y + h), threshold=spec["threshold"])
+
+
+@pytest.mark.parametrize("score,expected", [(0.799, False), (0.80, True)])
+def test_map_template_threshold(
+    configured: tuple[Path, dict], monkeypatch: pytest.MonkeyPatch, score: float, expected: bool,
+) -> None:
+    detector = _map_tab_detector(configured[1])
+
+    def match(region: np.ndarray, template: np.ndarray, method: int) -> np.ndarray:
+        assert region.shape == (70, 1920, 3)
+        assert template.shape == (32, 94, 3)
+        assert method == cv2.TM_CCOEFF_NORMED
+        return np.array([[score]], dtype=np.float64)
+
+    monkeypatch.setattr(cv2, "matchTemplate", match)
+    assert detector(_image("map_tab")) is expected
+
+
+@pytest.mark.parametrize("x", [618, 675], ids=["live-layout", "census-layout"])
+def test_map_tab_searches_shifted_layout(configured: tuple[Path, dict], x: int) -> None:
+    predicate = _map_tab_detector(configured[1])
+    image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    image[16:48, x:x + 94] = predicate.template
+    assert predicate(image)
     detector = _build(configured[0])
-    below = detector.update(_frame(0, _image("map_tab", map_pixels=1469)))
-    at = detector.update(_frame(2, _image("map_tab", map_pixels=1470)))
-    assert below is not None and below.raw_mode == "UNKNOWN"
-    assert at is not None and at.raw_mode == "MAP"
+    detector.update(_frame(0, image))
+    result = detector.update(_frame(2, image))
+    assert result is not None and result.mode == result.raw_mode == "MAP"
+    assert result.matched == ("map_tab",)
+
+
+@pytest.mark.parametrize(
+    "relative,expected",
+    [
+        (r"census\map_open\frames\frame_00000060.jpg", True),
+        (r"map_open_live_01\frames\frame_00000560.jpg", True),
+        (r"census\town_idle\frames\frame_00000006.jpg", False),
+        (r"census\menu_inventory", False),
+    ],
+    ids=["census-map", "live-map", "town-idle", "menu-inventory"],
+)
+def test_real_frame_map_tab(configured: tuple[Path, dict], relative: str, expected: bool) -> None:
+    path = REPO_ROOT / "frames" / relative
+    if relative == r"census\menu_inventory":
+        path = next(iter(sorted((path / "frames").glob("*.jpg"))), None)
+    if path is None or not path.exists():
+        pytest.skip(f"real frame not available: {relative}")
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    assert image is not None
+    assert _map_tab_detector(configured[1])(image) is expected
+    if expected:
+        detector = _build(configured[0])
+        detector.update(_frame(0, image))
+        result = detector.update(_frame(2, image))
+        assert result is not None and result.mode == result.raw_mode == "MAP"
+        assert result.matched == ("map_tab",)
 
 
 def test_cadence_hysteresis_and_frame_origin(configured: tuple[Path, dict]) -> None:
@@ -174,7 +230,7 @@ def test_screen_mode_not_in_boolean_registry(configured: tuple[Path, dict]) -> N
         (lambda c: c["rules"][0].update(any_of="death_banner"), "any_of must be a list"),
         (lambda c: c["evidence"]["map_tab"].update(roi="missing"), "unknown roi 'missing'"),
         (lambda c: c["evidence"]["map_tab"].pop("roi"), "missing required key 'roi'"),
-        (lambda c: c["evidence"]["map_tab"].update(hue_range=[1]), "hue_range must contain two values"),
+        (lambda c: c["evidence"]["map_tab"].update(type="color_match", hue_range=[1]), "hue_range must contain two values"),
         (lambda c: c["evidence"]["map_tab"].update(type="other"), "unsupported type 'other'"),
         (lambda c: c.update(mounted_evidence=["missing"]), "unknown mounted evidence 'missing'"),
         (lambda c: c.update(enter_evaluations=0), "enter_evaluations must be an integer"),
