@@ -48,7 +48,7 @@ class TravelCounters:
 class TravelProcessor(FrameProcessor):
     def __init__(
         self,
-        updater: GameStateUpdater,
+        updater: GameStateUpdater | None,
         non_fight: NonFightMode,
         combat: CombatProcessor,
         survival: SurvivalReflex,
@@ -159,7 +159,17 @@ class TravelProcessor(FrameProcessor):
         if self.is_terminal:
             return None
 
+        if self._updater is None:
+            raise RuntimeError("process() requires an updater; use step() when the caller owns the GameStateUpdater")
         state = self._updater.update(frame)
+        return self.step(frame, state, services)
+
+    def step(
+        self, frame: StampedFrame, state: GameState, services: Mapping[str, Any],
+    ) -> Action | None:
+        if self.is_terminal:
+            return None
+
         self._latest_state = state
         self._ticks += 1
         if self._first_timestamp is None:
