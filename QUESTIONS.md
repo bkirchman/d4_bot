@@ -20,6 +20,7 @@
    depends on the legacy ecosystem — clean fix is model retraining.
 
 ## Deferred technical debt
+- **`UDPXboxOutput.ping()` can report success without a verified response.** When its listener is already running, it sends the ping and returns `True` without checking for a pong. This is pre-existing behavior, recorded here for follow-up and out of scope for IRW-3.
 - **Potion cooldown is a placeholder.** `configs/health.yaml` sets `potion_cooldown_s: 5.0`, but the actual cooldown varies in game. Measure and validate it for the intended build before implementing M1 potion policy; the health verdict loads and validates the value but does not use it.
 6. nav_arrow model is legacy YOLOv5, tuned to threshold ~0.50. Shows
    false positives on similar-colored moving objects under the marker.

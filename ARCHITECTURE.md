@@ -811,3 +811,14 @@ Amendment 2026-11-30: horse_corner threshold 0.90 -> 0.80. Live mounted frames s
 - A is both Blazing Scream and Interact and cannot be remapped. The Tree of Whispers is in town, where attacks are disabled, so turn-in is unaffected; roaming NPCs on the route remain a risk.
 
 **Alternatives rejected.** Put the arbiter in bot_framework now: no second consumer. Separate press/release packets for aiming: contrary to the repository's self-releasing packet rule. Discard a child's action on potion ticks: that would break child bookkeeping; instead the child is not stepped.
+
+### ADR-031 — Console wake via IR on the controller FeatherS2
+
+**Date:** 2026-12-03.
+**Status:** Accepted.
+
+**Context.** The Titan Two / controller-emulation path cannot wake the console from Sleep, and Xbox app remote power-on has never worked here.
+
+**Decision.** The controller FeatherS2 sends NEC `0x011B26D9` from its IR LED on GPIO 38, with two required repeats. Verified on 2026-12-02 to wake the console from Sleep and open Home when the console is already on. On the Python side, `wake_console()` sends only when `is_console_dark()` reports dark and allows at most one retry.
+
+**Consequences.** This works only in the console's Sleep power mode, not “Shutdown (energy saving).” The luma threshold is provisional until measured on this capture path. Wake must never be called during play. Failed capture reads count as dark, so the diagnostic cannot prove the console is off.
