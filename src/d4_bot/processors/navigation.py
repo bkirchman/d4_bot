@@ -1,7 +1,6 @@
 ﻿from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Mapping, Optional
 
@@ -9,12 +8,12 @@ from framework.contrib.content_loops import CommandRegistry
 from framework.contrib.ml import Detection
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
-from d4_bot.recovery import RecoveryDirective, StuckMonitor
+from d4_bot.recovery import StuckMonitor
 from d4_bot.state import GameState, GameStateUpdater, StateDiff
-
-
-# ADR-014: retain a small settling window after latency before verdicts resume.
-PRE_EFFECT_SETTLING_TICKS = 2
+from d4_bot.steering import (
+    ActiveRecoveryRung, PRE_EFFECT_SETTLING_TICKS, SteeringDriver, SteeringVector,
+    _angle_difference_degrees, _capture_fps_from_services, _clamp, _rotate_vector,
+)
 
 
 class NavigationState(str, Enum):
@@ -23,23 +22,6 @@ class NavigationState(str, Enum):
     STUCK_RECOVERY = "stuck_recovery"
     SEARCHING = "searching"
     ARRIVED = "arrived"
-
-
-@dataclass(frozen=True, slots=True)
-class SteeringVector:
-    x: float
-    y: float
-
-
-@dataclass(slots=True)
-class ActiveRecoveryRung:
-    directive: RecoveryDirective
-    started_frame_id: int
-    duration_ticks: int
-    base_bearing: SteeringVector | None
-    reapproach_left: bool
-    press_schedule_ticks: tuple[int, ...]
-    emitted_press_offsets: set[int] = field(default_factory=set)
 
 
 class NavigationProcessor(FrameProcessor):
@@ -152,9 +134,9 @@ class NavigationProcessor(FrameProcessor):
         if self._stale_direction_tolerance_ticks < 1 or self._stale_direction_tolerance_ticks > 120:
             raise ValueError("navigation config stale_direction_tolerance_ticks must be between 1 and 120")
 
-        self._steering_command_factory = commands.get(self._steering_command_name)
-        self._press_b_command_factory = commands.get("press_b")
-        steering_payload = dict(self._steering_command_factory())
+        steering_command_factory = commands.get(self._steering_command_name)
+        press_b_command_factory = commands.get("press_b")
+        steering_payload = dict(steering_command_factory())
         if "move_duration" not in steering_payload:
             raise ValueError(
                 f"steering command '{self._steering_command_name}' must include move_duration in payload"
@@ -167,7 +149,7 @@ class NavigationProcessor(FrameProcessor):
                 "navigation config burst_duration_ms must match steering command move_duration "
                 f"(burst_duration_ms={self._burst_duration_ms}, move_duration={steering_duration_ms})"
             )
-        press_b_payload = dict(self._press_b_command_factory())
+        press_b_payload = dict(press_b_command_factory())
         if not any(key.startswith("button_") for key in press_b_payload):
             raise ValueError("press_b command payload must include a button_* field")
         if not any(key.startswith("button_") and key.endswith("_duration") for key in press_b_payload):
@@ -180,36 +162,25 @@ class NavigationProcessor(FrameProcessor):
             recovery_interact_press_count=self._recovery_interact_press_count,
             recovery_interact_press_interval_ticks=self._recovery_interact_press_interval_ticks,
         )
+        self._steering_driver = SteeringDriver(commands, latency_frames, config, self._stuck_monitor)
 
         self._state = NavigationState.STEERING
         self._terminal_status: str | None = None
         self._suspended = False
         self._prev_state: GameState | None = None
 
-        self._last_significant_change_frame_id: int | None = None
-
         self._search_started_frame_id: int | None = None
         self._nav_lost_started_frame_id: int | None = None
-        self._last_burst_emitted_frame_id: int | None = None
-        self._last_emission_attempt_frame_id: int | None = None
 
         self._last_known_good_direction: SteeringVector | None = None
         self._last_known_good_direction_frame_id: int | None = None
-        self._previous_burst_direction: SteeringVector | None = None
         self._last_non_stale_detection_observed_frame_id: int | None = None
 
         self._stale_ticks_since_non_stale_detection = 0
-        self._last_emission_sig_change = False
-        self._last_emission_stale_reuse = False
-        self._last_skip_emission_frame_id: int | None = None
-        self._last_skip_emission_stale_ticks: int | None = None
         self._both_lost_ticks: int = 0
         self._nav_arrow_lost_ticks: int = 0
         self._target_acquired: bool = False
         self._arrival_via_backstop: bool = False
-        self._active_recovery: ActiveRecoveryRung | None = None
-        self._last_recovery_rung_frame_id: int | None = None
-        self._reapproach_left_next = True
 
     @property
     def nav_state(self) -> NavigationState:
@@ -221,7 +192,7 @@ class NavigationProcessor(FrameProcessor):
 
     @property
     def last_burst_frame_id(self) -> int | None:
-        return self._last_burst_emitted_frame_id
+        return self._steering_driver.last_burst_frame_id
 
     @property
     def nav_guide_lost_frame_id(self) -> int | None:
@@ -229,7 +200,7 @@ class NavigationProcessor(FrameProcessor):
 
     @property
     def last_significant_change_frame_id(self) -> int | None:
-        return self._last_significant_change_frame_id
+        return self._steering_driver.last_significant_change_frame_id
 
     @property
     def stale_ticks_since_non_stale_detection(self) -> int:
@@ -237,19 +208,19 @@ class NavigationProcessor(FrameProcessor):
 
     @property
     def last_emission_sig_change(self) -> bool:
-        return self._last_emission_sig_change
+        return self._steering_driver.last_emission_sig_change
 
     @property
     def last_emission_stale_reuse(self) -> bool:
-        return self._last_emission_stale_reuse
+        return self._steering_driver.last_emission_stale_reuse
 
     @property
     def last_skip_emission_frame_id(self) -> int | None:
-        return self._last_skip_emission_frame_id
+        return self._steering_driver.last_skip_emission_frame_id
 
     @property
     def last_skip_emission_stale_ticks(self) -> int | None:
-        return self._last_skip_emission_stale_ticks
+        return self._steering_driver.last_skip_emission_stale_ticks
 
     @property
     def both_lost_ticks(self) -> int:
@@ -269,9 +240,9 @@ class NavigationProcessor(FrameProcessor):
 
     @property
     def active_recovery_rung(self) -> int | None:
-        if self._active_recovery is None:
+        if self._steering_driver.active_recovery is None:
             return None
-        return self._active_recovery.directive.rung
+        return self._steering_driver.active_recovery.directive.rung
 
     @property
     def stuck_event_count(self) -> int:
@@ -279,7 +250,11 @@ class NavigationProcessor(FrameProcessor):
 
     @property
     def last_recovery_rung_frame_id(self) -> int | None:
-        return self._last_recovery_rung_frame_id
+        return self._steering_driver.last_recovery_rung_frame_id
+
+    @property
+    def _reapproach_left_next(self) -> bool:
+        return self._steering_driver.reapproach_left_next
 
     @property
     def latest_state(self) -> GameState | None:
@@ -309,14 +284,11 @@ class NavigationProcessor(FrameProcessor):
         if not self._suspended:
             return
         self._suspended = False
-        self._active_recovery = None
+        self._steering_driver.reset_transient()
         if not self.is_terminal:
             self._state = NavigationState.STEERING
-        self._stuck_monitor.reset_window()
         self._last_known_good_direction = None
         self._last_known_good_direction_frame_id = None
-        self._previous_burst_direction = None
-        self._last_emission_attempt_frame_id = None
         self._search_started_frame_id = None
         self._nav_lost_started_frame_id = None
         self._both_lost_ticks = 0
@@ -351,7 +323,7 @@ class NavigationProcessor(FrameProcessor):
         if self.is_terminal:
             return None
 
-        state_diff = self._state_differ(self._prev_state, state)
+        self._state_differ(self._prev_state, state)
         self._prev_state = state
         self._update_stale_ticks_metric(frame.frame_id, state)
 
@@ -364,24 +336,34 @@ class NavigationProcessor(FrameProcessor):
         if self._state is NavigationState.ARRIVED:
             return None
 
-        if (not self._in_pre_effect_window(frame.frame_id)) and self._target_acquired:
+        if (not self._steering_driver.in_pre_effect_window(frame.frame_id)) and self._target_acquired:
             if self._try_arrival():
                 return None
 
-        recovery_action = self._phase4b_stuck_recovery_seam(frame, state, state_diff)
+        recovery_action, terminal_status, recovery_started, recovery_finished = self._steering_driver.tick_recovery(
+            frame, state, lambda: self._resolve_recovery_bearing(frame, state),
+        )
+        if terminal_status is not None:
+            self._terminal_status = terminal_status
+        if recovery_started:
+            self._state = NavigationState.STUCK_RECOVERY
+        if recovery_finished and not self.is_terminal:
+            self._state = NavigationState.STEERING
         if recovery_action is not None:
             return recovery_action
         if self.is_terminal:
             return None
-        if self._active_recovery is not None:
+        if self._steering_driver.active_recovery is not None:
             return None
 
         if self._state is NavigationState.SEARCHING:
             return self._tick_searching(frame, state)
 
-        action = self._maybe_emit_on_cadence(frame, state, services)
+        action = self._steering_driver.emit_on_cadence(
+            frame, services, lambda: self._select_direction_for_emission(frame, state),
+        )
 
-        if self._in_pre_effect_window(frame.frame_id):
+        if self._steering_driver.in_pre_effect_window(frame.frame_id):
             self._state = NavigationState.PRE_EFFECT
             return action
 
@@ -429,50 +411,6 @@ class NavigationProcessor(FrameProcessor):
         self._search_started_frame_id = frame.frame_id
         return None
 
-    def _emit_steering_action(
-        self,
-        frame: StampedFrame,
-        steering: SteeringVector,
-        stale_reuse: bool,
-    ) -> Action | None:
-        payload = dict(self._steering_command_factory())
-        if "move_duration" not in payload:
-            raise ValueError(
-                f"steering command '{self._steering_command_name}' must include move_duration in payload"
-            )
-
-        duration_ms = int(payload["move_duration"])
-        if duration_ms <= 0:
-            raise ValueError("steering move_duration must be positive")
-
-        move_x = int(round(steering.x * self._stick_magnitude))
-        move_y = int(round(steering.y * self._stick_magnitude))
-        payload["move_x"] = _clamp(move_x, -self._stick_magnitude, self._stick_magnitude)
-        payload["move_y"] = _clamp(move_y, -self._stick_magnitude, self._stick_magnitude)
-
-        sig_change = self._is_significant_direction_change(steering)
-
-        action = Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
-        self._last_burst_emitted_frame_id = frame.frame_id
-        self._last_emission_sig_change = sig_change
-        self._last_emission_stale_reuse = stale_reuse
-        self._last_skip_emission_frame_id = None
-        self._last_skip_emission_stale_ticks = None
-        self._previous_burst_direction = steering
-
-        if sig_change:
-            self._last_significant_change_frame_id = frame.frame_id
-            self._state = NavigationState.PRE_EFFECT
-
-        return action
-
-    def _in_pre_effect_window(self, frame_id: int) -> bool:
-        if self._last_significant_change_frame_id is None:
-            return False
-        return frame_id < (
-            self._last_significant_change_frame_id + self._latency_frames + PRE_EFFECT_SETTLING_TICKS
-        )
-
     def _update_arrival_counters(self, state: GameState) -> None:
         nav_lost = not state.nav_arrows
         pin_lost = not state.pin_visible
@@ -493,39 +431,6 @@ class NavigationProcessor(FrameProcessor):
             return True
         return False
 
-    def _maybe_emit_on_cadence(
-        self,
-        frame: StampedFrame,
-        state: GameState,
-        services: Mapping[str, Any],
-    ) -> Action | None:
-        self._last_emission_sig_change = False
-        self._last_emission_stale_reuse = False
-
-        if not self._emission_due(frame.frame_id, services):
-            return None
-
-        self._last_emission_attempt_frame_id = frame.frame_id
-        steering, stale_reuse, stale_ticks, stale_exhausted = self._select_direction_for_emission(frame, state)
-        if steering is None:
-            if stale_exhausted:
-                self._last_skip_emission_frame_id = frame.frame_id
-                self._last_skip_emission_stale_ticks = stale_ticks
-            return None
-
-        return self._emit_steering_action(
-            frame=frame,
-            steering=steering,
-            stale_reuse=stale_reuse,
-        )
-
-    def _emission_due(self, frame_id: int, services: Mapping[str, Any]) -> bool:
-        if self._last_emission_attempt_frame_id is None:
-            return True
-        fps = _capture_fps_from_services(services)
-        elapsed_ms = (frame_id - self._last_emission_attempt_frame_id) * (1000.0 / fps)
-        return elapsed_ms >= float(self._emission_interval_ms)
-
     def _select_direction_for_emission(
         self,
         frame: StampedFrame,
@@ -534,7 +439,7 @@ class NavigationProcessor(FrameProcessor):
         target_detection = _select_freshest_non_stale_detection(
             detections=state.nav_arrows,
             target_class_name=self._target_class_name,
-            stale_after_frame_id=self._direction_stale_after_frame_id(),
+            stale_after_frame_id=self._steering_driver.direction_stale_after_frame_id(),
             fallback_frame_id=state.nav_arrows_frame_id,
         )
 
@@ -561,16 +466,11 @@ class NavigationProcessor(FrameProcessor):
             return True
         return (frame_id - self._last_known_good_direction_frame_id) > self._stale_direction_tolerance_ticks
 
-    def _direction_stale_after_frame_id(self) -> int | None:
-        if self._last_significant_change_frame_id is None:
-            return None
-        return self._last_significant_change_frame_id + self._latency_frames
-
     def _update_stale_ticks_metric(self, frame_id: int, state: GameState) -> None:
         target_detection = _select_freshest_non_stale_detection(
             detections=state.nav_arrows,
             target_class_name=self._target_class_name,
-            stale_after_frame_id=self._direction_stale_after_frame_id(),
+            stale_after_frame_id=self._steering_driver.direction_stale_after_frame_id(),
             fallback_frame_id=state.nav_arrows_frame_id,
         )
         if target_detection is not None:
@@ -584,156 +484,11 @@ class NavigationProcessor(FrameProcessor):
 
         self._stale_ticks_since_non_stale_detection = frame_id - self._last_non_stale_detection_observed_frame_id
 
-    def _is_significant_direction_change(self, new_direction: SteeringVector) -> bool:
-        if self._previous_burst_direction is None:
-            return True
-        angle_delta = _angle_difference_degrees(self._previous_burst_direction, new_direction)
-        return angle_delta > self._significant_direction_change_degrees
-
-    def _phase4b_stuck_recovery_seam(
-        self,
-        frame: StampedFrame,
-        state: GameState,
-        state_diff: StateDiff,
-    ) -> Action | None:
-        _ = state_diff
-
-        if self._active_recovery is not None:
-            return self._tick_active_recovery(frame)
-
-        directive = self._stuck_monitor.update(
-            state,
-            pre_effect_elapsed=not self._in_pre_effect_window(frame.frame_id),
-        )
-        if directive is None:
-            return None
-        if directive.terminal_status is not None:
-            self._terminal_status = directive.terminal_status
-            return None
-
-        execution = self._build_recovery_execution(frame, state, directive)
-        if execution is None:
-            return None
-
-        self._last_recovery_rung_frame_id = frame.frame_id
-        self._active_recovery = execution
-        self._state = NavigationState.STUCK_RECOVERY
-        return self._tick_active_recovery(frame)
-
-    def _build_recovery_execution(
-        self,
-        frame: StampedFrame,
-        state: GameState,
-        directive: RecoveryDirective,
-    ) -> ActiveRecoveryRung | None:
-        press_schedule = tuple(int(value) for value in directive.parameters.get("press_schedule_ticks", ()))
-        if directive.rung == 1:
-            return ActiveRecoveryRung(
-                directive=directive,
-                started_frame_id=frame.frame_id,
-                duration_ticks=1,
-                base_bearing=None,
-                reapproach_left=True,
-                press_schedule_ticks=press_schedule,
-            )
-
-        bearing = self._resolve_recovery_bearing(frame, state)
-        if bearing is None:
-            return None
-
-        if directive.rung == 2:
-            return ActiveRecoveryRung(
-                directive=directive,
-                started_frame_id=frame.frame_id,
-                duration_ticks=self._recovery_reverse_ticks,
-                base_bearing=bearing,
-                reapproach_left=True,
-                press_schedule_ticks=press_schedule,
-            )
-
-        if directive.rung == 3:
-            reapproach_left = self._reapproach_left_next
-            self._reapproach_left_next = not self._reapproach_left_next
-            return ActiveRecoveryRung(
-                directive=directive,
-                started_frame_id=frame.frame_id,
-                duration_ticks=self._recovery_reverse_ticks + self._recovery_reapproach_ticks,
-                base_bearing=bearing,
-                reapproach_left=reapproach_left,
-                press_schedule_ticks=(),
-            )
-
-        return None
-
     def _resolve_recovery_bearing(self, frame: StampedFrame, state: GameState) -> SteeringVector | None:
         steering, _, _, _ = self._select_direction_for_emission(frame, state)
         if steering is not None:
             return steering
         return self._last_known_good_direction
-
-    def _tick_active_recovery(self, frame: StampedFrame) -> Action | None:
-        active = self._active_recovery
-        if active is None:
-            return None
-
-        elapsed_ticks = frame.frame_id - active.started_frame_id
-        if elapsed_ticks >= active.duration_ticks:
-            self._active_recovery = None
-            if not self.is_terminal:
-                self._state = NavigationState.STEERING
-            return None
-
-        press_now = elapsed_ticks in active.press_schedule_ticks and elapsed_ticks not in active.emitted_press_offsets
-        movement_vector = self._recovery_movement_vector(active, elapsed_ticks)
-        action = self._emit_recovery_action(frame, movement_vector, emit_press_b=press_now)
-        if press_now:
-            active.emitted_press_offsets.add(elapsed_ticks)
-        return action
-
-    def _recovery_movement_vector(self, active: ActiveRecoveryRung, elapsed_ticks: int) -> SteeringVector | None:
-        if active.directive.rung == 1:
-            return None
-        if active.base_bearing is None:
-            return None
-        if active.directive.rung == 2:
-            return SteeringVector(x=-active.base_bearing.x, y=-active.base_bearing.y)
-        if active.directive.rung == 3:
-            if elapsed_ticks < self._recovery_reverse_ticks:
-                return SteeringVector(x=-active.base_bearing.x, y=-active.base_bearing.y)
-            signed_offset = self._recovery_reapproach_offset_degrees if active.reapproach_left else -self._recovery_reapproach_offset_degrees
-            return _rotate_vector(active.base_bearing, signed_offset)
-        return None
-
-    def _emit_recovery_action(
-        self,
-        frame: StampedFrame,
-        movement_vector: SteeringVector | None,
-        *,
-        emit_press_b: bool,
-    ) -> Action | None:
-        payload: dict[str, Any] = {}
-        if movement_vector is not None:
-            steering_payload = dict(self._steering_command_factory())
-            steering_payload["move_x"] = _clamp(
-                int(round(movement_vector.x * self._stick_magnitude)),
-                -self._stick_magnitude,
-                self._stick_magnitude,
-            )
-            steering_payload["move_y"] = _clamp(
-                int(round(movement_vector.y * self._stick_magnitude)),
-                -self._stick_magnitude,
-                self._stick_magnitude,
-            )
-            payload.update(steering_payload)
-            self._last_burst_emitted_frame_id = frame.frame_id
-
-        if emit_press_b:
-            payload.update(dict(self._press_b_command_factory()))
-
-        if not payload:
-            return None
-
-        return Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
 
     def _steering_from_detection(self, frame: StampedFrame, detection: Detection) -> SteeringVector | None:
         x, y, w, h = detection.bbox
@@ -827,34 +582,3 @@ def _duration_ms_to_ticks(duration_ms: int, fps: float) -> int:
     if fps <= 0:
         raise ValueError("capture fps must be positive")
     return max(1, int(math.ceil((duration_ms / 1000.0) * fps)))
-
-
-def _capture_fps_from_services(services: Mapping[str, Any]) -> float:
-    capture = services.get("capture")
-    fps = getattr(capture, "fps", None)
-    if fps is None:
-        raise ValueError("services['capture'].fps is required for steering duration tick conversion")
-    return float(fps)
-
-
-def _clamp(value: int, minimum: int, maximum: int) -> int:
-    return max(minimum, min(maximum, value))
-
-
-def _angle_difference_degrees(previous: SteeringVector, current: SteeringVector) -> float:
-    dot = (previous.x * current.x) + (previous.y * current.y)
-    det = (previous.x * current.y) - (previous.y * current.x)
-    angle = math.degrees(math.atan2(det, dot))
-    return abs(angle)
-
-
-def _rotate_vector(vector: SteeringVector, offset_degrees: float) -> SteeringVector:
-    radians = math.radians(offset_degrees)
-    cos_v = math.cos(radians)
-    sin_v = math.sin(radians)
-    rotated_x = (vector.x * cos_v) - (vector.y * sin_v)
-    rotated_y = (vector.x * sin_v) + (vector.y * cos_v)
-    magnitude = math.hypot(rotated_x, rotated_y)
-    if magnitude <= 0.0:
-        return vector
-    return SteeringVector(x=rotated_x / magnitude, y=rotated_y / magnitude)

@@ -1,0 +1,1343 @@
+{
+  "steering_changes": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 7
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 99,
+        "move_y": 10
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 1,
+        "move_y": 100
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 1,
+        "move_y": 100
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ]
+  ],
+  "stale_search_backstop": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ]
+  ],
+  "search_guide_lost": [
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      "guide_lost"
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      "guide_lost"
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      "guide_lost"
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      "guide_lost"
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      "guide_lost"
+    ]
+  ],
+  "arrival_both_lost": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ]
+  ],
+  "arrival_backstop": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "searching",
+      null,
+      null,
+      0,
+      null
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ],
+    [
+      "arrived",
+      null,
+      null,
+      0,
+      "arrived"
+    ]
+  ],
+  "recovery_budget": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      1,
+      1,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      1,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      1,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      2,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      3,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      3,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      1,
+      4,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      4,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      4,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      5,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      5,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 72,
+        "move_y": -70
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 72,
+        "move_y": -70
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 72,
+        "move_y": -70
+      },
+      3,
+      6,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      6,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      6,
+      null
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ],
+    [
+      "steering",
+      null,
+      null,
+      7,
+      "stuck_unrecoverable"
+    ]
+  ],
+  "suspend_recovery": [
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      0,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      1,
+      1,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      1,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      1,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      2,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      2,
+      null
+    ],
+    [
+      "pre_effect",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      2,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      1,
+      3,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      3,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      3,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      4,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      4,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1,
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      2,
+      4,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      2,
+      4,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      4,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      4,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": -100,
+        "move_y": -1
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "move_duration": 400,
+        "move_x": 70,
+        "move_y": 72
+      },
+      3,
+      5,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      5,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      5,
+      null
+    ],
+    [
+      "stuck_recovery",
+      {
+        "button_2": 1,
+        "button_2_duration": 80
+      },
+      1,
+      6,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      6,
+      null
+    ],
+    [
+      "steering",
+      {
+        "move_duration": 400,
+        "move_x": 100,
+        "move_y": 1
+      },
+      null,
+      6,
+      null
+    ]
+  ]
+}

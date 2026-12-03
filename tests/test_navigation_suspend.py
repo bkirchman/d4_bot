@@ -222,18 +222,17 @@ def test_resume_resets_exact_transient_state() -> None:
     assert processor.stale_ticks_since_non_stale_detection > 0
     processor.suspend()
     before = vars(processor).copy()
+    driver = processor._steering_driver
+    driver_before = vars(driver).copy()
 
     processor.resume()
 
     expected = {
         **before,
         "_suspended": False,
-        "_active_recovery": None,
         "_state": NavigationState.STEERING,
         "_last_known_good_direction": None,
         "_last_known_good_direction_frame_id": None,
-        "_previous_burst_direction": None,
-        "_last_emission_attempt_frame_id": None,
         "_search_started_frame_id": None,
         "_nav_lost_started_frame_id": None,
         "_both_lost_ticks": 0,
@@ -243,6 +242,12 @@ def test_resume_resets_exact_transient_state() -> None:
         "_stale_ticks_since_non_stale_detection": 0,
     }
     assert vars(processor) == expected
+    assert vars(driver) == {
+        **driver_before,
+        "active_recovery": None,
+        "previous_burst_direction": None,
+        "last_emission_attempt_frame_id": None,
+    }
 
 
 def test_resume_diffs_from_no_previous_state() -> None:
