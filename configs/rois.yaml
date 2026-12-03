@@ -10,3 +10,4 @@ screen_menu_lb_search: [1480, 8, 90, 50]
 screen_menu_rb_search: [1845, 8, 75, 50]
 grim_favors_bar: [1063, 990, 257, 12]
 skill_bar: [355, 982, 370, 52]
+whisper_popup_search: [0, 400, 900, 400] # WHISPER SILENCED popup, left side mid-screen (W2 2026-12-02)

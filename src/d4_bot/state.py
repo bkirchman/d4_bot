@@ -49,6 +49,8 @@ class GameState:
     skill_bar_colored: bool | None = None
     in_town: bool = False
     in_town_frame_id: int | None = None
+    whisper_silenced: bool | None = None
+    whisper_silenced_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -230,6 +232,14 @@ class GameStateUpdater:
             if skill_bar_colored is not None else None
         )
 
+        whisper_silenced = detector_results.get("whisper_silenced")
+        if whisper_silenced is not None and not isinstance(whisper_silenced, bool):
+            raise TypeError("Detector 'whisper_silenced' must return bool or None")
+        whisper_silenced_frame_id = (
+            getattr(self._detectors["whisper_silenced"], "last_inference_frame_id", None)
+            if whisper_silenced is not None else None
+        )
+
         if (
             health_fill_frame_id is None
             or screen_mode_frame_id is None
@@ -286,4 +296,6 @@ class GameStateUpdater:
             skill_bar_colored=skill_bar_colored,
             in_town=in_town,
             in_town_frame_id=in_town_frame_id,
+            whisper_silenced=whisper_silenced,
+            whisper_silenced_frame_id=whisper_silenced_frame_id,
         )

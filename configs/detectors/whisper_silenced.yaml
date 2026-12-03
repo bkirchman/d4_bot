@@ -1,0 +1,5 @@
+type: template_match
+template: configs/templates/whisper/whisper_silenced.png
+roi: whisper_popup_search
+threshold: 0.80 # measured 2026-12-03 W2: >= 0.80 only on f7174-7426 (popup); max elsewhere 0.505
+cadence: 3 # popup is visible ~4 s; ~80 reads

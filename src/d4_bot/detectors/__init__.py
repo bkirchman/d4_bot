@@ -22,6 +22,7 @@ from framework.contrib.ml import YoloDetector
 from .minimap_pin import MinimapPinDetector
 from .minimap_enemy_dots import MinimapEnemyDotsDetector
 from .bordered_bar import CadencedBorderedBarDetector
+from .cadence import CadencedDetector
 from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
 from .segment_bar import SegmentBarDetector
@@ -97,6 +98,23 @@ def build_detectors(
             continue
 
         roi = _resolve_roi(cfg, rois, cfg_path)
+        if detector_type == "template_match":
+            template_path = Path(str(_require_key(cfg, "template", cfg_path)))
+            template = _load_template(template_path)
+            detector = TemplateMatchDetector(
+                template=template,
+                roi=_to_template_roi(roi),
+                threshold=float(cfg.get("threshold", 0.95)),
+            )
+            if "cadence" in cfg:
+                cadence_value = cfg["cadence"]
+                if not isinstance(cadence_value, int) or isinstance(cadence_value, bool):
+                    raise ValueError(f"config '{cfg_path}' cadence must be an integer")
+                detectors[detector_name] = CadencedDetector(detector, cadence_value)
+            else:
+                detectors[detector_name] = detector
+            continue
+
         cadence = int(cfg.get("cadence", 1))
 
         if detector_type == "yolo":
@@ -143,8 +161,6 @@ def build_detectors(
             continue
 
         if detector_type == "color_match":
-            from .cadence import CadencedDetector
-
             hue_range = tuple(int(v) for v in _require_key(cfg, "hue_range", cfg_path))
             detector = ColorMatchDetector(
                 hue_range=hue_range,
@@ -154,16 +170,6 @@ def build_detectors(
                 roi=roi,
             )
             detectors[detector_name] = CadencedDetector(detector, cadence)
-            continue
-
-        if detector_type == "template_match":
-            template_path = Path(str(_require_key(cfg, "template", cfg_path)))
-            template = _load_template(template_path)
-            detectors[detector_name] = TemplateMatchDetector(
-                template=template,
-                roi=_to_template_roi(roi),
-                threshold=float(cfg.get("threshold", 0.95)),
-            )
             continue
 
     minimap_pin_cfg = _load_navigation_config(config_dir, season_overrides) if include is None else None
@@ -183,8 +189,6 @@ def build_detector_registry(
     *,
     state_provider: Callable[[], GameState | None] | None = None,
 ) -> DetectorRegistry:
-    from .cadence import CadencedDetector
-
     detectors = build_detectors(detector_dir, rois, season_overrides)
     registry = DetectorRegistry()
 
@@ -202,6 +206,8 @@ def build_detector_registry(
         elif isinstance(detector, MinimapEnemyDotsDetector):
             registry.register(name, lambda frame, detector=detector: detector.detect(frame).present)
         elif isinstance(detector, CadencedDetector) and isinstance(detector.detector, ColorMatchDetector):
+            registry.register(name, lambda frame, detector=detector: detector.detector(frame))
+        elif isinstance(detector, CadencedDetector) and isinstance(detector.detector, TemplateMatchDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame))
         elif isinstance(detector, SegmentBarDetector):
             def segment_present(frame: Any, detector: SegmentBarDetector = detector) -> bool:
