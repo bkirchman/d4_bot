@@ -1,8 +1,8 @@
 # PLACEHOLDER values; the cast time before the loading screen is not yet measured.
 town:
   teleport_command: teleport_favorite
-  leave_timeout_seconds: 10.0 # press -> screen leaves IN_WORLD (cast; a hit may cancel it)
-  arrive_timeout_seconds: 20.0 # leave -> IN_WORLD again (census: ~5.4 s out of world)
+  leave_timeout_seconds: 6.0 # press -> screen leaves IN_WORLD (cast; a hit may cancel it); measured ~3.2 s, town_03 2026-12-03
+  arrive_timeout_seconds: 12.0 # leave -> IN_WORLD again (census ~5.4 s, town_03 ~5.7 s out of world)
   town_confirm_reads: 3 # distinct detector frames reading in_town after arrival
   confirm_timeout_seconds: 3.0 # arrival -> confirmed in town
-  session_max_seconds: 35.0 # expected-absence window armed at the press
+  session_max_seconds: 24.0 # expected-absence window armed at the press
