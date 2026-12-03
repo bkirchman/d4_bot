@@ -13,7 +13,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import run_travel as runner
 from framework.interfaces import CaptureSource, StampedFrame
+from d4_bot.detectors.minimap_enemy_dots import BandSummary, ClusterBearing, MinimapEnemyDotsResult
 from d4_bot.processors.travel import TravelCounters, TravelMode
+from d4_bot.state import GameState
 
 
 def test_refuses_non_empty_record_dir(tmp_path: Path) -> None:
@@ -75,7 +77,10 @@ class FakeCapture(CaptureSource):
         self.closed = True
 
 
-def _run_with_status(monkeypatch: pytest.MonkeyPatch, status: str, *, interrupt: bool = False) -> tuple[int, str]:
+def _run_with_status(
+    monkeypatch: pytest.MonkeyPatch, status: str, *, interrupt: bool = False,
+    verbose: bool = False, dots: MinimapEnemyDotsResult | None = None,
+) -> tuple[int, str]:
     capture = FakeCapture(interrupt=interrupt)
     stdout = io.StringIO()
 
@@ -85,10 +90,10 @@ def _run_with_status(monkeypatch: pytest.MonkeyPatch, status: str, *, interrupt:
             self.status = "running"
             self.is_terminal = False
             self.last_switch_reason = None
-            self.latest_state = None
+            self.latest_state = GameState(0, 100.0, False, 0, minimap_enemy_dots=dots)
             self.counters = TravelCounters(
                 episodes=1, engagements=2, combat_timeouts=3, potions_used=4,
-                bursts_sent=5, sustains_sent=6, aims_sent=7, suspends=8, ticks=9,
+                bursts_sent=5, sustains_sent=6, aims_sent=7, suspends=8, ticks=30 if verbose else 9,
             )
 
         def process(self, frame: StampedFrame, services: object) -> None:
@@ -109,10 +114,31 @@ def _run_with_status(monkeypatch: pytest.MonkeyPatch, status: str, *, interrupt:
         time=lambda: 100.0,
         stdout=stdout,
     )
-    code = runner.main(["--dry-run", "--start-delay", "0", "--season", "s09"], deps=deps)
+    args = ["--dry-run", "--start-delay", "0", "--season", "s09"]
+    if verbose:
+        args.append("--verbose")
+    code = runner.main(args, deps=deps)
     assert capture.flushed
     assert capture.closed
     return code, stdout.getvalue()
+
+
+@pytest.mark.parametrize("with_dots", [False, True])
+def test_verbose_state_logs_band_counts_and_nearest(monkeypatch: pytest.MonkeyPatch, with_dots: bool) -> None:
+    cluster = ClusterBearing(3, 4, 5, 1)
+    dots = MinimapEnemyDotsResult(
+        1, 1, True, {}, nearest_cluster=cluster,
+        by_band={"orange": BandSummary(0, 0, None), "red": BandSummary(1, 1, cluster)},
+    ) if with_dots else None
+    code, output = _run_with_status(monkeypatch, "arrived", verbose=True, dots=dots)
+    assert code == 0
+    line = next(line for line in output.splitlines() if "enemy_engaged=" in line)
+    if with_dots:
+        assert "nearest=3.0,4.0,5.0,1" in line
+        assert "orange_n=0 orange_near=None red_n=1 red_near=5.0" in line
+    else:
+        assert "nearest=None" in line
+        assert "orange_n=" not in line and "red_n=" not in line
 
 
 def test_arrived_exit_code_and_terminal_fields(monkeypatch: pytest.MonkeyPatch) -> None:

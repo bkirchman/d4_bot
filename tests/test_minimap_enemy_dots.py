@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import FrozenInstanceError, replace
+import math
 
 import cv2
 import numpy as np
@@ -33,19 +34,20 @@ def _detector(**overrides: object) -> MinimapEnemyDotsDetector:
     return MinimapEnemyDotsDetector((0, 0, 290, 210), {**CONFIG, **overrides})
 
 
-def test_counts_radius_inclusive_and_ignores_red_white_and_outside() -> None:
+def test_counts_radius_inclusive_and_ignores_non_engaging_red_and_white() -> None:
     image = _image()
     _dot(image, 145, 105)
     _dot(image, 205, 105)
     _dot(image, 206, 115)
     _dot(image, 130, 105, hue=0)
     image[95:98, 130:133] = 255
-    result = _detector(radius_px=60).detect(image)
+    result = _detector(radius_px=60, engage_bands=["orange"]).detect(image)
     assert result.dots_total == 3
     assert result.dots_in_radius == 2
     assert result.present
     assert result.diagnostic_counts == {40: 1, 60: 2, 80: 3, 100: 3}
-    assert not _detector(radius_px=60, min_dots=3).detect(image).present
+    assert result.by_band["red"].dots_total == 1
+    assert not _detector(radius_px=60, min_dots=3, engage_bands=["orange"]).detect(image).present
 
 
 def test_area_boundaries_and_center_override() -> None:
@@ -71,7 +73,7 @@ def test_cadence_uses_real_frame_parity_and_returns_none_on_skipped_ticks() -> N
 
 
 @pytest.mark.parametrize("key", [
-    "hue_range", "saturation_min", "value_min", "min_area", "max_area", "center_offset",
+    "bands", "engage_bands", "min_area", "max_area", "center_offset",
     "radius_px", "min_dots", "diagnostic_radii", "cadence",
 ])
 def test_required_detector_keys(key: str) -> None:
@@ -82,14 +84,214 @@ def test_required_detector_keys(key: str) -> None:
 
 
 @pytest.mark.parametrize("key,value", [
-    ("hue_range", [8, True]), ("hue_range", [22, 8]), ("saturation_min", True),
-    ("value_min", 256), ("min_area", 0), ("max_area", 5), ("radius_px", 0),
+    ("min_area", 0), ("max_area", 5), ("radius_px", 0),
     ("min_dots", 1.5), ("cadence", 0), ("diagnostic_radii", [40, 40]),
     ("diagnostic_radii", [False]), ("center_offset", [290, 105]),
 ])
 def test_invalid_detector_config(key: str, value: object) -> None:
     with pytest.raises(ValueError, match=key):
         _detector(**{key: value})
+
+
+@pytest.mark.parametrize("bands", [
+    None, [], {}, [None], [{}], [{"name": ""}], [{"name": "  "}],
+    [CONFIG["bands"][0], CONFIG["bands"][0]],
+])
+def test_invalid_bands(bands: object) -> None:
+    with pytest.raises(ValueError, match="band"):
+        _detector(bands=bands)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("hue_range", [8, True]), ("hue_range", [-1, 8]), ("hue_range", [0, 180]),
+    ("hue_range", [8]), ("saturation_min", True), ("saturation_min", -1),
+    ("value_min", 256),
+])
+def test_invalid_band_values(key: str, value: object) -> None:
+    band = {**CONFIG["bands"][0], key: value}
+    with pytest.raises(ValueError, match=key):
+        _detector(bands=[band], engage_bands=["orange"])
+
+
+@pytest.mark.parametrize("key", ["hue_range", "saturation_min", "value_min"])
+def test_required_band_keys(key: str) -> None:
+    band = dict(CONFIG["bands"][0])
+    del band[key]
+    with pytest.raises(ValueError, match=key):
+        _detector(bands=[band], engage_bands=["orange"])
+
+
+@pytest.mark.parametrize("engage_bands", [None, [], "orange", ["unknown"], ["orange", "unknown"], [None]])
+def test_invalid_engage_bands(engage_bands: object) -> None:
+    with pytest.raises(ValueError, match="engage_bands"):
+        _detector(engage_bands=engage_bands)
+
+
+@pytest.mark.parametrize("red_hue", [175, 3])
+@pytest.mark.parametrize("engage_bands", [["orange", "red"], ["orange"]])
+def test_bands_wrap_and_combined_engagement(red_hue: int, engage_bands: list[str]) -> None:
+    image = _image()
+    _dot(image, 155, 105)
+    _dot(image, 165, 105, hue=red_hue)
+    result = _detector(engage_bands=engage_bands).detect(image)
+    assert result.by_band["orange"].dots_total == 1
+    assert result.by_band["red"].dots_total == 1
+    assert result.by_band["orange"].est_in_radius == result.by_band["red"].est_in_radius == 1
+    assert result.by_band["orange"].nearest_cluster.distance == 10
+    assert result.by_band["red"].nearest_cluster.distance == 20
+    count = len(engage_bands)
+    assert result.dots_total == result.dots_in_radius == result.est_in_radius == count
+    assert result.present
+    assert result.diagnostic_counts == {40: count, 60: count, 80: count, 100: count}
+    assert [dot.band for dot in result.dots] == engage_bands
+    assert result.nearest_cluster.est_count == count
+    assert result.nearest_cluster.distance == (15 if count == 2 else 10)
+
+
+def test_non_engaging_band_does_not_trigger_presence_or_combined_cluster() -> None:
+    image = _image()
+    _dot(image, 155, 105, hue=3)
+    result = _detector(engage_bands=["orange"]).detect(image)
+    assert not result.present
+    assert result.dots_total == result.dots_in_radius == result.est_in_radius == 0
+    assert result.dots == () and result.nearest_cluster is None
+    assert result.by_band["red"].dots_total == 1
+    assert result.by_band["red"].nearest_cluster.distance == 10
+
+
+def test_touching_different_bands_remain_separate_blobs() -> None:
+    image = _image()
+    _dot(image, 150, 105, hue=15)
+    _dot(image, 153, 105, hue=3)
+    result = _detector().detect(image)
+    assert [(dot.band, dot.area) for dot in result.dots] == [("orange", 9), ("red", 9)]
+    assert result.nearest_cluster.est_count == 2
+
+
+def test_red_wrap_mask_merges_touching_hues_and_applies_area_estimate() -> None:
+    image = _image()
+    _dot(image, 150, 105, hue=175)
+    _dot(image, 153, 105, hue=3)
+    result = _detector(min_dots=2).detect(image)
+    assert result.by_band["red"].dots_total == 1
+    assert result.by_band["red"].est_in_radius == 2
+    assert result.dots[0].area == 18
+    assert result.dots[0].est_count == 2
+    assert result.present
+
+
+def test_band_summaries_obey_bearing_radius_and_area_filters() -> None:
+    image = _image()
+    _dot(image, 246, 105, hue=175)
+    colour = cv2.cvtColor(np.array([[[3, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[100:102, 140:142] = colour
+    image[110:115, 150:179] = colour
+    result = _detector().detect(image)
+    assert result.by_band["red"].dots_total == 1
+    assert result.by_band["red"].est_in_radius == 0
+    assert result.by_band["red"].nearest_cluster is None
+
+
+@pytest.mark.parametrize("hue", [3, 15, 175])
+def test_each_engaging_band_drives_debounced_nearby(hue: int) -> None:
+    detector = _detector()
+    updater = GameStateUpdater(
+        {"minimap_enemy_dots": detector}, load_health_config(ROOT / "configs", "s09"), EnemyConfig(2, 3, 2, 3),
+    )
+    image = _image()
+    _dot(image, 155, 105, hue=hue)
+    states = [updater.update(StampedFrame(i, float(i), image)) for i in range(3)]
+    assert [state.enemy_nearby for state in states] == [False, False, True]
+    assert states[-1].enemy_engaged
+
+
+def _legacy_orange_result(image: np.ndarray, detector: MinimapEnemyDotsDetector) -> dict:
+    x, y, width, height = detector.roi
+    hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, np.array((10, 100, 160), dtype=np.uint8), np.array((18, 255, 255), dtype=np.uint8))
+    count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    dots = []
+    for index in range(1, count):
+        area = int(stats[index, cv2.CC_STAT_AREA])
+        if detector.min_area <= area <= detector.max_area:
+            dots.append((
+                float(centroids[index][0] - detector.center[0]),
+                float(centroids[index][1] - detector.center[1]),
+                area, max(1, round(area / detector.single_dot_area)),
+            ))
+    dots.sort(key=lambda dot: dot[0] ** 2 + dot[1] ** 2)
+    distances = [dot[0] ** 2 + dot[1] ** 2 for dot in dots]
+    estimate = sum(dot[3] for dot, distance in zip(dots, distances) if distance <= detector.radius_px ** 2)
+    cluster = None
+    if dots and distances[0] <= detector.bearing_radius_px ** 2:
+        nearest = dots[0]
+        members = [dot for dot in dots if (dot[0] - nearest[0]) ** 2 + (dot[1] - nearest[1]) ** 2 <= detector.cluster_radius_px ** 2]
+        n = sum(dot[3] for dot in members)
+        dx = sum(dot[0] * dot[3] for dot in members) / n
+        dy = sum(dot[1] * dot[3] for dot in members) / n
+        cluster = (dx, dy, math.hypot(dx, dy), n)
+    return {
+        "dots_total": len(dots),
+        "dots_in_radius": sum(distance <= detector.radius_px ** 2 for distance in distances),
+        "present": estimate >= detector.min_dots,
+        "diagnostic_counts": {radius: sum(distance <= radius ** 2 for distance in distances) for radius in detector.diagnostic_radii},
+        "dots": dots,
+        "est_in_radius": estimate,
+        "nearest_cluster": cluster,
+    }
+
+
+def _assert_orange_parity(image: np.ndarray, detector: MinimapEnemyDotsDetector) -> None:
+    expected = _legacy_orange_result(image, detector)
+    result = detector.detect(image)
+    for key in ("dots_total", "dots_in_radius", "present", "diagnostic_counts", "est_in_radius"):
+        assert getattr(result, key) == expected[key]
+    assert [(dot.dx, dot.dy, dot.area, dot.est_count) for dot in result.dots] == expected["dots"]
+    cluster = result.nearest_cluster
+    assert (None if cluster is None else (cluster.dx, cluster.dy, cluster.distance, cluster.est_count)) == expected["nearest_cluster"]
+    assert all(dot.band == "orange" for dot in result.dots)
+    assert result.by_band["orange"].dots_total == result.dots_total
+    assert result.by_band["orange"].est_in_radius == result.est_in_radius
+    assert result.by_band["orange"].nearest_cluster == result.nearest_cluster
+
+
+def test_orange_only_parity_synthetic() -> None:
+    image = _image()
+    for x, y, hue in [(155, 105, 15), (170, 105, 15), (245, 105, 15), (140, 105, 3)]:
+        _dot(image, x, y, hue)
+    image[90:94, 175:180] = cv2.cvtColor(np.array([[[12, 170, 210]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    _assert_orange_parity(image, _detector(bands=[CONFIG["bands"][0]], engage_bands=["orange"]))
+
+
+def _real_frame(run: str, number: int) -> np.ndarray:
+    path = ROOT / "frames" / run / "frames" / f"frame_{number:08}.jpg"
+    if not path.exists():
+        pytest.skip(f"frame not present: {path}")
+    image = cv2.imread(str(path))
+    assert image is not None, f"could not read {path}"
+    return image
+
+
+def test_orange_only_parity_real_frame() -> None:
+    detector = MinimapEnemyDotsDetector(
+        tuple(load_rois(ROOT / "configs" / "rois.yaml")["minimap"]),
+        {**CONFIG, "bands": [CONFIG["bands"][0]], "engage_bands": ["orange"]},
+    )
+    _assert_orange_parity(_real_frame("combat_run_13", 500), detector)
+
+
+def test_real_frame_red_objectives_and_no_orange_in_radius() -> None:
+    detector = MinimapEnemyDotsDetector(tuple(load_rois(ROOT / "configs" / "rois.yaml")["minimap"]), CONFIG)
+    result = detector.detect(_real_frame("combat_run_17", 600))
+    assert result.by_band["red"].dots_total >= 10
+    assert result.by_band["orange"].est_in_radius == 0
+
+
+def test_real_frame_orange_enemies_and_no_red() -> None:
+    detector = MinimapEnemyDotsDetector(tuple(load_rois(ROOT / "configs" / "rois.yaml")["minimap"]), CONFIG)
+    result = detector.detect(_real_frame("combat_run_19", 500))
+    assert result.by_band["orange"].dots_total >= 5
+    assert result.by_band["red"].dots_total == 0
 
 
 def test_builder_include_and_season_override() -> None:
@@ -349,7 +551,8 @@ def test_verbose_state_logs_estimate_and_formatted_nearest_cluster(
     image = _image()
     if with_cluster:
         _dot(image, 165, 115)
-    result = _detector(min_dots=2).detect(image)
+        _dot(image, 175, 115, hue=3)
+    result = _detector(min_dots=2, engage_bands=["orange"]).detect(image)
     stack = Stack(tmp_path, monkeypatch, enemy=lambda _: False, config={"idle_clear_seconds": 0.6})
     build_detectors = stack.deps.build_detectors
 
@@ -364,3 +567,5 @@ def test_verbose_state_logs_estimate_and_formatted_nearest_cluster(
     assert lines
     expected = "est_in_radius=1 nearest=20.0,10.0,22.4,1" if with_cluster else "est_in_radius=0 nearest=None"
     assert all(expected in line for line in lines)
+    band_fields = "orange_n=1 orange_near=22.4 red_n=1 red_near=31.6" if with_cluster else "orange_n=0 orange_near=None red_n=0 red_near=None"
+    assert all(band_fields in line for line in lines)

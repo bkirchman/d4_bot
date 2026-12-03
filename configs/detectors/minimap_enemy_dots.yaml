@@ -1,8 +1,15 @@
 type: dot_count
 roi: minimap
-hue_range: [10, 18] # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
-saturation_min: 100 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
-value_min: 160 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
+bands:
+  - name: orange # ordinary enemies (Subo's Seeker)
+    hue_range: [10, 18] # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
+    saturation_min: 100 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
+    value_min: 160 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
+  - name: red # objective enemies; measured 2026-12-02 combat_run_17: h 0-6, s 155-200, v 155-217
+    hue_range: [172, 8] # wraps through 0
+    saturation_min: 150
+    value_min: 150
+engage_bands: [orange, red] # bands that count toward present / dots_in_radius
 min_area: 6
 max_area: 60
 single_dot_area: 10 # measured: one dot ~8-12 px with the retuned mask

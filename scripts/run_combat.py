@@ -323,6 +323,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                         f"{nearest.dx:.1f},{nearest.dy:.1f},{nearest.distance:.1f},{nearest.est_count}"
                         if nearest is not None else "None"
                     )
+                    band_text = " ".join(
+                        f"{name}_n={summary.dots_total} "
+                        f"{name}_near={f'{summary.nearest_cluster.distance:.1f}' if summary.nearest_cluster else 'None'}"
+                        for name, summary in state.minimap_enemy_dots.by_band.items()
+                    ) if state.minimap_enemy_dots else ""
                     print(
                         f"[f={frame.frame_id}] state={current_state.name} enemy_present={state.enemy_present} "
                         f"enemy_nearby={state.enemy_nearby} "
@@ -330,6 +335,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                         f"diagnostic_counts={state.minimap_enemy_dots.diagnostic_counts if state.minimap_enemy_dots else None} "
                         f"est_in_radius={state.minimap_enemy_dots.est_in_radius if state.minimap_enemy_dots else None} "
                         f"nearest={nearest_text} "
+                        f"{band_text + ' ' if band_text else ''}"
                         f"target_bar_present={state.target_bar_present} health_low={state.health_low} "
                         f"screen_mode={state.screen_mode}", file=deps.stdout,
                     )

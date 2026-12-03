@@ -277,9 +277,15 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     assert state is not None
                     nearest = state.minimap_enemy_dots.nearest_cluster if state.minimap_enemy_dots else None
                     nearest_text = f"{nearest.dx:.1f},{nearest.dy:.1f},{nearest.distance:.1f},{nearest.est_count}" if nearest is not None else "None"
+                    band_text = " ".join(
+                        f"{name}_n={summary.dots_total} "
+                        f"{name}_near={f'{summary.nearest_cluster.distance:.1f}' if summary.nearest_cluster else 'None'}"
+                        for name, summary in state.minimap_enemy_dots.by_band.items()
+                    ) if state.minimap_enemy_dots else ""
                     print(
                         f"[f={frame.frame_id}] mode={current_mode.name} nav_state={navigation.nav_state.name} "
                         f"enemy_engaged={state.enemy_engaged} nearest={nearest_text} "
+                        f"{band_text + ' ' if band_text else ''}"
                         f"pin_visible={state.pin_visible} screen_mode={state.screen_mode} "
                         f"health_low={state.health_low} mounted={state.mounted}", file=deps.stdout,
                     )

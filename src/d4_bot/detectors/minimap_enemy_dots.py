@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import cv2
@@ -16,6 +16,7 @@ class DotBlob:
     dy: float
     area: int
     est_count: int
+    band: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,21 @@ class ClusterBearing:
 
 
 @dataclass(frozen=True, slots=True)
+class BandSummary:
+    dots_total: int
+    est_in_radius: int
+    nearest_cluster: ClusterBearing | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Band:
+    name: str
+    hue_range: tuple[int, int]
+    saturation_min: int
+    value_min: int
+
+
+@dataclass(frozen=True, slots=True)
 class MinimapEnemyDotsResult:
     dots_total: int
     dots_in_radius: int
@@ -35,16 +51,41 @@ class MinimapEnemyDotsResult:
     dots: tuple[DotBlob, ...] = ()
     est_in_radius: int = 0
     nearest_cluster: ClusterBearing | None = None
+    by_band: dict[str, BandSummary] = field(default_factory=dict)
 
 
 class MinimapEnemyDotsDetector:
     def __init__(self, roi: tuple[int, int, int, int], config: dict[str, Any]) -> None:
         self.roi = roi
-        self.hue_range = self._integer_list(config, "hue_range", 2)
-        if not 0 <= self.hue_range[0] <= self.hue_range[1] <= 179:
-            raise ValueError("hue_range must be ordered within OpenCV's hue range")
-        self.saturation_min = self._integer(config, "saturation_min", 0, 255)
-        self.value_min = self._integer(config, "value_min", 0, 255)
+        bands = config.get("bands")
+        if not isinstance(bands, list) or not bands:
+            raise ValueError("bands must be a non-empty list")
+        self.bands: list[_Band] = []
+        names: set[str] = set()
+        for band in bands:
+            if not isinstance(band, dict):
+                raise ValueError("bands must contain mappings")
+            name = band.get("name")
+            if not isinstance(name, str) or not name.strip() or name in names:
+                raise ValueError("band names must be non-empty and unique")
+            names.add(name)
+            hue = self._integer_list(band, "hue_range", 2)
+            if any(not 0 <= value <= 179 for value in hue):
+                raise ValueError("hue_range must be within OpenCV's hue range")
+            self.bands.append(_Band(
+                name=name,
+                hue_range=(hue[0], hue[1]),
+                saturation_min=self._integer(band, "saturation_min", 0, 255),
+                value_min=self._integer(band, "value_min", 0, 255),
+            ))
+        engage_bands = config.get("engage_bands")
+        if (
+            not isinstance(engage_bands, list)
+            or not engage_bands
+            or any(not isinstance(name, str) or name not in names for name in engage_bands)
+        ):
+            raise ValueError("engage_bands must be a non-empty list of band names")
+        self.engage_bands = frozenset(engage_bands)
         self.min_area = self._integer(config, "min_area", 1)
         self.max_area = self._integer(config, "max_area", self.min_area)
         self.single_dot_area = self._integer(config, "single_dot_area", 1)
@@ -96,26 +137,55 @@ class MinimapEnemyDotsDetector:
         if x < 0 or y < 0 or width <= 0 or height <= 0 or y + height > image.shape[0] or x + width > image.shape[1]:
             raise ValueError("minimap ROI must fit within the frame")
         hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(
-            hsv,
-            np.array((self.hue_range[0], self.saturation_min, self.value_min), dtype=np.uint8),
-            np.array((self.hue_range[1], 255, 255), dtype=np.uint8),
-        )
-        count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
         blobs: list[DotBlob] = []
-        for index in range(1, count):
-            area = int(stats[index, cv2.CC_STAT_AREA])
-            if self.min_area <= area <= self.max_area:
-                blobs.append(DotBlob(
-                    dx=float(centroids[index][0] - self.center[0]),
-                    dy=float(centroids[index][1] - self.center[1]),
-                    area=area,
-                    est_count=max(1, round(area / self.single_dot_area)),
-                ))
+        by_band: dict[str, BandSummary] = {}
+        for band in self.bands:
+            lo, hi = band.hue_range
+            ranges = ((lo, hi),) if lo <= hi else ((lo, 179), (0, hi))
+            mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+            for lower, upper in ranges:
+                mask |= cv2.inRange(
+                    hsv,
+                    np.array((lower, band.saturation_min, band.value_min), dtype=np.uint8),
+                    np.array((upper, 255, 255), dtype=np.uint8),
+                )
+            count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            band_blobs: list[DotBlob] = []
+            for index in range(1, count):
+                area = int(stats[index, cv2.CC_STAT_AREA])
+                if self.min_area <= area <= self.max_area:
+                    band_blobs.append(DotBlob(
+                        dx=float(centroids[index][0] - self.center[0]),
+                        dy=float(centroids[index][1] - self.center[1]),
+                        area=area,
+                        est_count=max(1, round(area / self.single_dot_area)),
+                        band=band.name,
+                    ))
+            band_blobs.sort(key=lambda dot: dot.dx ** 2 + dot.dy ** 2)
+            by_band[band.name] = self._summarize(band_blobs)
+            if band.name in self.engage_bands:
+                blobs.extend(band_blobs)
         blobs.sort(key=lambda dot: dot.dx ** 2 + dot.dy ** 2)
         dots = tuple(blobs)
         distances = [dot.dx ** 2 + dot.dy ** 2 for dot in dots]
         nearby = sum(distance <= self.radius_px ** 2 for distance in distances)
+        summary = self._summarize(blobs)
+        return MinimapEnemyDotsResult(
+            dots_total=len(distances),
+            dots_in_radius=nearby,
+            present=summary.est_in_radius >= self.min_dots,
+            diagnostic_counts={
+                radius: sum(distance <= radius ** 2 for distance in distances)
+                for radius in self.diagnostic_radii
+            },
+            dots=dots,
+            est_in_radius=summary.est_in_radius,
+            nearest_cluster=summary.nearest_cluster,
+            by_band=by_band,
+        )
+
+    def _summarize(self, dots: list[DotBlob]) -> BandSummary:
+        distances = [dot.dx ** 2 + dot.dy ** 2 for dot in dots]
         est_in_radius = sum(
             dot.est_count for dot, distance in zip(dots, distances)
             if distance <= self.radius_px ** 2
@@ -131,15 +201,8 @@ class MinimapEnemyDotsDetector:
             dx = sum(dot.dx * dot.est_count for dot in cluster) / est_count
             dy = sum(dot.dy * dot.est_count for dot in cluster) / est_count
             nearest_cluster = ClusterBearing(dx=dx, dy=dy, distance=math.hypot(dx, dy), est_count=est_count)
-        return MinimapEnemyDotsResult(
-            dots_total=len(distances),
-            dots_in_radius=nearby,
-            present=est_in_radius >= self.min_dots,
-            diagnostic_counts={
-                radius: sum(distance <= radius ** 2 for distance in distances)
-                for radius in self.diagnostic_radii
-            },
-            dots=dots,
+        return BandSummary(
+            dots_total=len(dots),
             est_in_radius=est_in_radius,
             nearest_cluster=nearest_cluster,
         )
