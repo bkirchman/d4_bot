@@ -26,6 +26,7 @@ from .cadence import CadencedDetector
 from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
 from .segment_bar import SegmentBarDetector
+from .bar_fill import BarFillDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar",
+    "segment_bar", "bar_fill",
 )
 
 
@@ -90,11 +91,13 @@ def build_detectors(
             detectors[detector_name] = MinimapEnemyDotsDetector(roi, cfg)
             continue
 
-        if detector_type == "segment_bar":
+        if detector_type in ("segment_bar", "bar_fill"):
             roi = _resolve_roi(cfg, rois, cfg_path)
             if roi is None:
                 raise ValueError(f"detector config '{cfg_path}' missing required key 'roi'")
-            detectors[detector_name] = SegmentBarDetector(roi, cfg)
+            detectors[detector_name] = (
+                SegmentBarDetector(roi, cfg) if detector_type == "segment_bar" else BarFillDetector(roi, cfg)
+            )
             continue
 
         roi = _resolve_roi(cfg, rois, cfg_path)

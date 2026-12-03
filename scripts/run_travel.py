@@ -224,7 +224,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if duration_ms is not None:
                 print(f"Sustain self-releases within {duration_ms} ms without further refreshes.", file=deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
-            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None", file=deps.stdout)
+            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None stalls=0", file=deps.stdout)
             return EXIT_CODES["interrupted"]
 
         assert processor is not None
@@ -265,6 +265,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     print(f"[f={frame.frame_id}] MODE {previous_mode.name} -> {current_mode.name} reason={reason}", file=deps.stdout)
                     _event(events, frame, processor, "mode", from_mode=previous_mode.value,
                            to_mode=current_mode.value, reason=reason)
+                    if reason == "episode_stalled":
+                        _event(events, frame, processor, "stall")
                 if action is not None:
                     command = _command_name(action.payload, payloads)
                     potion = loadout.potion is not None and command == loadout.potion.command
@@ -307,7 +309,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"combat_timeouts={counters.combat_timeouts} potions_used={counters.potions_used} "
             f"bursts_sent={counters.bursts_sent} sustains_sent={counters.sustains_sent} "
             f"aims_sent={counters.aims_sent} suspends={counters.suspends} ticks={counters.ticks} "
-            f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps}", file=deps.stdout,
+            f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} stalls={counters.stalls}", file=deps.stdout,
         )
     if status in EXIT_CODES:
         return EXIT_CODES[status]

@@ -150,6 +150,7 @@ class Stack:
                 "target_bar_presence": FakeDetector(
                     lambda frame: BorderedBarResult(enemy(frame.frame_id), None, None, None),
                 ),
+                "target_bar_fill": FakeDetector(lambda frame: None),
                 "health_globe": FakeDetector(
                     lambda frame: FillLevelResult(True, 0, 0.2 if low(frame.frame_id) else 1.0, 0),
                 ),

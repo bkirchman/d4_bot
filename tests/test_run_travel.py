@@ -106,7 +106,7 @@ def _run_with_status(
     monkeypatch.setattr(runner, "TravelProcessor", ScriptedTravel)
     detectors = {
         name: object()
-        for name in ("target_bar_presence", "minimap_enemy_dots", "health_globe", "screen_mode")
+        for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe", "screen_mode")
     }
     deps = runner.Dependencies(
         build_capture=lambda path: (capture, StampedFrame(-1, 100.0, None)),
@@ -148,7 +148,7 @@ def test_arrived_exit_code_and_terminal_fields(monkeypatch: pytest.MonkeyPatch) 
     for field in (
         "status=arrived", "episodes=1", "engagements=2", "combat_timeouts=3",
         "potions_used=4", "bursts_sent=5", "sustains_sent=6", "aims_sent=7",
-        "suspends=8", "ticks=9", "elapsed_s=0.000", "fps=None",
+        "suspends=8", "ticks=9", "elapsed_s=0.000", "fps=None", "stalls=0",
     ):
         assert field in terminal
 

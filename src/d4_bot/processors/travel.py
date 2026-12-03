@@ -43,6 +43,7 @@ class TravelCounters:
     aims_sent: int
     suspends: int
     ticks: int
+    stalls: int = 0
 
 
 class TravelProcessor(FrameProcessor):
@@ -90,6 +91,8 @@ class TravelProcessor(FrameProcessor):
         self._first_timestamp: float | None = None
         self._navigate_entered_frame_id = 0
         self._last_episode_end_frame_id: int | None = None
+        self._suppress_until: float | None = None
+        self._stalls = 0
         self._screen_gate_suspended = False
         self._mounted_guard_complete = latency_frames == 0
         self._mounted_guard_in_world_frames = 0
@@ -123,6 +126,7 @@ class TravelProcessor(FrameProcessor):
             aims_sent=combat.aims_sent,
             suspends=self._suspends,
             ticks=self._ticks,
+            stalls=self._stalls,
         )
 
     @property
@@ -203,6 +207,9 @@ class TravelProcessor(FrameProcessor):
             self._terminate("travel_timeout")
             return None
 
+        if self._mode == TravelMode.NAVIGATE and state.health_status == "LOW":
+            self._suppress_until = None
+
         potion = self._survival.maybe_potion(frame, state)
         if potion is not None:
             return potion
@@ -223,6 +230,7 @@ class TravelProcessor(FrameProcessor):
             if (
                 state.enemy_engaged
                 and not state.mounted
+                and (self._suppress_until is None or frame.timestamp >= self._suppress_until)
                 and frame.frame_id - self._navigate_entered_frame_id >= self._config.min_navigate_dwell_ticks
                 and (
                     self._last_episode_end_frame_id is None
@@ -245,6 +253,9 @@ class TravelProcessor(FrameProcessor):
             if not self._combat.episode_active:
                 self._last_episode_end_frame_id = frame.frame_id
                 result = self._combat.last_episode_result
+                if result == "stalled":
+                    self._stalls += 1
+                    self._suppress_until = frame.timestamp + self._combat.stall_ignore_seconds
                 if result == "timeout" and self._combat.counters.combat_timeouts >= self._config.max_combat_timeouts:
                     self._terminate("combat_timeouts_exceeded")
                     return action

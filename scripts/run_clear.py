@@ -146,6 +146,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     print(f"[f={frame.frame_id}] MODE {previous_mode.name} -> {travel.mode.name} reason={travel.last_switch_reason}", file=deps.stdout)
                     _event(events, frame, "mode", from_mode=previous_mode.value, to_mode=travel.mode.value,
                            reason=travel.last_switch_reason)
+                    if travel.last_switch_reason == "episode_stalled":
+                        _event(events, frame, "stall")
                 if action is not None:
                     command = _command_name(action.payload, payloads)
                     potion = loadout.potion is not None and command == loadout.potion.command
@@ -187,7 +189,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"red_seen_ticks={clear_counts.red_seen_ticks if clear_counts else 0} "
             f"ticks={clear_counts.ticks if clear_counts else 0} "
             f"stuck_events={pursue.stuck_event_count if pursue else 0} "
-            f"potions_used={travel_counts.potions_used if travel_counts else 0}", file=deps.stdout,
+            f"potions_used={travel_counts.potions_used if travel_counts else 0} "
+            f"stalls={travel_counts.stalls if travel_counts else 0}", file=deps.stdout,
         )
     if status not in EXIT_CODES:
         print(f"unknown clear status: {status}", file=deps.stdout)

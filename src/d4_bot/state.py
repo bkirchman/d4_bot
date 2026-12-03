@@ -6,6 +6,7 @@ from typing import Any
 from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
+from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -51,6 +52,8 @@ class GameState:
     in_town_frame_id: int | None = None
     whisper_silenced: bool | None = None
     whisper_silenced_frame_id: int | None = None
+    target_bar_fill_px: int | None = None
+    target_bar_fill_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -176,6 +179,13 @@ class GameStateUpdater:
             target_bar_detector = self._detectors["target_bar_presence"]
             target_bar_frame_id = getattr(target_bar_detector, "last_inference_frame_id", frame.frame_id)
 
+        fill_result = detector_results.get("target_bar_fill")
+        target_bar_fill_px: int | None = None
+        target_bar_fill_frame_id: int | None = None
+        if isinstance(fill_result, BarFillResult):
+            target_bar_fill_px = fill_result.fill_px if fill_result.present else None
+            target_bar_fill_frame_id = getattr(self._detectors["target_bar_fill"], "last_inference_frame_id", None)
+
         enemy_present = False
         enemy_present_frame_id = None
         if self._enemy_flag is not None:
@@ -286,6 +296,8 @@ class GameStateUpdater:
             health_low=health_status == "LOW",
             target_bar_present=target_bar_present,
             target_bar_frame_id=target_bar_frame_id,
+            target_bar_fill_px=target_bar_fill_px,
+            target_bar_fill_frame_id=target_bar_fill_frame_id,
             enemy_present=enemy_present,
             enemy_present_frame_id=enemy_present_frame_id,
             enemy_nearby=enemy_nearby,

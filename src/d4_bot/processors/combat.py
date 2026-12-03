@@ -34,6 +34,7 @@ class CombatCounters:
     ticks: int
     aims_sent: int
     combat_timeouts: int
+    stalls: int = 0
 
 
 class CombatProcessor(FrameProcessor):
@@ -112,6 +113,11 @@ class CombatProcessor(FrameProcessor):
         self._ticks = 0
         self._aims_sent = 0
         self._combat_timeouts = 0
+        self._stalls = 0
+        self._episode_start_frame_id: int | None = None
+        self._stall_ref_px: int | None = None
+        self._stall_window_start_timestamp: float | None = None
+        self._stall_last_read_frame_id: int | None = None
 
     @property
     def combat_state(self) -> CombatState:
@@ -153,6 +159,10 @@ class CombatProcessor(FrameProcessor):
         return self._last_episode_result
 
     @property
+    def stall_ignore_seconds(self) -> float:
+        return self._config.stall_ignore_seconds
+
+    @property
     def counters(self) -> CombatCounters:
         return CombatCounters(
             engagements=self._engagements,
@@ -163,6 +173,7 @@ class CombatProcessor(FrameProcessor):
             ticks=self._ticks,
             aims_sent=self._aims_sent,
             combat_timeouts=self._combat_timeouts,
+            stalls=self._stalls,
         )
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Optional[Action]:
@@ -262,14 +273,48 @@ class CombatProcessor(FrameProcessor):
             if state.enemy_engaged:
                 self._combat_state = CombatState.ATTACKING
                 self._engagement_start = frame.timestamp
+                self._episode_start_frame_id = frame.frame_id
+                self._stall_ref_px = None
+                self._stall_window_start_timestamp = None
+                self._stall_last_read_frame_id = None
+                self._last_episode_result = None
                 self._last_sustain_frame_id = None
                 self._last_aim_bearing = None
                 self._pending.extend((name, "engage") for name in self._loadout.engage)
             elif not self._episodic and frame.timestamp - self._idle_start >= self._config.idle_clear_seconds:
                 self._terminate("combat_clear")
-            return
+            if not self._episodic or self._combat_state != CombatState.ATTACKING:
+                return
 
         if self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY):
+            if self._episodic and self._combat_state == CombatState.ATTACKING:
+                read_id = state.target_bar_fill_frame_id
+                if (
+                    read_id is not None
+                    and self._episode_start_frame_id is not None
+                    and read_id >= self._episode_start_frame_id + self._latency_frames
+                    and (self._stall_last_read_frame_id is None or read_id > self._stall_last_read_frame_id)
+                ):
+                    self._stall_last_read_frame_id = read_id
+                    fill = state.target_bar_fill_px
+                    if fill is None:
+                        self._stall_ref_px = None
+                        self._stall_window_start_timestamp = None
+                    elif self._stall_ref_px is None or abs(fill - self._stall_ref_px) >= self._config.stall_min_change_px:
+                        self._stall_ref_px = fill
+                        self._stall_window_start_timestamp = frame.timestamp
+                    elif (
+                        self._stall_window_start_timestamp is not None
+                        and frame.timestamp - self._stall_window_start_timestamp >= self._config.stall_window_seconds
+                    ):
+                        self._stalls += 1
+                        self._pending.clear()
+                        self._last_sustain_frame_id = None
+                        self._last_sustain_timestamp = None
+                        self._last_aim_bearing = None
+                        self._enter_idle(frame.timestamp)
+                        self._last_episode_result = "stalled"
+                        return
             if (
                 self._combat_state == CombatState.ATTACKING
                 and frame.timestamp - self._engagement_start >= self._config.engagement_timeout_seconds

@@ -47,12 +47,13 @@ def test_exit_codes_and_clear_summary(monkeypatch: pytest.MonkeyPatch, status: s
 
     monkeypatch.setattr(runner, "TravelProcessor", FakeTravel)
     monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
-    detectors = {name: object() for name in ("target_bar_presence", "minimap_enemy_dots", "health_globe",
+    detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
                                               "screen_mode", "whisper_silenced")}
     deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
                                build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
     assert runner.main(["--dry-run", "--start-delay", "0", "--season", "s09"], deps=deps) == expected
     assert f"CLEAR outcome={status} " in output.getvalue()
+    assert "stalls=0" in output.getvalue()
     assert capture.closed and capture.flushed
 
 
@@ -67,7 +68,7 @@ def test_refuses_nonempty_record_directory(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("missing", ["whisper_silenced", "minimap_enemy_dots"])
 def test_missing_required_detector_rejected(missing: str) -> None:
-    detectors = {name: object() for name in ("target_bar_presence", "minimap_enemy_dots", "health_globe",
+    detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
                                               "screen_mode", "whisper_silenced") if name != missing}
     deps = runner.Dependencies(build_detectors=lambda *args: detectors)
     with pytest.raises(ValueError, match=missing):
@@ -105,7 +106,7 @@ def test_recording_writes_pursue_and_terminal_events(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(runner, "TravelProcessor", FakeTravel)
     monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
-    detectors = {name: object() for name in ("target_bar_presence", "minimap_enemy_dots", "health_globe",
+    detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
                                               "screen_mode", "whisper_silenced")}
     deps = runner.Dependencies(build_capture=lambda path: (Capture(), StampedFrame(-1, 100, None)),
                                build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
@@ -144,6 +145,7 @@ def test_real_stack_pursues_red_then_confirms_popup(tmp_path: Path) -> None:
     dots = MinimapEnemyDotsResult(1, 0, False, {}, by_band={"red": BandSummary(1, 0, cluster)})
     detectors = {
         "target_bar_presence": Detector(lambda i: BorderedBarResult(False, None, None, None)),
+        "target_bar_fill": Detector(lambda i: None),
         "minimap_enemy_dots": Detector(lambda i: dots),
         "health_globe": Detector(lambda i: FillLevelResult(True, 0, 1.0, 0)),
         "screen_mode": Detector(lambda i: ScreenModeResult("IN_WORLD", "IN_WORLD", ())),

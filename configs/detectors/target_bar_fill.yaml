@@ -1,0 +1,8 @@
+type: bar_fill
+roi: target_bar_fill
+hue_range: [172, 10] # wraps through 0
+saturation_min: 120
+value_min: 70
+column_red_fraction: 0.5 # a column counts as fill when more than this fraction of the ROI rows are red
+min_fill_px: 20 # narrower than this = no bar
+cadence: 2
