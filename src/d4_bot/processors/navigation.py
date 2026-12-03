@@ -12,7 +12,7 @@ from d4_bot.recovery import StuckMonitor
 from d4_bot.state import GameState, GameStateUpdater, StateDiff
 from d4_bot.steering import (
     ActiveRecoveryRung, PRE_EFFECT_SETTLING_TICKS, SteeringDriver, SteeringVector,
-    _angle_difference_degrees, _capture_fps_from_services, _clamp, _rotate_vector,
+    _angle_difference_degrees, _capture_fps_from_services, _clamp, _rotate_vector, validate_steering_config,
 )
 
 
@@ -69,8 +69,7 @@ class NavigationProcessor(FrameProcessor):
         self._stale_direction_tolerance_ticks = int(_require_config_key(config, "stale_direction_tolerance_ticks"))
         self._target_class_name = config.get("target_class_name")
 
-        if self._stick_magnitude <= 0:
-            raise ValueError("navigation config stick_magnitude must be positive")
+        validate_steering_config(commands, config, stage="stick")
         if self._character_anchor_x <= 0:
             raise ValueError("navigation config character_anchor_x must be a positive integer")
         if self._character_anchor_y <= 0:
@@ -88,72 +87,14 @@ class NavigationProcessor(FrameProcessor):
                 f"(nav_arrow_only_arrival_backstop_ticks={self._nav_arrow_only_arrival_backstop_ticks}, "
                 f"arrival_confirm_ticks={self._arrival_confirm_ticks})"
             )
-        if self._stuck_window_ticks <= 0:
-            raise ValueError("navigation config stuck_window_ticks must be a positive integer")
-        if self._stuck_quiet_fraction <= 0.0 or self._stuck_quiet_fraction > 1.0:
-            raise ValueError("navigation config stuck_quiet_fraction must be greater than 0.0 and at most 1.0")
-        if self._stuck_event_budget <= 0:
-            raise ValueError("navigation config stuck_event_budget must be a positive integer")
-        if self._recovery_reverse_ticks <= 0:
-            raise ValueError("navigation config recovery_reverse_ticks must be a positive integer")
-        if self._recovery_interact_press_count <= 0:
-            raise ValueError("navigation config recovery_interact_press_count must be a positive integer")
-        if self._recovery_interact_press_interval_ticks <= 0:
-            raise ValueError(
-                "navigation config recovery_interact_press_interval_ticks must be a positive integer"
-            )
-        if self._recovery_reapproach_offset_degrees <= 0.0 or self._recovery_reapproach_offset_degrees >= 90.0:
-            raise ValueError(
-                "navigation config recovery_reapproach_offset_degrees must be greater than 0 and less than 90"
-            )
-        if self._recovery_reapproach_ticks <= 0:
-            raise ValueError("navigation config recovery_reapproach_ticks must be a positive integer")
-        recovery_press_span_ticks = (
-            self._recovery_interact_press_count - 1
-        ) * self._recovery_interact_press_interval_ticks
-        if recovery_press_span_ticks > self._recovery_reverse_ticks:
-            raise ValueError(
-                "navigation config recovery interact schedule exceeds reverse duration "
-                f"(recovery_interact_press_count={self._recovery_interact_press_count}, "
-                f"recovery_interact_press_interval_ticks={self._recovery_interact_press_interval_ticks}, "
-                f"recovery_reverse_ticks={self._recovery_reverse_ticks})"
-            )
-        if self._emission_interval_ms <= 0:
-            raise ValueError("navigation config emission_interval_ms must be positive")
-        if self._burst_duration_ms <= 0:
-            raise ValueError("navigation config burst_duration_ms must be positive")
-        if self._emission_interval_ms >= self._burst_duration_ms:
-            raise ValueError(
-                "navigation config emission_interval_ms must be less than burst_duration_ms so bursts overlap"
-            )
-        if self._significant_direction_change_degrees <= 0.0:
-            raise ValueError("navigation config significant_direction_change_degrees must be positive")
-        if self._significant_direction_change_degrees > 180.0:
-            raise ValueError("navigation config significant_direction_change_degrees must be <= 180.0")
+        validate_steering_config(commands, config, stage="recovery")
+        validate_steering_config(commands, config, stage="timing")
+        validate_steering_config(commands, config, stage="direction")
         # At 60 fps, 120 ticks is 2 seconds of dead reckoning; this ceiling guards against typos causing indefinite blind walking.
         if self._stale_direction_tolerance_ticks < 1 or self._stale_direction_tolerance_ticks > 120:
             raise ValueError("navigation config stale_direction_tolerance_ticks must be between 1 and 120")
 
-        steering_command_factory = commands.get(self._steering_command_name)
-        press_b_command_factory = commands.get("press_b")
-        steering_payload = dict(steering_command_factory())
-        if "move_duration" not in steering_payload:
-            raise ValueError(
-                f"steering command '{self._steering_command_name}' must include move_duration in payload"
-            )
-        steering_duration_ms = int(steering_payload["move_duration"])
-        if steering_duration_ms <= 0:
-            raise ValueError("steering move_duration must be positive")
-        if steering_duration_ms != self._burst_duration_ms:
-            raise ValueError(
-                "navigation config burst_duration_ms must match steering command move_duration "
-                f"(burst_duration_ms={self._burst_duration_ms}, move_duration={steering_duration_ms})"
-            )
-        press_b_payload = dict(press_b_command_factory())
-        if not any(key.startswith("button_") for key in press_b_payload):
-            raise ValueError("press_b command payload must include a button_* field")
-        if not any(key.startswith("button_") and key.endswith("_duration") for key in press_b_payload):
-            raise ValueError("press_b command payload must include a button_*_duration field")
+        validate_steering_config(commands, config, stage="payload")
 
         self._stuck_monitor = StuckMonitor(
             latency_frames=latency_frames,

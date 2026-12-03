@@ -133,7 +133,9 @@ class StuckMonitor:
         self._raw_motion_history.clear()
         self._ladder.reset()
 
-    def update(self, state: GameState, *, pre_effect_elapsed: bool = True) -> RecoveryDirective | None:
+    def update(
+        self, state: GameState, *, pre_effect_elapsed: bool = True, guide_visible: bool | None = None,
+    ) -> RecoveryDirective | None:
         if self._terminal:
             return self._terminal_directive
 
@@ -147,7 +149,7 @@ class StuckMonitor:
                 self._ladder.reset()
             return None
 
-        if not state.nav_arrows:
+        if not (bool(state.nav_arrows) if guide_visible is None else guide_visible):
             if quiet_fraction < (1.0 - self._stuck_quiet_fraction):
                 self._ladder.reset()
             return None

@@ -14,6 +14,85 @@ from d4_bot.state import GameState
 PRE_EFFECT_SETTLING_TICKS = 2
 
 
+def validate_steering_config(
+    commands: CommandRegistry, config: Mapping[str, Any], *, stage: str | None = None,
+) -> None:
+    if stage is None:
+        for part in ("stick", "recovery", "timing", "direction", "payload"):
+            validate_steering_config(commands, config, stage=part)
+        return
+    if stage == "stick":
+        if int(config["stick_magnitude"]) <= 0:
+            raise ValueError("navigation config stick_magnitude must be positive")
+    if stage == "timing":
+        interval = int(config["emission_interval_ms"])
+        duration = int(config["burst_duration_ms"])
+        if interval <= 0:
+            raise ValueError("navigation config emission_interval_ms must be positive")
+        if duration <= 0:
+            raise ValueError("navigation config burst_duration_ms must be positive")
+        if interval >= duration:
+            raise ValueError("navigation config emission_interval_ms must be less than burst_duration_ms so bursts overlap")
+    if stage == "recovery":
+        window = int(config["stuck_window_ticks"])
+        quiet = float(config["stuck_quiet_fraction"])
+        budget = int(config["stuck_event_budget"])
+        reverse = int(config["recovery_reverse_ticks"])
+        count = int(config["recovery_interact_press_count"])
+        interval = int(config["recovery_interact_press_interval_ticks"])
+        offset = float(config["recovery_reapproach_offset_degrees"])
+        ticks = int(config["recovery_reapproach_ticks"])
+        if window <= 0:
+            raise ValueError("navigation config stuck_window_ticks must be a positive integer")
+        if quiet <= 0.0 or quiet > 1.0:
+            raise ValueError("navigation config stuck_quiet_fraction must be greater than 0.0 and at most 1.0")
+        if budget <= 0:
+            raise ValueError("navigation config stuck_event_budget must be a positive integer")
+        if reverse <= 0:
+            raise ValueError("navigation config recovery_reverse_ticks must be a positive integer")
+        if count <= 0:
+            raise ValueError("navigation config recovery_interact_press_count must be a positive integer")
+        if interval <= 0:
+            raise ValueError("navigation config recovery_interact_press_interval_ticks must be a positive integer")
+        if offset <= 0.0 or offset >= 90.0:
+            raise ValueError("navigation config recovery_reapproach_offset_degrees must be greater than 0 and less than 90")
+        if ticks <= 0:
+            raise ValueError("navigation config recovery_reapproach_ticks must be a positive integer")
+        if (count - 1) * interval > reverse:
+            raise ValueError(
+                "navigation config recovery interact schedule exceeds reverse duration "
+                f"(recovery_interact_press_count={count}, recovery_interact_press_interval_ticks={interval}, "
+                f"recovery_reverse_ticks={reverse})"
+            )
+    if stage == "direction":
+        change = float(config["significant_direction_change_degrees"])
+        if change <= 0:
+            raise ValueError("navigation config significant_direction_change_degrees must be positive")
+        if change > 180:
+            raise ValueError("navigation config significant_direction_change_degrees must be <= 180.0")
+    if stage == "payload":
+        name = str(config["steering_command"])
+        steering_command_factory = commands.get(name)
+        press_b_command_factory = commands.get("press_b")
+        steering_payload = dict(steering_command_factory())
+        if "move_duration" not in steering_payload:
+            raise ValueError(f"steering command '{name}' must include move_duration in payload")
+        steering_duration_ms = int(steering_payload["move_duration"])
+        if steering_duration_ms <= 0:
+            raise ValueError("steering move_duration must be positive")
+        burst_duration_ms = int(config["burst_duration_ms"])
+        if steering_duration_ms != burst_duration_ms:
+            raise ValueError(
+                "navigation config burst_duration_ms must match steering command move_duration "
+                f"(burst_duration_ms={burst_duration_ms}, move_duration={steering_duration_ms})"
+            )
+        press_b_payload = dict(press_b_command_factory())
+        if not any(key.startswith("button_") for key in press_b_payload):
+            raise ValueError("press_b command payload must include a button_* field")
+        if not any(key.startswith("button_") and key.endswith("_duration") for key in press_b_payload):
+            raise ValueError("press_b command payload must include a button_*_duration field")
+
+
 @dataclass(frozen=True, slots=True)
 class SteeringVector:
     x: float
@@ -120,11 +199,17 @@ class SteeringDriver:
 
     def tick_recovery(
         self, frame: StampedFrame, state: GameState, resolve_bearing: Callable[[], SteeringVector | None],
+        *, guide_visible: bool | None = None,
     ) -> tuple[Action | None, str | None, bool, bool]:
         if self.active_recovery is not None:
             action, finished = self._tick_active_recovery(frame)
             return action, None, False, finished
-        directive = self._stuck_monitor.update(state, pre_effect_elapsed=not self.in_pre_effect_window(frame.frame_id))
+        if guide_visible is None:
+            directive = self._stuck_monitor.update(state, pre_effect_elapsed=not self.in_pre_effect_window(frame.frame_id))
+        else:
+            directive = self._stuck_monitor.update(
+                state, pre_effect_elapsed=not self.in_pre_effect_window(frame.frame_id), guide_visible=guide_visible,
+            )
         if directive is None:
             return None, None, False, False
         if directive.terminal_status is not None:

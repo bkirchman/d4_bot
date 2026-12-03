@@ -1,0 +1,12 @@
+clear:
+  respawn_wait_seconds: 20.0 # PLACEHOLDER: W2 red gaps were 4-16 s with Brian hunting; no red steerable this long while navigating -> no_targets
+  pursue_stop_radius_px: 30 # PLACEHOLDER: stop steering inside this; must stay below minimap_enemy_dots radius_px (40) so combat takes over
+  silenced_confirm_reads: 3 # distinct whisper_silenced detector frames in a row reading True (popup visible ~80 reads)
+  record_output_dir: frames/clear_run
+  travel: # same keys and meaning as configs/travel.yaml, tuned separately for CLEAR
+    min_navigate_dwell_ticks: 12 # PLACEHOLDER: must be >= latency_frames
+    reengage_cooldown_ticks: 60 # PLACEHOLDER: must be >= latency_frames
+    travel_timeout_seconds: 900.0 # PLACEHOLDER: whole-run limit -> travel_timeout (W2 whisper took ~135 s)
+    max_combat_timeouts: 3 # PLACEHOLDER
+    history_capacity: 64
+    record_output_dir: frames/clear_run
