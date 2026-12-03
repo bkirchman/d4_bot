@@ -8,9 +8,11 @@ import math
 import sys
 import time as timing
 from contextlib import ExitStack
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, TextIO
+
+import cv2
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
@@ -33,7 +35,7 @@ from d4_bot.navigation_config import load_navigation_config, _validate_required_
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.navigation import NavigationProcessor
 from d4_bot.processors.travel import TravelProcessor
-from d4_bot.state import GameStateUpdater, diff
+from d4_bot.state import GameState, GameStateUpdater, diff
 from d4_bot.survival import SurvivalReflex, load_survival_config
 from d4_bot.travel import TravelConfig, load_travel_config
 
@@ -41,6 +43,8 @@ from d4_bot.travel import TravelConfig, load_travel_config
 DEFAULT_START_DELAY_SECONDS = 3.0
 COUNTDOWN_STEP_SECONDS = 1.0
 VERBOSE_STATE_INTERVAL_TICKS = 30
+ANOMALY_TICKS = 10
+MAX_ANOMALY_SNAPSHOTS = 5
 EXIT_CODES = {
     "arrived": 0,
     "guide_lost": 2,
@@ -125,12 +129,83 @@ def _countdown(seconds: float, deps: Dependencies) -> None:
         seconds = deadline - deps.time()
 
 
+def _engagement_flags(state: GameState | None) -> dict[str, bool | int | None]:
+    dots = state.minimap_enemy_dots if state is not None else None
+    return {
+        "target_bar_present": state.target_bar_present if state is not None else None,
+        "enemy_present": state.enemy_present if state is not None else None,
+        "enemy_nearby": state.enemy_nearby if state is not None else None,
+        "dots_in_radius": dots.dots_in_radius if dots is not None else None,
+    }
+
+
+def _engagement_text(state: GameState) -> str:
+    flags = _engagement_flags(state)
+    bar = flags["target_bar_present"]
+    return (
+        f"bar={int(bar) if bar is not None else None} present={int(state.enemy_present)} "
+        f"nearby={int(state.enemy_nearby)} in_radius={flags['dots_in_radius']}"
+    )
+
+
+class AnomalyRecorder:
+    def __init__(self, record_dir: Path, roi: tuple[int, int, int, int], stdout: TextIO) -> None:
+        self._directory = record_dir / "anomaly"
+        self._roi = roi
+        self._stdout = stdout
+        self._consecutive = 0
+        self._episode: int | None = None
+        self._attempted = False
+        self.snapshots = 0
+        self.failures = 0
+
+    def observe(self, frame: StampedFrame, state: GameState | None, episode: int) -> None:
+        if episode != self._episode:
+            self._episode = episode
+            self._attempted = False
+        flags = _engagement_flags(state)
+        if state is None or not state.enemy_engaged or state.target_bar_present is True or flags["dots_in_radius"] != 0:
+            self._consecutive = 0
+            return
+        self._consecutive += 1
+        if self._consecutive < ANOMALY_TICKS or self._attempted or self.snapshots >= MAX_ANOMALY_SNAPSHOTS:
+            return
+        self._attempted = True
+        image_path = self._directory / f"frame_{frame.frame_id}_minimap.png"
+        flags_path = self._directory / f"frame_{frame.frame_id}_flags.json"
+        try:
+            x, y, width, height = self._roi
+            image = frame.frame
+            if x < 0 or y < 0 or width <= 0 or height <= 0 or y + height > image.shape[0] or x + width > image.shape[1]:
+                raise OSError("minimap ROI does not fit the frame")
+            ok, encoded = cv2.imencode(".png", image[y:y + height, x:x + width])
+            if not ok:
+                raise OSError("PNG encoding failed")
+            self._directory.mkdir(parents=True, exist_ok=True)
+            image_path.write_bytes(encoded.tobytes())
+            flags_path.write_text(json.dumps({
+                "frame_id": frame.frame_id,
+                "timestamp": frame.timestamp,
+                **flags,
+                "minimap_enemy_dots": asdict(state.minimap_enemy_dots) if state.minimap_enemy_dots is not None else None,
+            }, sort_keys=True) + "\n", encoding="utf-8")
+        except (OSError, cv2.error) as exc:
+            self.failures += 1
+            print(f"ANOMALY f={frame.frame_id} snapshot failed: {exc}", file=self._stdout)
+            return
+        self.snapshots += 1
+        print(f"ANOMALY f={frame.frame_id} engaged with no bar and no dots in radius, saved {image_path}",
+              file=self._stdout)
+
+
 def _event(handle: TextIO | None, frame: StampedFrame, processor: TravelProcessor | None,
            event: str, **details: Any) -> None:
     if handle is None:
         return
     state = processor.latest_state if processor is not None else None
     record = {"frame_id": frame.frame_id, "timestamp": frame.timestamp, "event": event, **details}
+    if event in ("action", "mode"):
+        record.update(_engagement_flags(state))
     if state is not None:
         record.update({"screen_mode": state.screen_mode, "health_low": state.health_low,
                        "enemy_engaged": state.enemy_engaged, "mounted": state.mounted,
@@ -187,6 +262,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
 
         first_frame = StampedFrame(-1, 0.0, None)
         processor: TravelProcessor | None = None
+        anomaly = AnomalyRecorder(record_dir, rois["minimap"], deps.stdout) if args.record else None
         try:
             capture, first_frame = deps.build_capture(config_dir)
             cleanup.callback(_close_device, capture)
@@ -224,7 +300,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if duration_ms is not None:
                 print(f"Sustain self-releases within {duration_ms} ms without further refreshes.", file=deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
-            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None stalls=0", file=deps.stdout)
+            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0", file=deps.stdout)
             return EXIT_CODES["interrupted"]
 
         assert processor is not None
@@ -289,8 +365,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                         f"enemy_engaged={state.enemy_engaged} nearest={nearest_text} "
                         f"{band_text + ' ' if band_text else ''}"
                         f"pin_visible={state.pin_visible} screen_mode={state.screen_mode} "
-                        f"health_low={state.health_low} mounted={state.mounted}", file=deps.stdout,
+                        f"health_low={state.health_low} mounted={state.mounted} {_engagement_text(state)}", file=deps.stdout,
                     )
+                if anomaly is not None:
+                    anomaly.observe(frame, processor.latest_state, processor.counters.episodes)
                 if recorder is not None:
                     recorder.record(frame, action)
                 previous_mode = current_mode
@@ -309,7 +387,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"combat_timeouts={counters.combat_timeouts} potions_used={counters.potions_used} "
             f"bursts_sent={counters.bursts_sent} sustains_sent={counters.sustains_sent} "
             f"aims_sent={counters.aims_sent} suspends={counters.suspends} ticks={counters.ticks} "
-            f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} stalls={counters.stalls}", file=deps.stdout,
+            f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} "
+            f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "
+            f"anomaly_failures={anomaly.failures if anomaly else 0} stalls={counters.stalls}", file=deps.stdout,
         )
     if status in EXIT_CODES:
         return EXIT_CODES[status]

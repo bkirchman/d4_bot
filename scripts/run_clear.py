@@ -32,11 +32,12 @@ from d4_bot.processors.clear import ClearProcessor
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.pursue import PursueMode
 from d4_bot.processors.travel import TravelProcessor
-from d4_bot.state import GameStateUpdater, diff
+from d4_bot.state import GameState, GameStateUpdater, diff
 from d4_bot.survival import SurvivalReflex, load_survival_config
 from run_travel import (
     Dependencies, DryRunOutput, DEFAULT_START_DELAY_SECONDS, VERBOSE_STATE_INTERVAL_TICKS,
-    _close_device, _command_name, _countdown, _non_negative_seconds, _sustain_duration,
+    AnomalyRecorder, _close_device, _command_name, _countdown, _engagement_flags, _engagement_text,
+    _non_negative_seconds, _sustain_duration,
 )
 
 
@@ -60,10 +61,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _event(handle: TextIO | None, frame: StampedFrame, event: str, **details: Any) -> None:
+def _event(handle: TextIO | None, frame: StampedFrame, event: str, *,
+           state: GameState | None = None, **details: Any) -> None:
     if handle is not None:
-        handle.write(json.dumps({"frame_id": frame.frame_id, "timestamp": frame.timestamp,
-                                 "event": event, **details}, sort_keys=True) + "\n")
+        record = {"frame_id": frame.frame_id, "timestamp": frame.timestamp, "event": event, **details}
+        if event in ("action", "mode"):
+            record.update(_engagement_flags(state))
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
         handle.flush()
 
 
@@ -107,6 +111,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         travel = None
         first_timestamp = None
         last_frame = first_frame
+        anomaly = AnomalyRecorder(record_dir, rois["minimap"], deps.stdout) if args.record else None
         try:
             capture, first_frame = deps.build_capture(config_dir)
             last_frame = first_frame
@@ -145,7 +150,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 if travel.mode != previous_mode:
                     print(f"[f={frame.frame_id}] MODE {previous_mode.name} -> {travel.mode.name} reason={travel.last_switch_reason}", file=deps.stdout)
                     _event(events, frame, "mode", from_mode=previous_mode.value, to_mode=travel.mode.value,
-                           reason=travel.last_switch_reason)
+                           reason=travel.last_switch_reason, state=processor.latest_state)
                     if travel.last_switch_reason == "episode_stalled":
                         _event(events, frame, "stall")
                 if action is not None:
@@ -154,7 +159,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     print(f"[f={frame.frame_id}] CAST {command if command is not None else str(action.payload)}{' POTION' if potion else ''}", file=deps.stdout)
                     if args.verbose:
                         print(f"[f={frame.frame_id}] ACTION {command} {action.payload}", file=deps.stdout)
-                    _event(events, frame, "action", command=command, payload=action.payload)
+                    _event(events, frame, "action", command=command, payload=action.payload,
+                           state=processor.latest_state)
                 if pursue.bursts_sent != previous_bursts:
                     _event(events, frame, "pursue", bearing=pursue.last_bearing)
                 if args.verbose and processor.counters.ticks % VERBOSE_STATE_INTERVAL_TICKS == 0:
@@ -166,7 +172,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     near = f"{nearest.distance:.1f}" if nearest is not None else "None"
                     print(f"[f={frame.frame_id}] mode={travel.mode.name} red_n={red.dots_total if red else None} "
                           f"red_near={near} pursuing={pursue.pursuing} last_bearing={pursue.last_bearing} "
-                          f"stuck_events={pursue.stuck_event_count} screen_mode={state.screen_mode}", file=deps.stdout)
+                          f"stuck_events={pursue.stuck_event_count} screen_mode={state.screen_mode} "
+                          f"{_engagement_text(state)}", file=deps.stdout)
+                if anomaly is not None:
+                    anomaly.observe(frame, processor.latest_state, travel.counters.episodes)
                 if recorder is not None:
                     recorder.record(frame, action)
                 previous_mode = travel.mode
@@ -190,6 +199,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"ticks={clear_counts.ticks if clear_counts else 0} "
             f"stuck_events={pursue.stuck_event_count if pursue else 0} "
             f"potions_used={travel_counts.potions_used if travel_counts else 0} "
+            f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "
+            f"anomaly_failures={anomaly.failures if anomaly else 0} "
             f"stalls={travel_counts.stalls if travel_counts else 0}", file=deps.stdout,
         )
     if status not in EXIT_CODES:
