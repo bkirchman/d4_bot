@@ -37,6 +37,8 @@ MIN_RELIABLE_HEADINGS = 6
 STEP_SECONDS = 0.1
 MASK_BORDER_PX = 12
 MASK_CENTER_RADIUS_PX = 14
+DEFAULT_BURST_MS = 200
+DEFAULT_RESEND_SECONDS = 0.1
 NEUTRAL_DURATION_MS = 1
 HEADINGS = tuple(range(0, 360, 45))
 
@@ -82,6 +84,16 @@ def _magnitude(value: str) -> int:
     return number
 
 
+def _burst_ms(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a positive integer in milliseconds") from exc
+    if not 1 <= number <= 2147483647:
+        raise argparse.ArgumentTypeError("must be a positive integer in controller millisecond range")
+    return number
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--season", default=None)
@@ -91,6 +103,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--start-delay", type=_non_negative, default=5.0)
     parser.add_argument("--magnitude", type=_magnitude, default=100)
     parser.add_argument("--hold-seconds", type=_non_negative, default=1.5)
+    parser.add_argument("--burst-ms", type=_burst_ms, default=DEFAULT_BURST_MS)
+    parser.add_argument("--resend-seconds", type=_non_negative, default=DEFAULT_RESEND_SECONDS)
     parser.add_argument("--rest-seconds", type=_non_negative, default=1.5)
     parser.add_argument("--frame-timeout", type=_non_negative, default=2.0)
     parser.add_argument("--output", type=Path, default=None)
@@ -101,6 +115,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         parser.error("--hold-seconds exceeds the controller's signed millisecond range")
     if args.frame_timeout <= 0:
         parser.error("--frame-timeout must be greater than zero")
+    if args.resend_seconds <= 0 or args.resend_seconds >= args.burst_ms / 1000:
+        parser.error("--resend-seconds must be positive and less than --burst-ms / 1000")
     return args
 
 
@@ -302,14 +318,19 @@ def run_capture(
         print("cmd    x    y       dx       dy  heading    speed response    error flags", file=deps.stdout)
         frame = reader.read()
         for heading in HEADINGS:
-            payload = stick_payload(heading, args.magnitude, args.hold_seconds)
+            payload = stick_payload(heading, args.magnitude, args.burst_ms / 1000)
             output.execute(Action(frame.frame_id, frame.timestamp, payload))
             last_action_frame = frame
             start = frame.timestamp
+            last_issue = start
             count = 0
             samples: list[tuple[float, np.ndarray]] = []
             last_sample: tuple[float, np.ndarray] | None = None
             while frame.timestamp - start < args.hold_seconds:
+                if frame.timestamp - last_issue >= args.resend_seconds - 1e-9:
+                    output.execute(Action(frame.frame_id, frame.timestamp, payload))
+                    last_action_frame = frame
+                    last_issue = frame.timestamp
                 if count >= capture.latency_frames and frame.timestamp - start >= SETTLE_SECONDS:
                     sample = (frame.timestamp, _crop(frame, roi))
                     last_sample = sample
@@ -345,7 +366,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         try:
             for heading in HEADINGS:
                 output.execute(Action(frame.frame_id, frame.timestamp,
-                                      stick_payload(heading, args.magnitude, args.hold_seconds)))
+                                      stick_payload(heading, args.magnitude, args.burst_ms / 1000)))
                 output.execute(neutral(frame))
         finally:
             output.execute(neutral(frame))
@@ -383,6 +404,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         path.write_text(json.dumps({
             "season": season, "latency_frames": capture.latency_frames,
             "magnitude": args.magnitude, "hold_seconds": args.hold_seconds, "rest_seconds": args.rest_seconds,
+            "burst_ms": args.burst_ms, "resend_seconds": args.resend_seconds,
             "measurements": [asdict(result) for result in results], "summary": summary,
         }, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         print(f"Saved {path}", file=deps.stdout)

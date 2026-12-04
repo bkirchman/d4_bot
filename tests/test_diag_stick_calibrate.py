@@ -57,6 +57,23 @@ class FakeOutput:
         self.closed = True
 
 
+class RepeatingCapture(FakeCapture):
+    def __init__(self) -> None:
+        super().__init__(latency=2)
+        self.pending: StampedFrame | None = None
+        self.duplicates = 0
+
+    def get_frame(self) -> StampedFrame:
+        if self.pending is not None:
+            frame = self.pending
+            self.pending = None
+            return frame
+        frame = super().get_frame()
+        self.pending = StampedFrame(frame.frame_id, frame.timestamp, np.full_like(frame.frame, 255))
+        self.duplicates += 1
+        return frame
+
+
 def deps_for(capture: FakeCapture, output: FakeOutput) -> diag.Dependencies:
     return diag.Dependencies(
         build_capture=lambda path: (capture, StampedFrame(-1, 0, None)),
@@ -134,6 +151,92 @@ def test_step_samples_follow_timestamps_not_frame_count(monkeypatch: pytest.Monk
     for index, timestamp in enumerate(times[:-1]):
         assert timestamp == pytest.approx(0.3 + index * 0.1)
     assert times[-1] - times[-2] <= 0.1 + 1e-9
+
+
+def test_frame_reader_skips_non_increasing_frames_and_preserves_order() -> None:
+    capture = FakeCapture()
+    image = capture.texture
+    frames = iter([
+        StampedFrame(1, 1.0, image), StampedFrame(1, 1.0, image),
+        StampedFrame(1, 2.0, image), StampedFrame(2, 1.0, image),
+        StampedFrame(0, 0.5, image), StampedFrame(2, 2.0, image),
+        StampedFrame(3, 3.0, image),
+    ])
+    capture.get_frame = lambda: next(frames)
+    reader = diag.FrameReader(capture, clock=lambda: 0.0, timeout=2.0)
+    assert [(reader.read().frame_id) for _ in range(3)] == [1, 2, 3]
+    assert reader.skipped_duplicates == 4
+
+
+def test_frame_reader_stall_uses_injected_clock_and_timeout() -> None:
+    capture = FakeCapture()
+    image = capture.texture
+    now = [0.0]
+
+    def get_frame() -> StampedFrame:
+        now[0] += 0.25
+        return StampedFrame(1, 1.0, image)
+
+    capture.get_frame = get_frame
+    reader = diag.FrameReader(capture, clock=lambda: now[0], timeout=0.75)
+    reader.read()
+    with pytest.raises(diag.CaptureFailure, match="timed out"):
+        reader.read()
+    assert now[0] == pytest.approx(1.0)
+    assert reader.skipped_duplicates == 3
+
+
+@pytest.mark.parametrize("timestamp", [float("nan"), float("inf"), float("-inf")])
+def test_frame_reader_rejects_nonfinite_timestamp(timestamp: float) -> None:
+    capture = FakeCapture()
+    capture.get_frame = lambda: StampedFrame(0, timestamp, capture.texture)
+    reader = diag.FrameReader(capture, clock=lambda: 0.0, timeout=2.0)
+    with pytest.raises(diag.CaptureFailure, match="non-finite"):
+        reader.read()
+
+
+def test_late_new_frame_times_out() -> None:
+    capture = FakeCapture()
+    now = [0.0]
+
+    def get_frame() -> StampedFrame:
+        now[0] += 2.0
+        return StampedFrame(1, 1.0, capture.texture)
+
+    capture.get_frame = get_frame
+    reader = diag.FrameReader(capture, clock=lambda: now[0], timeout=2.0)
+    with pytest.raises(diag.CaptureFailure, match="timed out"):
+        reader.read()
+
+
+def test_duplicate_frames_never_enter_measurement_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    capture, output = RepeatingCapture(), FakeOutput()
+    windows: list[list[tuple]] = []
+
+    def measure(heading: int, payload: dict[str, int], samples: list[tuple]) -> diag.Measurement:
+        windows.append(samples)
+        return result()
+
+    monkeypatch.setattr(diag, "measure", measure)
+    diag.run_capture(capture, output, (0, 0, 64, 64),
+                     diag.parse_args(["--rest-seconds", "0"]), deps_for(capture, output))
+    assert len(windows) == 8
+    for samples in windows:
+        assert all(not np.all(crop == 255) for _, crop in samples)
+        assert all(first[0] < second[0] for first, second in zip(samples, samples[1:]))
+    baseline: list[list[tuple]] = []
+
+    def baseline_measure(heading: int, payload: dict[str, int], samples: list[tuple]) -> diag.Measurement:
+        baseline.append(samples)
+        return result()
+
+    monkeypatch.setattr(diag, "measure", baseline_measure)
+    ordinary = FakeCapture(latency=2)
+    diag.run_capture(ordinary, FakeOutput(), (0, 0, 64, 64),
+                     diag.parse_args(["--rest-seconds", "0"]), deps_for(ordinary, FakeOutput()))
+    for repeated, original in zip(windows, baseline):
+        assert [timestamp for timestamp, _ in repeated] == [timestamp for timestamp, _ in original]
+        assert all(np.array_equal(a[1], b[1]) for a, b in zip(repeated, original))
 
 
 def test_correlation_negates_map_shift_and_uses_timestamp_speed() -> None:
@@ -288,13 +391,42 @@ def test_neutral_sent_during_every_rest_and_finally() -> None:
     capture, output = FakeCapture(), FakeOutput()
     diag.run_capture(capture, output, (0, 0, 64, 64),
                      diag.parse_args(["--rest-seconds", "0.5"]), deps_for(capture, output))
-    assert len(output.actions) == 17
-    for index in range(8):
-        assert output.actions[2 * index].payload["move_duration"] == 1500
-        assert output.actions[2 * index + 1].payload == diag.neutral(output.actions[2 * index + 1]).payload
+    rests = [index for index, action in enumerate(output.actions[:-1]) if action.payload["move_duration"] == 1]
+    assert len(rests) == 8
+    previous = 0
+    for index, end in enumerate(rests):
+        bursts = output.actions[previous:end]
+        assert len(bursts) == 15
+        assert all(action.payload["move_duration"] == 200 for action in bursts)
+        assert all(action.payload == bursts[0].payload for action in bursts)
+        assert [action.timestamp - bursts[0].timestamp for action in bursts] == pytest.approx(
+            [i / 10 for i in range(15)]
+        )
+        assert output.actions[end].payload == diag.neutral(output.actions[end]).payload
         if index < 7:
-            assert output.actions[2 * index + 2].timestamp - output.actions[2 * index + 1].timestamp >= 0.5
+            assert output.actions[end + 1].timestamp - output.actions[end].timestamp >= 0.5
+        previous = end + 1
     assert output.actions[-1].payload["move_x"] == output.actions[-1].payload["move_y"] == 0
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_calibration_bursts_follow_frame_timestamps(fps: int) -> None:
+    capture, output = FakeCapture(fps=fps), FakeOutput()
+    diag.run_capture(capture, output, (0, 0, 64, 64),
+                     diag.parse_args(["--burst-ms", "300", "--resend-seconds", "0.1",
+                                      "--rest-seconds", "0.5"]), deps_for(capture, output))
+    neutral_indices = [i for i, action in enumerate(output.actions[:-1]) if action.payload["move_duration"] == 1]
+    assert len(neutral_indices) == 8
+    start = 0
+    for end in neutral_indices:
+        bursts = output.actions[start:end]
+        assert len(bursts) == 15
+        assert all(action.payload["move_duration"] == 300 for action in bursts)
+        assert [action.timestamp - bursts[0].timestamp for action in bursts] == pytest.approx(
+            [i / 10 for i in range(15)]
+        )
+        assert output.actions[end].timestamp - bursts[0].timestamp == pytest.approx(1.5)
+        start = end + 1
 
 
 @pytest.mark.parametrize("fail_at", [0, 3])
@@ -315,6 +447,24 @@ def test_neutral_on_capture_error_and_exit_2(tmp_path: Path) -> None:
     assert diag.main(["--config-dir", str(config_dir(tmp_path)), "--start-delay", "0"], deps=deps) == 2
     assert "camera lost" in deps.stderr.getvalue()
     assert output.actions[-1].payload["move_x"] == output.actions[-1].payload["move_y"] == 0
+
+
+def test_stalled_capture_exits_2_and_reports_skips(tmp_path: Path) -> None:
+    capture, output = FakeCapture(), FakeOutput()
+    now = [0.0]
+
+    def get_frame() -> StampedFrame:
+        now[0] += 0.25
+        return StampedFrame(0, 0.0, capture.texture)
+
+    capture.get_frame = get_frame
+    deps = replace(deps_for(capture, output), clock=lambda: now[0])
+    assert diag.main(["--config-dir", str(config_dir(tmp_path)), "--start-delay", "0",
+                      "--frame-timeout", "0.75"], deps=deps) == 2
+    assert "timed out" in deps.stderr.getvalue()
+    assert deps.stdout.getvalue().splitlines()[-1] == "skipped duplicate frames=3"
+    assert output.actions[-1].payload["move_x"] == output.actions[-1].payload["move_y"] == 0
+    assert capture.closed and output.closed
 
 
 def test_neutral_on_processing_error() -> None:
@@ -339,16 +489,20 @@ def test_dry_run_prints_payloads_without_capture_or_output(tmp_path: Path) -> No
     deps = diag.Dependencies(build_capture=forbidden, build_output=forbidden, stdout=stdout)
     assert diag.main(["--dry-run", "--config-dir", str(tmp_path), "--magnitude", "100"], deps=deps) == 0
     lines = stdout.getvalue().splitlines()
-    assert len(lines) == 17
-    assert "'move_x': 71, 'move_y': 71, 'move_duration': 1500" in lines[2]
-    assert "'move_x': 0, 'move_y': 0" in lines[-1]
+    assert len(lines) == 18
+    assert "'move_x': 71, 'move_y': 71, 'move_duration': 200" in lines[2]
+    assert "'move_x': 0, 'move_y': 0" in lines[-2]
+    assert lines[-1] == "skipped duplicate frames=0"
 
 
 @pytest.mark.parametrize("args", [
     ["--magnitude", "0"], ["--magnitude", "101"], ["--magnitude", "1.5"],
     ["--hold-seconds", "0.3"], ["--hold-seconds", "-1"], ["--hold-seconds", "nan"],
     ["--hold-seconds", "1e308"],
-    ["--rest-seconds", "-1"], ["--start-delay", "inf"],
+    ["--rest-seconds", "-1"], ["--start-delay", "inf"], ["--frame-timeout", "0"],
+    ["--frame-timeout", "-1"], ["--frame-timeout", "nan"],
+    ["--burst-ms", "0"], ["--burst-ms", "1.5"], ["--burst-ms", "2147483648"],
+    ["--resend-seconds", "0"], ["--resend-seconds", "nan"], ["--resend-seconds", "0.2"],
 ])
 def test_argument_validation(args: list[str]) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -366,10 +520,25 @@ def test_full_synthetic_run_writes_json(tmp_path: Path) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     assert len(data["measurements"]) == 8
     assert data["latency_frames"] == capture.latency_frames
+    assert data["burst_ms"] == 200 and data["resend_seconds"] == 0.1
     assert data["measurements"][0]["dx"] > 0
     assert len(data["measurements"][0]["step_responses"]) > 1
     assert data["measurements"][0]["response"] == pytest.approx(
         float(np.median(data["measurements"][0]["step_responses"]))
     )
     assert data["summary"]["verdict"] in deps.stdout.getvalue()
+    assert deps.stdout.getvalue().splitlines()[-1] == "skipped duplicate frames=0"
+    assert capture.closed and output.closed
+
+
+def test_full_synthetic_run_with_duplicate_frames(tmp_path: Path) -> None:
+    capture, output = RepeatingCapture(), FakeOutput()
+    deps = deps_for(capture, output)
+    path = tmp_path / "duplicate-run.json"
+    assert diag.main(["--config-dir", str(config_dir(tmp_path)), "--start-delay", "0",
+                      "--output", str(path)], deps=deps) == 0
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert len(data["measurements"]) == 8
+    assert data["measurements"][0]["dx"] > 0
+    assert deps.stdout.getvalue().splitlines()[-1] == f"skipped duplicate frames={capture.duplicates - 1}"
     assert capture.closed and output.closed
