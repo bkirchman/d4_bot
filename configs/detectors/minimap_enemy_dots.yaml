@@ -14,7 +14,7 @@ engage_bands: [orange, red] # bands that count toward present / dots_in_radius
 min_area: 6
 max_area: 60
 single_dot_area: 10 # measured: one dot ~8-12 px with the retuned mask
-bearing_radius_px: 100 # PLACEHOLDER: dots considered for the nearest cluster
+bearing_radius_px: 140 # was 100; clear_run_06/07 2026-12-04: red cluster at 101-110 px was ignored (minimap half-width is 145); dots considered for the nearest cluster
 cluster_radius_px: 20 # PLACEHOLDER: dots within this of the nearest dot form its cluster
 center_offset: null # null means the ROI centre
 radius_px: 40 # PLACEHOLDER: tune against Blazing Scream reach and minimap scale
