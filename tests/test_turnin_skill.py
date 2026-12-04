@@ -27,6 +27,7 @@ class Rig:
         self.commands = build_command_registry(load_buttons_config(CONFIG / "buttons.yaml"))
         config = load_turnin_config(CONFIG, "s09")
         config = replace(config, walk=replace(config.walk, segments=TEST_WALK_SEGMENTS))
+        config = replace(config, mount=replace(config.mount, enabled=False))
         if verify:
             from d4_bot.map_config import load_map_config
             config = replace(config, favors_check=True, map_config=load_map_config(CONFIG, "s09"))
@@ -90,7 +91,7 @@ def test_happy_path_exact_actions_and_freshness() -> None:
     assert rig.skill.outcome == "turnin_done" and rig.skill.reason == "reward"
     assert [a.payload for a in rig.actions] == [
         {"hat_x": 0, "hat_y": -1, "hat_duration": 80},
-        {"move_x": -87, "move_y": 50, "move_duration": 1200},
+        {"move_x": -87, "move_y": 50, "move_duration": 200},
         {"move_x": 0, "move_y": 0, "move_duration": 400},
         {"button_1": 1, "button_1_duration": 80},
         {"hat_x": 0, "hat_y": -1, "hat_duration": 80},
@@ -114,9 +115,9 @@ def test_full_walk_segments_before_label() -> None:
     assert rig.skill.outcome == "turnin_done"
     assert [a.payload for a in rig.actions] == [
         {"hat_x": 0, "hat_y": -1, "hat_duration": 80},
-        {"move_x": -87, "move_y": 50, "move_duration": 1200},
-        {"move_x": -100, "move_y": 0, "move_duration": 1200},
-        {"move_x": -91, "move_y": -42, "move_duration": 1100},
+        {"move_x": -87, "move_y": 50, "move_duration": 200},
+        {"move_x": -100, "move_y": 0, "move_duration": 200},
+        {"move_x": -91, "move_y": -42, "move_duration": 200},
         {"move_x": 0, "move_y": 0, "move_duration": 400},
         {"button_1": 1, "button_1_duration": 80},
         {"button_1": 1, "button_1_duration": 80},
@@ -143,9 +144,10 @@ def test_fps_independent_action_sequence(fps: int) -> None:
     assert rig.skill.outcome == "turnin_done"
     assert [a.payload for a in rig.actions] == [
         {"hat_x": 0, "hat_y": -1, "hat_duration": 80},
-        {"move_x": -87, "move_y": 50, "move_duration": 1200},
-        {"move_x": -100, "move_y": 0, "move_duration": 1200},
-        {"move_x": -91, "move_y": -42, "move_duration": 1100},
+    ] + [{"move_x": -87, "move_y": 50, "move_duration": 200}] * 12 + [
+        {"move_x": -100, "move_y": 0, "move_duration": 200},
+    ] * 12 + [
+        {"move_x": -91, "move_y": -42, "move_duration": 200},
         {"move_x": 0, "move_y": 0, "move_duration": 400},
         {"button_1": 1, "button_1_duration": 80},
         {"button_1": 1, "button_1_duration": 80},

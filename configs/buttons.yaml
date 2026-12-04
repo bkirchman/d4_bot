@@ -21,6 +21,12 @@ teleport_favorite:
   hat_y: -1
   duration_ms: 80
 
+mount_horse:
+  type: hat_duration
+  hat_x: 1
+  hat_y: 0
+  duration_ms: 80
+
 menu_down:
   type: hat_duration
   hat_x: 0

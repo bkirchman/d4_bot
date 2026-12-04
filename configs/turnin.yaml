@@ -1,13 +1,22 @@
 walk:
-  # PLACEHOLDERS from W3 odometry, tuned by the first live run.
+  # Route: left, down, left, up (y down: 90 = down, 180 = left, -90 = up). Tuned by waypoint-icon tracking on walk_06/06b against the W3 hand walk
+  # (target icon offset (94.7,-8.4) at the Crow label): walk_06b ended 4.5 px short left and 8 px low, so last left +0.1 s and a 0.3 s up leg.
   segments:
-    - {heading_deg: 150, seconds: 1.2}
-    - {heading_deg: 180, seconds: 1.2}
-    - {heading_deg: -155, seconds: 1.1}
+    - {heading_deg: 180, seconds: 1.0}
+    - {heading_deg: 90, seconds: 0.8}
+    - {heading_deg: 180, seconds: 2.1}
+    - {heading_deg: -90, seconds: 0.3}
   extra_seconds: 2.0
   settle_seconds: 3.0
+  burst_ms: 200
+  resend_seconds: 0.1
   steering_command: move_nav_burst
   stick_magnitude: 100
+mount:
+  enabled: true
+  command: mount_horse
+  confirm_seconds: 3.0 # PLACEHOLDER: from the press until a fresh read shows mounted
+  retry_presses: 1 # PLACEHOLDER: extra presses allowed if not mounted after confirm_seconds
 timeouts:
   interact_wait_seconds: 4.0 # PLACEHOLDER
   dialog_open_seconds: 4.0 # PLACEHOLDER

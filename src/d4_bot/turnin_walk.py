@@ -25,6 +25,8 @@ class WalkConfig:
     settle_seconds: float
     stick_magnitude: int
     neutral_duration_ms: int
+    burst_ms: int
+    resend_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +36,7 @@ class WalkState:
     arrival_start_timestamp: float | None = None
     arrival_start_frame_id: int | None = None
     last_command_frame_id: int | None = None
+    last_issue_timestamp: float | None = None
     phase: Literal["settle", "walk", "extra", "arrived", "not_found"] = "settle"
 
 
@@ -75,9 +78,15 @@ def load_walk_config(path: str | Path, buttons_path: str | Path) -> WalkConfig:
     duration = payload["move_duration"]
     if isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0:
         raise ValueError("steering command duration must be positive")
+    burst_ms = walk.get("burst_ms")
+    if isinstance(burst_ms, bool) or not isinstance(burst_ms, int) or not 1 <= burst_ms <= 2147483647:
+        raise ValueError("burst_ms must be a positive integer in controller millisecond range")
+    resend_seconds = _number(walk, "resend_seconds", minimum=0, inclusive=False)
+    if resend_seconds >= burst_ms / 1000:
+        raise ValueError("resend_seconds must be less than burst_ms / 1000")
     return WalkConfig(
         tuple(segments), _number(walk, "extra_seconds", minimum=0),
-        _number(walk, "settle_seconds", minimum=0), magnitude, duration,
+        _number(walk, "settle_seconds", minimum=0), magnitude, duration, burst_ms, resend_seconds,
     )
 
 
@@ -120,19 +129,27 @@ def next_walk_action(
         if start is not None:
             if state.timestamp < start:
                 raise ValueError("frame timestamp precedes segment start")
-            if state.timestamp - start < config.segments[walk_state.segment_index].seconds:
-                return None, walk_state
-            walk_state = replace(walk_state, segment_index=walk_state.segment_index + 1, segment_start_timestamp=None)
+            if state.timestamp - start >= config.segments[walk_state.segment_index].seconds - 1e-9:
+                walk_state = replace(walk_state, segment_index=walk_state.segment_index + 1,
+                                     segment_start_timestamp=None, last_issue_timestamp=None)
+            else:
+                assert walk_state.last_issue_timestamp is not None
+                if state.timestamp < walk_state.last_issue_timestamp:
+                    raise ValueError("frame timestamp precedes last burst")
+                if state.timestamp - walk_state.last_issue_timestamp < config.resend_seconds - 1e-9:
+                    return None, walk_state
         if walk_state.segment_index < len(config.segments):
             segment = config.segments[walk_state.segment_index]
             angle = math.radians(segment.heading_deg)
             payload = {
                 "move_x": round(math.cos(angle) * config.stick_magnitude),
                 "move_y": round(math.sin(angle) * config.stick_magnitude),
-                "move_duration": round(segment.seconds * 1000),
+                "move_duration": config.burst_ms,
             }
             return Action(state.frame_id, state.timestamp, payload), replace(
-                walk_state, segment_start_timestamp=state.timestamp, last_command_frame_id=state.frame_id,
+                walk_state, segment_start_timestamp=(
+                    state.timestamp if walk_state.segment_start_timestamp is None else walk_state.segment_start_timestamp
+                ), last_command_frame_id=state.frame_id, last_issue_timestamp=state.timestamp,
             )
         return _neutral(state, config), replace(
             walk_state, phase="extra", segment_start_timestamp=state.timestamp, last_command_frame_id=state.frame_id,

@@ -18,6 +18,7 @@ from d4_bot.turnin_walk import WalkState, next_walk_action
 
 class TurnInState(str, Enum):
     TELEPORT = "teleport"
+    MOUNT = "mount"
     WALK = "walk"
     INTERACT = "interact"
     REWARD = "reward"
@@ -51,6 +52,9 @@ class TurnInSkill:
         self._reward_start: float | None = None
         self._accept_start: float | None = None
         self._walk = WalkState()
+        self._mount_press_frame_id: int | None = None
+        self._mount_press_timestamp: float | None = None
+        self._mount_retries = 0
         self._neutral_frame_id: int | None = None
         self._interact_frame_id: int | None = None
         self._last_press_frame_id: int | None = None
@@ -97,11 +101,35 @@ class TurnInSkill:
         if self._state == TurnInState.TELEPORT:
             action = self._teleport.step(frame, state, services)
             if self._teleport.outcome == "in_town":
+                if self._config.mount.enabled and not state.mounted:
+                    self._state = TurnInState.MOUNT
+                    self._mount_press_frame_id = frame.frame_id
+                    self._mount_press_timestamp = frame.timestamp
+                    return self._action(frame, self._config.mount.command)
                 self._state = TurnInState.WALK
                 self._walk = WalkState(arrival_start_timestamp=frame.timestamp, arrival_start_frame_id=frame.frame_id)
             elif self._teleport.outcome is not None:
                 self._finish("teleport_failed")
             return action
+
+        if self._state == TurnInState.MOUNT:
+            assert self._mount_press_frame_id is not None and self._mount_press_timestamp is not None
+            elapsed = frame.timestamp - self._mount_press_timestamp
+            read_id = state.screen_mode_frame_id
+            fresh = (read_id is not None
+                     and self._mount_press_frame_id + self._latency <= read_id <= frame.frame_id)
+            if state.mounted and fresh and elapsed <= self._config.mount.confirm_seconds + 1e-9:
+                self._state = TurnInState.WALK
+                self._walk = WalkState(arrival_start_timestamp=frame.timestamp, arrival_start_frame_id=frame.frame_id)
+            elif elapsed >= self._config.mount.confirm_seconds - 1e-9:
+                if (not state.mounted and state.screen_mode == "IN_WORLD" and fresh
+                        and self._mount_retries < self._config.mount.retry_presses):
+                    self._mount_retries += 1
+                    self._mount_press_frame_id = frame.frame_id
+                    self._mount_press_timestamp = frame.timestamp
+                    return self._action(frame, self._config.mount.command)
+                self._finish("mount_failed")
+            return None
 
         if self._state == TurnInState.WALK:
             action, self._walk = next_walk_action(state, self._walk, self._config.walk, self._latency)

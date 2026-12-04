@@ -42,14 +42,14 @@ def test_settle_segment_sequence_and_not_found() -> None:
     result, walk = next_walk_action(state(1, 2.9), walk, cfg, 3)
     assert result is None
     result, walk = next_walk_action(state(2, 3.0), walk, cfg, 3)
-    assert isinstance(result, Action) and result.payload == {"move_x": -87, "move_y": 50, "move_duration": 1200}
+    assert isinstance(result, Action) and result.payload == {"move_x": -87, "move_y": 50, "move_duration": 200}
     assert walk.segment_index == 0 and walk.last_command_frame_id == 2
     result, walk = next_walk_action(state(3, 4.0), walk, cfg, 3)
-    assert result is None
+    assert isinstance(result, Action) and result.payload == {"move_x": -87, "move_y": 50, "move_duration": 200}
     result, walk = next_walk_action(state(4, 4.21), walk, cfg, 3)
-    assert isinstance(result, Action) and result.payload == {"move_x": -100, "move_y": 0, "move_duration": 1200}
+    assert isinstance(result, Action) and result.payload == {"move_x": -100, "move_y": 0, "move_duration": 200}
     result, walk = next_walk_action(state(5, 5.42), walk, cfg, 3)
-    assert isinstance(result, Action) and result.payload == {"move_x": -91, "move_y": -42, "move_duration": 1100}
+    assert isinstance(result, Action) and result.payload == {"move_x": -91, "move_y": -42, "move_duration": 200}
     result, walk = next_walk_action(state(6, 6.53), walk, cfg, 3)
     assert isinstance(result, Action) and result.payload == {"move_x": 0, "move_y": 0, "move_duration": 400}
     assert walk.phase == "extra"
@@ -65,9 +65,9 @@ def test_fresh_label_stops_before_reporting_arrived() -> None:
     _, walk = next_walk_action(state(0, 0), WalkState(), cfg, 3)
     action, walk = next_walk_action(state(10, 3.0), walk, cfg, 3)
     assert isinstance(action, Action)
-    action, walk = next_walk_action(state(12, 3.1, 12), walk, cfg, 3)
+    action, walk = next_walk_action(state(12, 3.05, 12), walk, cfg, 3)
     assert action is None and walk.phase == "walk"
-    action, walk = next_walk_action(state(13, 3.2, 13), walk, cfg, 3)
+    action, walk = next_walk_action(state(13, 3.1, 13), walk, cfg, 3)
     assert isinstance(action, Action) and action.payload == {"move_x": 0, "move_y": 0, "move_duration": 400}
     assert walk.phase == "arrived"
     assert next_walk_action(state(14, 3.3), walk, cfg, 3)[0] == "arrived"
@@ -108,12 +108,43 @@ def test_freshness_resets_for_each_movement_segment() -> None:
     assert isinstance(outcome, Action) and walk.phase == "arrived"
 
 
+def test_freshness_uses_latest_burst_and_label_wins_at_resend_boundary() -> None:
+    cfg = config()
+    _, walk = next_walk_action(state(0, 0), WalkState(), cfg, 3)
+    _, walk = next_walk_action(state(10, 3), walk, cfg, 3)
+    action, walk = next_walk_action(state(16, 3.1), walk, cfg, 3)
+    assert isinstance(action, Action) and walk.last_command_frame_id == 16
+    action, walk = next_walk_action(state(18, 3.15, 18), walk, cfg, 3)
+    assert action is None
+    action, walk = next_walk_action(state(19, 3.2, 19), walk, cfg, 3)
+    assert isinstance(action, Action) and action.payload == {"move_x": 0, "move_y": 0, "move_duration": 400}
+    assert walk.phase == "arrived"
+
+
+def test_burst_cadence_uses_last_actual_issue_and_segment_end_takes_precedence() -> None:
+    cfg = config()
+    _, walk = next_walk_action(state(0, 0), WalkState(), cfg, 0)
+    action, walk = next_walk_action(state(1, 3.0), walk, cfg, 0)
+    assert isinstance(action, Action)
+    action, walk = next_walk_action(state(2, 3.09), walk, cfg, 0)
+    assert action is None
+    action, walk = next_walk_action(state(3, 3.13), walk, cfg, 0)
+    assert isinstance(action, Action) and walk.last_issue_timestamp == 3.13
+    action, walk = next_walk_action(state(4, 3.22), walk, cfg, 0)
+    assert action is None
+    action, walk = next_walk_action(state(5, 3.23), walk, cfg, 0)
+    assert isinstance(action, Action)
+    action, walk = next_walk_action(state(6, 4.2), walk, cfg, 0)
+    assert isinstance(action, Action) and action.payload == {"move_x": -100, "move_y": 0, "move_duration": 200}
+    assert walk.segment_index == 1 and walk.segment_start_timestamp == 4.2
+
+
 def test_stale_mismatched_and_future_reads_ignored() -> None:
     cfg = config()
     _, walk = next_walk_action(state(0, 0), WalkState(), cfg, 3)
     _, walk = next_walk_action(state(10, 3), walk, cfg, 3)
-    for snapshot in (state(14, 3.2, 12), state(14, 3.2, 15),
-                     replace(state(14, 3.2, 13), interact_label_frame_id=14)):
+    for snapshot in (state(14, 3.05, 12), state(14, 3.05, 15),
+                     replace(state(14, 3.05, 13), interact_label_frame_id=14)):
         assert next_walk_action(snapshot, walk, cfg, 3)[0] is None
 
 
@@ -131,7 +162,10 @@ def test_fps_independent_route_and_no_a(fps: int) -> None:
         if outcome == "not_found":
             break
     assert outcome == "not_found"
-    assert [(p["move_x"], p["move_y"]) for p in commands] == [(-87, 50), (-100, 0), (-91, -42), (0, 0)]
+    assert [(p["move_x"], p["move_y"]) for p in commands] == (
+        [(-87, 50)] * 12 + [(-100, 0)] * 12 + [(-91, -42)] * 11 + [(0, 0)]
+    )
+    assert [p["move_duration"] for p in commands] == [200] * 35 + [400]
     assert 8.5 <= frame / fps <= 8.7
 
 
@@ -139,6 +173,9 @@ def test_fps_independent_route_and_no_a(fps: int) -> None:
     ("segments", []), ("segments", None), ("segments", [1]), ("settle_seconds", -1),
     ("extra_seconds", float("nan")), ("extra_seconds", True), ("stick_magnitude", 0),
     ("stick_magnitude", 101), ("steering_command", "press_a"), ("steering_command", "missing"),
+    ("burst_ms", 0), ("burst_ms", True), ("burst_ms", 200.0), ("burst_ms", 2147483648),
+    ("resend_seconds", 0), ("resend_seconds", True), ("resend_seconds", float("nan")),
+    ("resend_seconds", 0.2), ("resend_seconds", float("inf")),
 ])
 def test_invalid_walk_config(tmp_path: Path, key: str, value: object) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
@@ -164,7 +201,8 @@ def test_invalid_segment_config(tmp_path: Path, key: str, value: object) -> None
         load_walk_config(path, CONFIG / "buttons.yaml")
 
 
-@pytest.mark.parametrize("key", ["segments", "settle_seconds", "extra_seconds", "stick_magnitude", "steering_command"])
+@pytest.mark.parametrize("key", ["segments", "settle_seconds", "extra_seconds", "stick_magnitude", "steering_command",
+                                 "burst_ms", "resend_seconds"])
 def test_required_walk_config(tmp_path: Path, key: str) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
     use_test_walk_segments(data)

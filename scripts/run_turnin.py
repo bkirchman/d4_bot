@@ -35,7 +35,7 @@ from d4_bot.turnin_config import load_turnin_config
 DEFAULT_START_DELAY_SECONDS = 3.0
 EXIT_CODES = {
     "turnin_done": 0, "teleport_failed": 2, "prompt_not_found": 5,
-    "reward_dialog_missing": 5, "reward_not_accepted": 5, "timeout": 5,
+    "reward_dialog_missing": 5, "reward_not_accepted": 5, "mount_failed": 5, "timeout": 5,
     "character_dead": 3, "left_world": 4, "interrupted": 130,
 }
 
@@ -190,8 +190,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     print(f"[f={frame.frame_id}] ACTION {action.payload}", file=deps.stdout)
                 if args.verbose:
                     label, dialog = state.interact_label, state.reward_dialog
+                    mounted = f"mounted={state.mounted} " if skill.state.value in ("mount", "walk") else ""
                     print(
-                        f"[f={frame.frame_id}] state={skill.state.value} "
+                        f"[f={frame.frame_id}] state={skill.state.value} {mounted}"
                         f"label={label.present if label is not None else None} label_frame={state.interact_label_frame_id} "
                         f"dialog={dialog.present if dialog is not None else None} "
                         f"highlight={dialog.highlighted_row if dialog is not None else None}",
