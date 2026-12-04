@@ -7,6 +7,8 @@ combat:
   stall_window_seconds: 8.0 # PLACEHOLDER: unchanged bar fill for this long -> stalled
   stall_min_change_px: 12 # PLACEHOLDER: a change this large in either direction restarts the window
   stall_ignore_seconds: 15.0 # PLACEHOLDER: suppress new fights after a stall unless health is LOW
+  far_dot_px: 30.0 # PLACEHOLDER: measured 2026-12-03: legitimate no-bar engagement with nearest dot >= 30 px lasts <= 4.0 s, wall stalls 19 s and ~9.5 s
+  far_stall_window_seconds: 8.0 # PLACEHOLDER: same evidence, 2x the longest legitimate case
   kill_verify_extra_ticks: 12 # PLACEHOLDER: added to latency_frames to form the kill-verify window; tuned live
   max_engagements: 10 # null = unlimited
   aim_threshold_degrees: 45.0 # PLACEHOLDER: re-aim when the nearest cluster's bearing differs from the last aim by at least this; 0 = re-aim on every sustain refresh; tuned live

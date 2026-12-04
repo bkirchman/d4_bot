@@ -118,7 +118,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             cleanup.callback(_close_device, capture)
             output = DryRunOutput(payloads, deps.stdout) if args.dry_run else deps.build_output(config_dir)
             cleanup.callback(_close_device, output)
-            pursue = PursueMode(commands, capture.latency_frames, navigation_config, clear_config.pursue_stop_radius_px)
+            pursue = PursueMode(
+                commands, capture.latency_frames, navigation_config, clear_config.pursue_stop_radius_px,
+                stall_exclusion_seconds=clear_config.stall_exclusion_seconds,
+                stall_exclusion_degrees=clear_config.stall_exclusion_degrees,
+            )
             combat = CombatProcessor(
                 updater=None, state_differ=diff, commands=commands, loadout=loadout, config=combat_config,
                 latency_frames=capture.latency_frames, potion_cooldown_seconds=health_config.potion_cooldown_s,
@@ -152,7 +156,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     _event(events, frame, "mode", from_mode=previous_mode.value, to_mode=travel.mode.value,
                            reason=travel.last_switch_reason, state=processor.latest_state)
                     if travel.last_switch_reason == "episode_stalled":
-                        _event(events, frame, "stall")
+                        _event(events, frame, "stall", kind=combat.last_stall_kind, bearing=combat.last_stall_bearing)
                 if action is not None:
                     command = _command_name(action.payload, payloads)
                     potion = loadout.potion is not None and command == loadout.potion.command
@@ -201,7 +205,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"potions_used={travel_counts.potions_used if travel_counts else 0} "
             f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "
             f"anomaly_failures={anomaly.failures if anomaly else 0} "
-            f"stalls={travel_counts.stalls if travel_counts else 0}", file=deps.stdout,
+            f"stalls={travel_counts.stalls if travel_counts else 0} "
+            f"bar_stalls={combat.bar_stalls if travel is not None else 0} "
+            f"far_dot_stalls={combat.far_dot_stalls if travel is not None else 0} "
+            f"pursuit_exclusions={pursue.pursuit_exclusions if pursue else 0}", file=deps.stdout,
         )
     if status not in EXIT_CODES:
         print(f"unknown clear status: {status}", file=deps.stdout)

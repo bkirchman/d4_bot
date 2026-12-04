@@ -74,9 +74,7 @@ class ClearProcessor(FrameProcessor):
         if self._silenced_reads >= self._config.silenced_confirm_reads:
             self._terminal_status = "whisper_complete"
             return None
-        dots = state.minimap_enemy_dots
-        red = dots.by_band.get("red") if dots is not None else None
-        if red is not None and red.nearest_cluster is not None:
+        if self._travel.targetable_red(state, frame.timestamp):
             self._last_red_seen_timestamp = frame.timestamp
             self._red_seen_ticks += 1
         previous_mode = self._travel.mode

@@ -16,6 +16,8 @@ class ClearConfig:
     silenced_confirm_reads: int
     record_output_dir: str
     travel: TravelConfig
+    stall_exclusion_seconds: float
+    stall_exclusion_degrees: float
 
     def __post_init__(self) -> None:
         value = self.respawn_wait_seconds
@@ -29,6 +31,12 @@ class ClearConfig:
             raise ValueError("clear config 'record_output_dir' must be a non-empty string")
         if not isinstance(self.travel, TravelConfig):
             raise ValueError("clear config 'travel' must be a TravelConfig")
+        for name in ("stall_exclusion_seconds", "stall_exclusion_degrees"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"clear config '{name}' must be a finite positive number")
+        if self.stall_exclusion_degrees > 180:
+            raise ValueError("clear config 'stall_exclusion_degrees' must be at most 180")
 
 
 def load_clear_config(config_dir: str | Path, season: str) -> ClearConfig:
@@ -39,7 +47,8 @@ def load_clear_config(config_dir: str | Path, season: str) -> ClearConfig:
     values = merged.get("clear")
     if not isinstance(values, dict):
         raise ValueError("clear config 'clear' must be a mapping")
-    keys = ("respawn_wait_seconds", "pursue_stop_radius_px", "silenced_confirm_reads", "record_output_dir", "travel")
+    keys = ("respawn_wait_seconds", "pursue_stop_radius_px", "silenced_confirm_reads", "record_output_dir", "travel",
+            "stall_exclusion_seconds", "stall_exclusion_degrees")
     for key in keys:
         if key not in values:
             raise ValueError(f"clear config missing required key '{key}'")

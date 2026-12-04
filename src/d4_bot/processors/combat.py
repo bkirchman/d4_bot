@@ -4,7 +4,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Literal, Mapping, Optional
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, FrameProcessor, StampedFrame
@@ -114,10 +114,16 @@ class CombatProcessor(FrameProcessor):
         self._aims_sent = 0
         self._combat_timeouts = 0
         self._stalls = 0
+        self._bar_stalls = 0
+        self._far_dot_stalls = 0
+        self._last_stall_bearing: tuple[float, float] | None = None
+        self._last_stall_kind: Literal["bar", "far_dot"] | None = None
         self._episode_start_frame_id: int | None = None
         self._stall_ref_px: int | None = None
         self._stall_window_start_timestamp: float | None = None
         self._stall_last_read_frame_id: int | None = None
+        self._far_stall_start_timestamp: float | None = None
+        self._far_stall_last_read_frame_id: int | None = None
 
     @property
     def combat_state(self) -> CombatState:
@@ -157,6 +163,22 @@ class CombatProcessor(FrameProcessor):
     @property
     def last_episode_result(self) -> str | None:
         return self._last_episode_result
+
+    @property
+    def bar_stalls(self) -> int:
+        return self._bar_stalls
+
+    @property
+    def far_dot_stalls(self) -> int:
+        return self._far_dot_stalls
+
+    @property
+    def last_stall_bearing(self) -> tuple[float, float] | None:
+        return self._last_stall_bearing
+
+    @property
+    def last_stall_kind(self) -> Literal["bar", "far_dot"] | None:
+        return self._last_stall_kind
 
     @property
     def stall_ignore_seconds(self) -> float:
@@ -277,6 +299,8 @@ class CombatProcessor(FrameProcessor):
                 self._stall_ref_px = None
                 self._stall_window_start_timestamp = None
                 self._stall_last_read_frame_id = None
+                self._far_stall_start_timestamp = None
+                self._far_stall_last_read_frame_id = None
                 self._last_episode_result = None
                 self._last_sustain_frame_id = None
                 self._last_aim_bearing = None
@@ -307,14 +331,28 @@ class CombatProcessor(FrameProcessor):
                         self._stall_window_start_timestamp is not None
                         and frame.timestamp - self._stall_window_start_timestamp >= self._config.stall_window_seconds
                     ):
-                        self._stalls += 1
-                        self._pending.clear()
-                        self._last_sustain_frame_id = None
-                        self._last_sustain_timestamp = None
-                        self._last_aim_bearing = None
-                        self._enter_idle(frame.timestamp)
-                        self._last_episode_result = "stalled"
+                        self._record_stall(frame, state, "bar")
                         return
+                if state.enemy_present is True:
+                    self._far_stall_start_timestamp = None
+                else:
+                    read_id = state.enemy_nearby_frame_id
+                    if (
+                        read_id is not None
+                        and self._episode_start_frame_id is not None
+                        and read_id >= self._episode_start_frame_id + self._latency_frames
+                        and (self._far_stall_last_read_frame_id is None or read_id > self._far_stall_last_read_frame_id)
+                    ):
+                        self._far_stall_last_read_frame_id = read_id
+                        dots = state.minimap_enemy_dots
+                        cluster = dots.nearest_cluster if dots is not None else None
+                        if cluster is None or cluster.distance < self._config.far_dot_px:
+                            self._far_stall_start_timestamp = None
+                        elif self._far_stall_start_timestamp is None:
+                            self._far_stall_start_timestamp = frame.timestamp
+                        elif frame.timestamp - self._far_stall_start_timestamp >= self._config.far_stall_window_seconds:
+                            self._record_stall(frame, state, "far_dot")
+                            return
             if (
                 self._combat_state == CombatState.ATTACKING
                 and frame.timestamp - self._engagement_start >= self._config.engagement_timeout_seconds
@@ -347,6 +385,23 @@ class CombatProcessor(FrameProcessor):
                         maximum = self._config.max_engagements
                         if maximum is not None and self._engagements >= maximum:
                             self._terminate("max_engagements")
+
+    def _record_stall(self, frame: StampedFrame, state: GameState, kind: Literal["bar", "far_dot"]) -> None:
+        self._stalls += 1
+        if kind == "bar":
+            self._bar_stalls += 1
+        else:
+            self._far_dot_stalls += 1
+        dots = state.minimap_enemy_dots
+        cluster = dots.nearest_cluster if dots is not None else None
+        self._last_stall_bearing = (cluster.dx, cluster.dy) if cluster is not None else None
+        self._last_stall_kind = kind
+        self._pending.clear()
+        self._last_sustain_frame_id = None
+        self._last_sustain_timestamp = None
+        self._last_aim_bearing = None
+        self._enter_idle(frame.timestamp)
+        self._last_episode_result = "stalled"
 
     def _enter_idle(self, timestamp: float) -> None:
         self._combat_state = CombatState.IDLE

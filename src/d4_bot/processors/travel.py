@@ -141,6 +141,14 @@ class TravelProcessor(FrameProcessor):
     def last_switch_frame_id(self) -> int | None:
         return self._last_switch_frame_id
 
+    def targetable_red(self, state: GameState, timestamp: float) -> bool:
+        selector = getattr(self._non_fight, "targetable_red", None)
+        if selector is not None:
+            return selector(state, timestamp)
+        dots = state.minimap_enemy_dots
+        red = dots.by_band.get("red") if dots is not None else None
+        return red is not None and red.nearest_cluster is not None
+
     def _terminate(self, status: str) -> None:
         self._terminal_status = status
         self._mode = TravelMode.TERMINAL
@@ -227,10 +235,12 @@ class TravelProcessor(FrameProcessor):
             return action
 
         if self._mode == TravelMode.NAVIGATE:
+            allows_engagement = getattr(self._non_fight, "allows_engagement", None)
             if (
                 state.enemy_engaged
                 and not state.mounted
                 and (self._suppress_until is None or frame.timestamp >= self._suppress_until)
+                and (allows_engagement is None or allows_engagement(state, frame.timestamp))
                 and frame.frame_id - self._navigate_entered_frame_id >= self._config.min_navigate_dwell_ticks
                 and (
                     self._last_episode_end_frame_id is None
@@ -256,6 +266,9 @@ class TravelProcessor(FrameProcessor):
                 if result == "stalled":
                     self._stalls += 1
                     self._suppress_until = frame.timestamp + self._combat.stall_ignore_seconds
+                    note_stall = getattr(self._non_fight, "note_stall", None)
+                    if note_stall is not None:
+                        note_stall(self._combat.last_stall_bearing, frame.timestamp)
                 if result == "timeout" and self._combat.counters.combat_timeouts >= self._config.max_combat_timeouts:
                     self._terminate("combat_timeouts_exceeded")
                     return action

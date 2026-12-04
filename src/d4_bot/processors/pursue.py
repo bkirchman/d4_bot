@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
 
+from d4_bot.detectors.minimap_enemy_dots import ClusterBearing
 from d4_bot.recovery import StuckMonitor
 from d4_bot.state import GameState
 from d4_bot.steering import SteeringDriver, SteeringVector, validate_steering_config
@@ -13,12 +15,23 @@ from d4_bot.steering import SteeringDriver, SteeringVector, validate_steering_co
 class PursueMode:
     def __init__(
         self, commands: CommandRegistry, latency_frames: int, navigation_config: dict[str, Any],
-        pursue_stop_radius_px: int,
+        pursue_stop_radius_px: int, *, stall_exclusion_seconds: float | None = None,
+        stall_exclusion_degrees: float | None = None,
     ) -> None:
         if latency_frames < 0:
             raise ValueError("latency_frames must be non-negative")
         if isinstance(pursue_stop_radius_px, bool) or not isinstance(pursue_stop_radius_px, int) or pursue_stop_radius_px < 0:
             raise ValueError("pursue_stop_radius_px must be a non-negative integer")
+        if (stall_exclusion_seconds is None) != (stall_exclusion_degrees is None):
+            raise ValueError("both stall exclusion settings are required together")
+        for name, value in (("stall_exclusion_seconds", stall_exclusion_seconds),
+                            ("stall_exclusion_degrees", stall_exclusion_degrees)):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0
+                or (name == "stall_exclusion_degrees" and value > 180)
+            ):
+                raise ValueError(f"{name} must be finite and positive, and degrees at most 180")
         validate_steering_config(commands, navigation_config)
         reverse = int(navigation_config["recovery_reverse_ticks"])
         count = int(navigation_config["recovery_interact_press_count"])
@@ -29,6 +42,11 @@ class PursueMode:
         )
         self._driver = SteeringDriver(commands, latency_frames, navigation_config, self._stuck_monitor)
         self._stop_radius = pursue_stop_radius_px
+        self._stall_exclusion_seconds = stall_exclusion_seconds
+        self._stall_exclusion_degrees = stall_exclusion_degrees
+        self._excluded_bearing: float | None = None
+        self._exclusion_until: float | None = None
+        self._pursuit_exclusions = 0
         self._suspended = False
         self._terminal_status: str | None = None
         self.bursts_sent = 0
@@ -53,6 +71,61 @@ class PursueMode:
     def stuck_event_count(self) -> int:
         return self._stuck_monitor.stuck_event_count
 
+    @property
+    def pursuit_exclusions(self) -> int:
+        return self._pursuit_exclusions
+
+    def note_stall(self, bearing: tuple[float, float] | None, timestamp: float) -> None:
+        self._excluded_bearing = None
+        self._exclusion_until = None
+        if bearing is None or bearing == (0, 0):
+            return
+        if self._stall_exclusion_seconds is None or self._stall_exclusion_degrees is None:
+            raise ValueError("stall exclusion configuration is required")
+        self._excluded_bearing = math.atan2(bearing[1], bearing[0])
+        self._exclusion_until = timestamp + self._stall_exclusion_seconds
+        self._pursuit_exclusions += 1
+
+    def _exclusion_active(self, timestamp: float) -> bool:
+        return self._exclusion_until is not None and timestamp < self._exclusion_until
+
+    def _target(self, state: GameState, timestamp: float) -> ClusterBearing | None:
+        dots = state.minimap_enemy_dots
+        if not self._exclusion_active(timestamp):
+            red = dots.by_band.get("red") if dots is not None else None
+            return red.nearest_cluster if red is not None else None
+        if dots is None:
+            return None
+        if dots.bearing_radius_px is None:
+            raise ValueError("minimap dot result must include bearing_radius_px during stall exclusion")
+        assert self._excluded_bearing is not None and self._stall_exclusion_degrees is not None
+        candidates = []
+        for dot in dots.dots:
+            distance = math.hypot(dot.dx, dot.dy)
+            if dot.band != "red" or distance == 0 or distance > dots.bearing_radius_px:
+                continue
+            angle = math.atan2(dot.dy, dot.dx)
+            difference = abs(math.degrees(math.atan2(
+                math.sin(angle - self._excluded_bearing), math.cos(angle - self._excluded_bearing)
+            )))
+            if difference > self._stall_exclusion_degrees:
+                candidates.append((distance, dot))
+        if not candidates:
+            return None
+        distance, dot = min(candidates, key=lambda item: item[0])
+        return ClusterBearing(dot.dx, dot.dy, distance, dot.est_count)
+
+    def targetable_red(self, state: GameState, timestamp: float) -> bool:
+        return self._target(state, timestamp) is not None
+
+    def allows_engagement(self, state: GameState, timestamp: float) -> bool:
+        dots = state.minimap_enemy_dots
+        if not self._exclusion_active(timestamp) or state.enemy_present or state.health_status == "LOW" or dots is None:
+            return True
+        if any(dot.band != "red" for dot in dots.dots) or not dots.dots:
+            return True
+        return self.targetable_red(state, timestamp)
+
     def suspend(self) -> None:
         if not self.is_terminal:
             self._suspended = True
@@ -69,9 +142,7 @@ class PursueMode:
         if self.is_terminal:
             return None
         self.ticks += 1
-        dots = state.minimap_enemy_dots
-        red = dots.by_band.get("red") if dots is not None else None
-        cluster = red.nearest_cluster if red is not None else None
+        cluster = self._target(state, frame.timestamp)
         self.pursuing = cluster is not None and cluster.distance > self._stop_radius
         if self.pursuing:
             self.pursuing_ticks += 1
@@ -82,6 +153,10 @@ class PursueMode:
                 stale_after is None or state.enemy_nearby_frame_id > stale_after
             ):
                 steering = SteeringVector(cluster.dx / cluster.distance, cluster.dy / cluster.distance)
+        if self._exclusion_active(frame.timestamp) and cluster is None:
+            self._driver.reset_transient()
+            self._stuck_monitor.reset_window()
+            return None
         if self._driver.active_recovery is not None or self.pursuing:
             action, terminal, _, _ = self._driver.tick_recovery(
                 frame, state, lambda: steering or self._driver.previous_burst_direction,

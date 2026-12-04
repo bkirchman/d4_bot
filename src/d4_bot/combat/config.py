@@ -24,6 +24,8 @@ class CombatConfig:
     stall_window_seconds: float
     stall_min_change_px: int
     stall_ignore_seconds: float
+    far_dot_px: float
+    far_stall_window_seconds: float
 
     def __post_init__(self) -> None:
         if (
@@ -38,7 +40,7 @@ class CombatConfig:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"combat config '{name}' must be an integer at least 1")
         for name in ("opener_settle_seconds", "idle_clear_seconds", "engagement_timeout_seconds",
-                     "stall_window_seconds", "stall_ignore_seconds"):
+                     "stall_window_seconds", "stall_ignore_seconds", "far_dot_px", "far_stall_window_seconds"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(f"combat config '{name}' must be a finite number")
@@ -90,6 +92,7 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         "detectors", "history_capacity", "record_output_dir",
         "aim_threshold_degrees", "aim_stick_magnitude", "aim_move_duration_ms",
         "stall_window_seconds", "stall_min_change_px", "stall_ignore_seconds",
+        "far_dot_px", "far_stall_window_seconds",
     )
     for key in keys:
         if key not in values:
@@ -114,4 +117,6 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         stall_window_seconds=values["stall_window_seconds"],
         stall_min_change_px=values["stall_min_change_px"],
         stall_ignore_seconds=values["stall_ignore_seconds"],
+        far_dot_px=values["far_dot_px"],
+        far_stall_window_seconds=values["far_stall_window_seconds"],
     )

@@ -1,6 +1,8 @@
 clear:
   respawn_wait_seconds: 20.0 # PLACEHOLDER: W2 red gaps were 4-16 s with Brian hunting; no red steerable this long while navigating -> no_targets
   pursue_stop_radius_px: 30 # PLACEHOLDER: stop steering inside this; must stay below minimap_enemy_dots radius_px (40) so combat takes over
+  stall_exclusion_seconds: 60.0 # PLACEHOLDER: how long a stalled cluster's bearing is ignored
+  stall_exclusion_degrees: 45.0 # PLACEHOLDER: half-angle of the ignored cone, minimap bearing (dx, dy, y down)
   silenced_confirm_reads: 3 # distinct whisper_silenced detector frames in a row reading True (popup visible ~80 reads)
   record_output_dir: frames/clear_run
   travel: # same keys and meaning as configs/travel.yaml, tuned separately for CLEAR

@@ -300,7 +300,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if duration_ms is not None:
                 print(f"Sustain self-releases within {duration_ms} ms without further refreshes.", file=deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
-            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0", file=deps.stdout)
+            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0 bar_stalls=0 far_dot_stalls=0 pursuit_exclusions=0", file=deps.stdout)
             return EXIT_CODES["interrupted"]
 
         assert processor is not None
@@ -342,7 +342,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     _event(events, frame, processor, "mode", from_mode=previous_mode.value,
                            to_mode=current_mode.value, reason=reason)
                     if reason == "episode_stalled":
-                        _event(events, frame, processor, "stall")
+                        _event(events, frame, processor, "stall",
+                               kind=combat.last_stall_kind, bearing=combat.last_stall_bearing)
                 if action is not None:
                     command = _command_name(action.payload, payloads)
                     potion = loadout.potion is not None and command == loadout.potion.command
@@ -389,7 +390,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"aims_sent={counters.aims_sent} suspends={counters.suspends} ticks={counters.ticks} "
             f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} "
             f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "
-            f"anomaly_failures={anomaly.failures if anomaly else 0} stalls={counters.stalls}", file=deps.stdout,
+            f"anomaly_failures={anomaly.failures if anomaly else 0} stalls={counters.stalls} "
+            f"bar_stalls={combat.bar_stalls} far_dot_stalls={combat.far_dot_stalls} pursuit_exclusions=0", file=deps.stdout,
         )
     if status in EXIT_CODES:
         return EXIT_CODES[status]

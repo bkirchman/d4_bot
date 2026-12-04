@@ -52,6 +52,7 @@ class MinimapEnemyDotsResult:
     est_in_radius: int = 0
     nearest_cluster: ClusterBearing | None = None
     by_band: dict[str, BandSummary] = field(default_factory=dict)
+    bearing_radius_px: int | None = None
 
 
 class MinimapEnemyDotsDetector:
@@ -182,6 +183,7 @@ class MinimapEnemyDotsDetector:
             est_in_radius=summary.est_in_radius,
             nearest_cluster=summary.nearest_cluster,
             by_band=by_band,
+            bearing_radius_px=self.bearing_radius_px,
         )
 
     def _summarize(self, dots: list[DotBlob]) -> BandSummary:
