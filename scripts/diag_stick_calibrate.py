@@ -92,12 +92,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--magnitude", type=_magnitude, default=100)
     parser.add_argument("--hold-seconds", type=_non_negative, default=1.5)
     parser.add_argument("--rest-seconds", type=_non_negative, default=1.5)
+    parser.add_argument("--frame-timeout", type=_non_negative, default=2.0)
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)
     if args.hold_seconds <= SETTLE_SECONDS:
         parser.error(f"--hold-seconds must be greater than {SETTLE_SECONDS}")
     if args.hold_seconds > 2147483.647:
         parser.error("--hold-seconds exceeds the controller's signed millisecond range")
+    if args.frame_timeout <= 0:
+        parser.error("--frame-timeout must be greater than zero")
     return args
 
 
@@ -233,21 +236,32 @@ class CaptureFailure(RuntimeError):
 
 
 class FrameReader:
-    def __init__(self, capture: CaptureSource) -> None:
+    def __init__(self, capture: CaptureSource, *, clock: Callable[[], float], timeout: float) -> None:
         self.capture = capture
+        self.clock = clock
+        self.timeout = timeout
         self.last: StampedFrame | None = None
+        self.skipped_duplicates = 0
 
     def read(self) -> StampedFrame:
-        try:
-            frame = self.capture.get_frame()
-        except Exception as exc:
-            raise CaptureFailure(f"capture read failed: {exc}") from exc
-        if not math.isfinite(frame.timestamp):
-            raise CaptureFailure("capture returned a non-finite frame timestamp")
-        if self.last is not None and (frame.timestamp <= self.last.timestamp or frame.frame_id <= self.last.frame_id):
-            raise CaptureFailure("capture frame timestamps and IDs must increase")
-        self.last = frame
-        return frame
+        start = self.clock()
+        while True:
+            try:
+                frame = self.capture.get_frame()
+            except Exception as exc:
+                raise CaptureFailure(f"capture read failed: {exc}") from exc
+            if not math.isfinite(frame.timestamp):
+                raise CaptureFailure("capture returned a non-finite frame timestamp")
+            duplicate = self.last is not None and (
+                frame.timestamp <= self.last.timestamp or frame.frame_id <= self.last.frame_id
+            )
+            if duplicate:
+                self.skipped_duplicates += 1
+            if self.clock() - start >= self.timeout:
+                raise CaptureFailure(f"capture timed out after {self.timeout:g}s waiting for a newer frame")
+            if not duplicate:
+                self.last = frame
+                return frame
 
 
 def _countdown(seconds: float, deps: Dependencies) -> None:
@@ -274,9 +288,10 @@ def _print_result(result: Measurement, stdout: TextIO) -> None:
 
 def run_capture(
     capture: CaptureSource, output: OutputDevice, roi: tuple[int, int, int, int],
-    args: argparse.Namespace, deps: Dependencies,
+    args: argparse.Namespace, deps: Dependencies, *, reader: FrameReader | None = None,
 ) -> list[Measurement]:
-    reader = FrameReader(capture)
+    if reader is None:
+        reader = FrameReader(capture, clock=deps.clock, timeout=args.frame_timeout)
     last_action_frame = StampedFrame(-1, deps.clock(), None)
     results: list[Measurement] = []
     try:
@@ -334,12 +349,14 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 output.execute(neutral(frame))
         finally:
             output.execute(neutral(frame))
+            print("skipped duplicate frames=0", file=deps.stdout)
         return 0
 
     config_dir = Path(args.config_dir)
     hardware = load_hardware_config(config_dir)
     season = args.season or str(hardware["active_season"])
     roi = load_rois(config_dir / "rois.yaml")["minimap"]
+    reader: FrameReader | None = None
     try:
         with ExitStack() as cleanup:
             try:
@@ -349,13 +366,14 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             cleanup.callback(capture.close)
             output = deps.build_output(config_dir)
             cleanup.callback(output.close)
+            reader = FrameReader(capture, clock=deps.clock, timeout=args.frame_timeout)
             print(f"season={season} latency_frames={capture.latency_frames}", file=deps.stdout)
             try:
                 _countdown(args.start_delay, deps)
             except BaseException:
                 output.execute(neutral(StampedFrame(-1, deps.clock(), None)))
                 raise
-            results = run_capture(capture, output, roi, args, deps)
+            results = run_capture(capture, output, roi, args, deps, reader=reader)
         summary = summarize(results)
         print(f"mean angular error={summary['mean_angular_error']} spread={summary['spread']} "
               f"mean speed={summary['mean_speed']}", file=deps.stdout)
@@ -375,6 +393,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     except CaptureFailure as exc:
         print(str(exc), file=deps.stderr)
         return 2
+    finally:
+        print(f"skipped duplicate frames={reader.skipped_duplicates if reader is not None else 0}", file=deps.stdout)
 
 
 if __name__ == "__main__":
