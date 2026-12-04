@@ -16,6 +16,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+from framework.contrib.recording import FrameRecorder
 from framework.interfaces import Action, CaptureSource, FrameProcessor, OutputDevice, StampedFrame
 from framework.loop import BotLoop
 from framework.temporal import FrameHistory
@@ -63,6 +64,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--season", default=None)
     parser.add_argument("--config-dir", default=str(REPO_ROOT / "configs"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--record", action="store_true")
+    parser.add_argument("--record-dir", type=Path)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--start-delay", type=_non_negative_seconds, default=DEFAULT_START_DELAY_SECONDS)
     return parser.parse_args(argv)
@@ -133,6 +136,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     season = args.season or str(hardware["active_season"])
     config = load_turnin_config(config_dir, season)
     town_config = load_town_config(config_dir, season)
+    record_dir = (args.record_dir.resolve() if args.record_dir is not None
+                  else (REPO_ROOT / "frames" / "turnin_run").resolve())
+    if args.record and record_dir.exists() and (not record_dir.is_dir() or any(record_dir.iterdir())):
+        print(f"REFUSING recording: directory must be empty: {record_dir}", file=deps.stdout)
+        return 1
     commands = build_command_registry(load_buttons_config(config_dir / "buttons.yaml"))
     config.validate_commands(commands)
     town_config.validate_commands(commands)
@@ -156,6 +164,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             cleanup.callback(_close_device, output)
             skill = TurnInSkill(commands, config, town_config, survival, capture.latency_frames)
             processor = TurnInProcessor(updater, survival, skill, args.start_delay, deps.stdout)
+            recorder = FrameRecorder(output_dir=record_dir) if args.record else None
+            if recorder is not None:
+                cleanup.callback(recorder.close)
             loop = BotLoop(capture, output, processor, FrameHistory(capacity=1), clock=deps.time)
             cleanup.callback(loop.stop)
             print(f"run_turnin: season={season} latency_frames={capture.latency_frames}", file=deps.stdout)
@@ -164,6 +175,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             previous_screen: str | None = None
             while processor.status is None:
                 frame, action = loop.step()
+                if recorder is not None:
+                    recorder.record(frame, action)
                 state = processor.latest_state
                 if state is None:
                     continue

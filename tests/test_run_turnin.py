@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -131,7 +132,64 @@ def test_favors_detector_only_when_enabled(tmp_path: Path) -> None:
 
 
 def test_parse_args() -> None:
-    args = runner.parse_args(["--season", "s09", "--config-dir", "custom", "--dry-run", "--verbose", "--start-delay", "1.5"])
+    args = runner.parse_args(["--season", "s09", "--config-dir", "custom", "--dry-run", "--verbose", "--start-delay", "1.5",
+                              "--record", "--record-dir", "recording"])
     assert (args.season, args.config_dir, args.dry_run, args.verbose, args.start_delay) == ("s09", "custom", True, True, 1.5)
+    assert args.record and args.record_dir == Path("recording")
     with pytest.raises(SystemExit):
         runner.parse_args(["--start-delay", "nan"])
+
+
+def test_refuses_nonempty_record_directory(tmp_path: Path) -> None:
+    directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
+    record_dir = tmp_path / "recording"
+    record_dir.mkdir()
+    existing = record_dir / "existing"
+    existing.write_text("keep", encoding="utf-8")
+    assert runner.main(["--config-dir", str(directory), "--record", "--record-dir", str(record_dir)], deps=deps) == 1
+    assert "REFUSING recording" in stdout.getvalue()
+    assert existing.read_text(encoding="utf-8") == "keep"
+    assert not capture.flushed and not closed
+
+
+def test_record_dir_without_record_does_not_create_directory(tmp_path: Path) -> None:
+    directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
+    capture.failure_at = 0
+    capture.failure = KeyboardInterrupt()
+    record_dir = tmp_path / "not_recording"
+    assert runner.main(["--config-dir", str(directory), "--start-delay", "0",
+                        "--record-dir", str(record_dir)], deps=deps) == 130
+    assert not record_dir.exists()
+
+
+def test_recording_refuses_file_as_directory(tmp_path: Path) -> None:
+    directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
+    target = tmp_path / "file"
+    target.write_text("keep", encoding="utf-8")
+    assert runner.main(["--config-dir", str(directory), "--record", "--record-dir", str(target)], deps=deps) == 1
+    assert target.read_text(encoding="utf-8") == "keep"
+    assert not capture.flushed and not closed
+
+
+@pytest.mark.parametrize("use_default", [False, True])
+def test_recording_writes_frames_and_actions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_default: bool,
+) -> None:
+    directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
+    capture.failure_at = 2
+    capture.failure = KeyboardInterrupt()
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    record_dir = tmp_path / "frames" / "turnin_run" if use_default else tmp_path / "custom_recording"
+    argv = ["--config-dir", str(directory), "--start-delay", "0.01", "--dry-run", "--record"]
+    if not use_default:
+        argv.extend(["--record-dir", str(record_dir)])
+    assert runner.main(argv, deps=deps) == 130
+    entries = [json.loads(line) for line in (record_dir / "actions.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [entry["frame_id"] for entry in entries] == [0, 1]
+    assert entries[0]["action"] is None
+    assert entries[1]["action"] is not None
+    assert "DRY-RUN f=1" in stdout.getvalue()
+    assert sorted(path.name for path in (record_dir / "frames").glob("*.jpg")) == [
+        "frame_00000000.jpg", "frame_00000001.jpg",
+    ]
+    assert closed == ["capture"]
