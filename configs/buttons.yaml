@@ -21,6 +21,18 @@ teleport_favorite:
   hat_y: -1
   duration_ms: 80
 
+menu_down:
+  type: hat_duration
+  hat_x: 0
+  hat_y: -1
+  duration_ms: 80
+
+menu_up:
+  type: hat_duration
+  hat_x: 0
+  hat_y: 1
+  duration_ms: 80
+
 press_left_trigger:
   type: trigger_duration
   trigger_lt: 100

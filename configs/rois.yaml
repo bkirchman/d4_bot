@@ -12,3 +12,5 @@ screen_menu_rb_search: [1845, 8, 75, 50]
 grim_favors_bar: [1063, 990, 257, 12]
 skill_bar: [355, 982, 370, 52]
 whisper_popup_search: [0, 400, 900, 400] # WHISPER SILENCED popup, left side mid-screen (W2 2026-12-02)
+reward_title: [780, 280, 360, 32] # measured on wl_w3_tree_turnin frame 00001700
+reward_footer: [840, 760, 270, 55] # measured on wl_w3_tree_turnin frame 00001700

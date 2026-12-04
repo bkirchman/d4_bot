@@ -7,6 +7,7 @@ from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
+from d4_bot.detectors.reward_dialog import RewardDialogResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -54,6 +55,8 @@ class GameState:
     whisper_silenced_frame_id: int | None = None
     target_bar_fill_px: int | None = None
     target_bar_fill_frame_id: int | None = None
+    reward_dialog: RewardDialogResult | None = None
+    reward_dialog_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -250,6 +253,11 @@ class GameStateUpdater:
             if whisper_silenced is not None else None
         )
 
+        reward_dialog = detector_results.get("reward_dialog")
+        if reward_dialog is not None and not isinstance(reward_dialog, RewardDialogResult):
+            raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
+        reward_dialog_frame_id = reward_dialog.frame_id if reward_dialog is not None else None
+
         if (
             health_fill_frame_id is None
             or screen_mode_frame_id is None
@@ -310,4 +318,6 @@ class GameStateUpdater:
             in_town_frame_id=in_town_frame_id,
             whisper_silenced=whisper_silenced,
             whisper_silenced_frame_id=whisper_silenced_frame_id,
+            reward_dialog=reward_dialog,
+            reward_dialog_frame_id=reward_dialog_frame_id,
         )

@@ -27,6 +27,7 @@ from .fill_level import CadencedFillLevelDetector
 from .screen_mode import CadencedScreenModeDetector
 from .segment_bar import SegmentBarDetector
 from .bar_fill import BarFillDetector
+from .reward_dialog import RewardDialogDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill",
+    "segment_bar", "bar_fill", "reward_dialog",
 )
 
 
@@ -89,6 +90,10 @@ def build_detectors(
             if roi is None:
                 raise ValueError(f"detector config '{cfg_path}' missing required key 'roi'")
             detectors[detector_name] = MinimapEnemyDotsDetector(roi, cfg)
+            continue
+
+        if detector_type == "reward_dialog":
+            detectors[detector_name] = RewardDialogDetector(cfg, rois, config_dir.parent)
             continue
 
         if detector_type in ("segment_bar", "bar_fill"):
@@ -220,6 +225,8 @@ def build_detector_registry(
                 return count > 0 and filled == (True,) * count + (False,) * (len(filled) - count)
 
             registry.register(name, segment_present)
+        elif isinstance(detector, RewardDialogDetector):
+            registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
         elif isinstance(detector, CadencedBorderedBarDetector):

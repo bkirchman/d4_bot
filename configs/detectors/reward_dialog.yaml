@@ -1,0 +1,35 @@
+type: reward_dialog
+# Coordinates and color measurements: wl_w3_tree_turnin frame 00001700.
+title:
+  roi: reward_title
+  template: configs/templates/reward_dialog/title.png
+  crop: [783, 282, 350, 28]
+  threshold: 0.80 # placeholder; source frame score 1.0
+footer:
+  roi: reward_footer
+  template: configs/templates/reward_dialog/footer.png
+  crop: [854, 765, 105, 31]
+  threshold: 0.80 # placeholder; source frame score 1.0
+name_rois:
+  - [800, 338, 330, 97]
+  - [800, 440, 330, 95]
+  - [800, 545, 330, 95]
+  - [800, 650, 330, 95]
+background_rois:
+  - [800, 338, 330, 97]
+  - [800, 440, 330, 95]
+  - [800, 545, 330, 95]
+  - [800, 650, 330, 95]
+orange_hue_range: [14, 26]
+orange_saturation_min: 120
+orange_value_min: 150
+orange_fraction_min: 0.01
+gray_saturation_max: 59
+text_value_min: 150
+gray_fraction_min: 0.01
+gray_text_fraction_min: 0.52
+red_hue_range: [170, 10]
+red_saturation_min: 100
+red_value_min: 50
+red_fraction_min: 0.30
+cadence: 3
