@@ -51,15 +51,101 @@ def test_counts_radius_inclusive_and_ignores_non_engaging_red_and_white() -> Non
 
 
 def test_area_boundaries_and_center_override() -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[0].pop("icon_min_area", None)
     image = _image()
     color = cv2.cvtColor(np.array([[[15, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
     image[10:12, 10:13] = color
     image[20:26, 20:30] = color
     image[40:41, 40:45] = color
     image[50:57, 50:59] = color
-    result = _detector(center_offset=[0, 0], radius_px=100).detect(image)
+    result = _detector(center_offset=[0, 0], radius_px=100, bands=bands).detect(image)
     assert result.dots_total == 2
     assert result.dots_in_radius == 2
+
+
+def test_icon_threshold_filters_orange_but_not_red_and_preserves_estimates() -> None:
+    image = _image()
+    orange = cv2.cvtColor(np.array([[[15, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    red = cv2.cvtColor(np.array([[[3, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[90:94, 120:130] = orange
+    image[94, 120] = orange
+    image[90:96, 140:147] = orange
+    image[110:116, 140:150] = orange
+    image[110:115, 160:169] = red
+
+    result = _detector().detect(image)
+
+    assert sorted((dot.band, dot.area, dot.est_count) for dot in result.dots) == [
+        ("orange", 41, 4), ("red", 45, 4),
+    ]
+    assert result.icons_ignored == 2
+    assert result.dots_total == result.dots_in_radius == 2
+    assert result.est_in_radius == 8
+    assert result.present
+    assert result.by_band["orange"].dots_total == 1
+    assert result.by_band["red"].dots_total == 1
+    assert result.diagnostic_counts == {40: 2, 60: 2, 80: 2, 100: 2}
+
+
+def test_icon_inside_radius_does_not_contribute_to_any_summary() -> None:
+    image = _image()
+    colour = cv2.cvtColor(np.array([[[15, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[102:108, 142:149] = colour
+    result = _detector().detect(image)
+    assert result.icons_ignored == 1
+    assert result.dots == ()
+    assert result.dots_total == result.dots_in_radius == result.est_in_radius == 0
+    assert not result.present
+    assert result.nearest_cluster is None
+    assert result.by_band["orange"].dots_total == result.by_band["orange"].est_in_radius == 0
+    assert result.by_band["orange"].nearest_cluster is None
+    assert all(count == 0 for count in result.diagnostic_counts.values())
+
+
+@pytest.mark.parametrize("option", ["absent", "null"])
+def test_icon_filter_absent_or_null_preserves_legacy_results(option: str) -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[0].pop("icon_min_area")
+    if option == "null":
+        bands[0]["icon_min_area"] = None
+    image = _image()
+    colour = cv2.cvtColor(np.array([[[15, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[102:108, 142:152] = colour
+    detector = _detector(bands=bands)
+    result = detector.detect(image)
+    _assert_orange_parity(image, _detector(bands=[bands[0]], engage_bands=["orange"]))
+    assert result.icons_ignored == 0
+    assert result.dots[0].area == 60
+    assert result.dots_in_radius == 1 and result.est_in_radius == 6 and result.present
+
+
+@pytest.mark.parametrize("band_index", [0, 1], ids=["orange", "red"])
+@pytest.mark.parametrize("value", [True, False, 1.5, "42", 0, 1, 6, 61])
+def test_invalid_icon_min_area(band_index: int, value: object) -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[band_index]["icon_min_area"] = value
+    with pytest.raises(ValueError, match="icon_min_area"):
+        _detector(bands=bands)
+
+
+def test_icon_filter_band_settings_and_non_engaging_count() -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[1]["icon_min_area"] = 60
+    detector = _detector(bands=bands, engage_bands=["orange"])
+    for configured, parsed in zip(bands, detector.bands):
+        assert parsed.name == configured["name"]
+        assert parsed.hue_range == tuple(configured["hue_range"])
+        assert parsed.saturation_min == configured["saturation_min"]
+        assert parsed.value_min == configured["value_min"]
+        assert parsed.icon_min_area == configured["icon_min_area"]
+    image = _image()
+    red = cv2.cvtColor(np.array([[[3, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[102:108, 142:152] = red
+    result = detector.detect(image)
+    assert result.icons_ignored == 1
+    assert result.by_band["red"].dots_total == 0
+    assert not result.present
 
 
 def test_cadence_uses_real_frame_parity_and_returns_none_on_skipped_ticks() -> None:

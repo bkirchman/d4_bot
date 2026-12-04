@@ -35,6 +35,7 @@ def test_recorded_sample_contains_lossless_crop_and_blob_event(monkeypatch, tmp_
         "mode": "fight", "enemy_present": True, "enemy_nearby": False,
         "dots_in_radius": 2, "est_in_radius": 3, "nearest_cluster_distance": 36,
         "bearing_radius_px": 100,
+        "icons_ignored": 0,
         "dots": [{"band": "red", "dx": 20, "dy": -30, "area": 7, "est_count": 2},
                  {"band": "orange", "dx": -10, "dy": 4, "area": 9, "est_count": 1}],
     }]
@@ -105,6 +106,16 @@ def test_missing_dot_result_is_explicit_in_event(tmp_path):
     assert event["dots"] == []
     assert event["dots_in_radius"] is None and event["est_in_radius"] is None
     assert event["nearest_cluster_distance"] is None and event["bearing_radius_px"] is None
+
+
+@pytest.mark.parametrize("ignored", [3, None])
+def test_sample_event_reports_icons_ignored(tmp_path, ignored):
+    events = io.StringIO()
+    sampler = run_travel.MinimapSampler(tmp_path, (0, 0, 2, 2), events, io.StringIO(), 1, 1)
+    dots = replace(DOTS, icons_ignored=ignored) if ignored is not None else None
+    s = replace(STATE, minimap_enemy_dots=dots)
+    sampler.observe(StampedFrame(3, 5, np.zeros((2, 2, 3), dtype=np.uint8)), s, "fight")
+    assert json.loads(events.getvalue())["icons_ignored"] == ignored
 
 
 def test_event_write_failure_is_counted_and_cap_includes_failed_attempt(tmp_path):

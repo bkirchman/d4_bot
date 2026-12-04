@@ -5,6 +5,7 @@ bands:
     hue_range: [10, 18] # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
     saturation_min: 100 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
     value_min: 160 # measured 2026-11-30 (combat_run_13/14, m2_r1): dot pixels h11-13 s107-180 v158-215
+    icon_min_area: 42 # measured 2026-12-04 clear_run_09: event icons area 44-60; real dots 6-15; legit orange blobs >= 40 occur ~1 in 300 frames, at the minimap edge
   - name: red # objective enemies; measured 2026-12-02 combat_run_17: h 0-6, s 155-200, v 155-217
     hue_range: [172, 8] # wraps through 0
     saturation_min: 150

@@ -239,6 +239,7 @@ class MinimapSampler:
                 "nearest_cluster_distance": cluster.distance if cluster is not None else None,
                 "dots": [asdict(dot) for dot in dots.dots] if dots is not None else [],
                 "bearing_radius_px": dots.bearing_radius_px if dots is not None else None,
+                "icons_ignored": dots.icons_ignored if dots is not None else None,
             }
             self._events.write(json.dumps(record, sort_keys=True) + "\n")
             self._events.flush()

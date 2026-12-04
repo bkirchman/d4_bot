@@ -40,6 +40,7 @@ class _Band:
     hue_range: tuple[int, int]
     saturation_min: int
     value_min: int
+    icon_min_area: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,7 @@ class MinimapEnemyDotsResult:
     nearest_cluster: ClusterBearing | None = None
     by_band: dict[str, BandSummary] = field(default_factory=dict)
     bearing_radius_px: int | None = None
+    icons_ignored: int = 0
 
 
 class MinimapEnemyDotsDetector:
@@ -61,6 +63,8 @@ class MinimapEnemyDotsDetector:
         bands = config.get("bands")
         if not isinstance(bands, list) or not bands:
             raise ValueError("bands must be a non-empty list")
+        self.min_area = self._integer(config, "min_area", 1)
+        self.max_area = self._integer(config, "max_area", self.min_area)
         self.bands: list[_Band] = []
         names: set[str] = set()
         for band in bands:
@@ -78,6 +82,10 @@ class MinimapEnemyDotsDetector:
                 hue_range=(hue[0], hue[1]),
                 saturation_min=self._integer(band, "saturation_min", 0, 255),
                 value_min=self._integer(band, "value_min", 0, 255),
+                icon_min_area=(
+                    self._integer(band, "icon_min_area", self.min_area + 1, self.max_area)
+                    if band.get("icon_min_area") is not None else None
+                ),
             ))
         engage_bands = config.get("engage_bands")
         if (
@@ -87,8 +95,6 @@ class MinimapEnemyDotsDetector:
         ):
             raise ValueError("engage_bands must be a non-empty list of band names")
         self.engage_bands = frozenset(engage_bands)
-        self.min_area = self._integer(config, "min_area", 1)
-        self.max_area = self._integer(config, "max_area", self.min_area)
         self.single_dot_area = self._integer(config, "single_dot_area", 1)
         self.bearing_radius_px = self._integer(config, "bearing_radius_px", 1)
         self.cluster_radius_px = self._integer(config, "cluster_radius_px", 1, self.bearing_radius_px)
@@ -140,6 +146,7 @@ class MinimapEnemyDotsDetector:
         hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
         blobs: list[DotBlob] = []
         by_band: dict[str, BandSummary] = {}
+        icons_ignored = 0
         for band in self.bands:
             lo, hi = band.hue_range
             ranges = ((lo, hi),) if lo <= hi else ((lo, 179), (0, hi))
@@ -155,6 +162,9 @@ class MinimapEnemyDotsDetector:
             for index in range(1, count):
                 area = int(stats[index, cv2.CC_STAT_AREA])
                 if self.min_area <= area <= self.max_area:
+                    if band.icon_min_area is not None and area >= band.icon_min_area:
+                        icons_ignored += 1
+                        continue
                     band_blobs.append(DotBlob(
                         dx=float(centroids[index][0] - self.center[0]),
                         dy=float(centroids[index][1] - self.center[1]),
@@ -184,6 +194,7 @@ class MinimapEnemyDotsDetector:
             nearest_cluster=summary.nearest_cluster,
             by_band=by_band,
             bearing_radius_px=self.bearing_radius_px,
+            icons_ignored=icons_ignored,
         )
 
     def _summarize(self, dots: list[DotBlob]) -> BandSummary:
