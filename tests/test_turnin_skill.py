@@ -26,7 +26,8 @@ class Rig:
     def __init__(self, *, verify: bool = False, latency: int = 2) -> None:
         self.commands = build_command_registry(load_buttons_config(CONFIG / "buttons.yaml"))
         config = load_turnin_config(CONFIG, "s09")
-        config = replace(config, walk=replace(config.walk, segments=TEST_WALK_SEGMENTS))
+        config = replace(config, walk=replace(config.walk, segments=TEST_WALK_SEGMENTS,
+                                              creep=replace(config.walk.creep, enabled=False)))
         config = replace(config, mount=replace(config.mount, enabled=False))
         if verify:
             from d4_bot.map_config import load_map_config
@@ -348,3 +349,37 @@ def test_required_config_sections(tmp_path: Path, section: str) -> None:
     (tmp_path / "turnin.yaml").write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError, match=section):
         load_turnin_config(tmp_path, "s09")
+
+
+def test_creep_exhaustion_is_terminal_without_pressing_a() -> None:
+    rig = Rig()
+    walk_config = rig.config.walk
+    rig.skill._config = replace(rig.config, walk=replace(
+        walk_config, creep=replace(walk_config.creep, enabled=True),
+    ))
+    rig.arrived()
+    for frame, timestamp in ((5, 3.21), (7, 4.42), (9, 5.63), (11, 6.74)):
+        rig.tick(frame, timestamp)
+    assert rig.skill.creep_step_count == 1
+    neutral = rig.tick(30, 9.74)
+    assert neutral is not None and neutral.payload == {"move_x": 0, "move_y": 0, "move_duration": 400}
+    assert rig.skill.outcome is None
+    rig.tick(31, 9.75)
+    assert rig.skill.outcome == "crow_not_reached" and rig.skill.reason == "walk"
+    assert rig.skill.state == TurnInState.TERMINAL
+    assert rig.tick(32, 9.8, label=True) is None
+    assert all("button_1" not in action.payload for action in rig.actions)
+
+
+def test_session_timeout_neutralizes_creep() -> None:
+    rig = Rig()
+    walk_config = rig.config.walk
+    rig.skill._config = replace(rig.config, walk=replace(
+        walk_config, creep=replace(walk_config.creep, enabled=True),
+    ))
+    rig.arrived()
+    for frame, timestamp in ((5, 3.21), (7, 4.42), (9, 5.63), (11, 6.74)):
+        rig.tick(frame, timestamp)
+    action = rig.tick(12, 90)
+    assert rig.skill.outcome == "timeout"
+    assert action is not None and action.payload == {"move_x": 0, "move_y": 0, "move_duration": 400}

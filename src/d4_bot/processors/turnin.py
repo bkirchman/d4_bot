@@ -72,6 +72,10 @@ class TurnInSkill:
     def reason(self) -> str | None:
         return self._reason
 
+    @property
+    def creep_step_count(self) -> int:
+        return self._walk.creep_step_count
+
     def _finish(self, outcome: str) -> None:
         self._reason = self._state.value
         self._outcome = outcome
@@ -90,7 +94,7 @@ class TurnInSkill:
         if self._start is None:
             self._start = frame.timestamp
         if frame.timestamp - self._start >= self._config.session_max_seconds:
-            walking = self._state == TurnInState.WALK and self._walk.phase == "walk"
+            walking = self._state == TurnInState.WALK and self._walk.phase in ("walk", "creep")
             self._finish("timeout")
             if walking:
                 return Action(frame.frame_id, frame.timestamp, {
@@ -140,6 +144,8 @@ class TurnInSkill:
                 return action
             if action == "not_found":
                 self._finish("prompt_not_found")
+            elif action == "creep_exhausted":
+                self._finish("crow_not_reached")
             elif action == "arrived":
                 self._state = TurnInState.INTERACT
             return None

@@ -20,7 +20,8 @@ CONFIG = ROOT / "configs"
 
 
 def config():
-    return replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"), segments=TEST_WALK_SEGMENTS)
+    cfg = load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml")
+    return replace(cfg, segments=TEST_WALK_SEGMENTS, creep=replace(cfg.creep, enabled=False))
 
 
 def test_shipped_turnin_config_walk_segments_validate() -> None:
@@ -234,3 +235,156 @@ def test_nonmonotonic_timestamp_rejected() -> None:
     _, walk = next_walk_action(state(0, 5), WalkState(), config(), 0)
     with pytest.raises(ValueError, match="timestamp"):
         next_walk_action(state(1, 4), walk, config(), 0)
+
+
+def creep_config():
+    cfg = config()
+    return replace(cfg, creep=replace(cfg.creep, enabled=True))
+
+
+def start_creep():
+    cfg = creep_config()
+    walk = WalkState()
+    for frame, timestamp in ((0, 0), (10, 3), (20, 4.2), (30, 5.4)):
+        _, walk = next_walk_action(state(frame, timestamp), walk, cfg, 3)
+    action, walk = next_walk_action(state(40, 6.5), walk, cfg, 3)
+    return cfg, action, walk
+
+
+def test_creep_starts_after_last_segment_with_one_burst() -> None:
+    cfg, action, walk = start_creep()
+    assert isinstance(action, Action)
+    assert action.payload == {"move_x": -98, "move_y": -17, "move_duration": 100}
+    assert walk.phase == "creep" and walk.creep_step_count == 1
+    for frame, timestamp in ((41, 6.55), (42, 6.7), (43, 6.84)):
+        action, walk = next_walk_action(state(frame, timestamp), walk, cfg, 3)
+        assert action is None and walk.creep_step_count == 1
+    action, walk = next_walk_action(state(44, 6.85), walk, cfg, 3)
+    assert isinstance(action, Action) and action.payload["move_duration"] == 100
+    assert walk.creep_step_count == 2
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_creep_arrives_on_fresh_read_in_first_or_later_window(later: bool) -> None:
+    cfg, _, walk = start_creep()
+    if later:
+        _, walk = next_walk_action(state(50, 6.85), walk, cfg, 3)
+        frame, timestamp = 53, 6.9
+    else:
+        frame, timestamp = 43, 6.55
+    action, walk = next_walk_action(state(frame, timestamp, frame), walk, cfg, 3)
+    assert isinstance(action, Action) and action.payload == {
+        "move_x": 0, "move_y": 0, "move_duration": cfg.neutral_duration_ms,
+    }
+    assert walk.phase == "arrived"
+    assert next_walk_action(state(frame + 1, timestamp + 0.1), walk, cfg, 3)[0] == "arrived"
+
+
+def test_creep_ignores_stale_read_and_waits_for_latency() -> None:
+    cfg, _, walk = start_creep()
+    action, walk = next_walk_action(state(42, 6.9, 42), walk, cfg, 3)
+    assert action is None and walk.creep_step_count == 1
+    action, walk = next_walk_action(state(43, 6.91, 42), walk, cfg, 3)
+    assert isinstance(action, Action) and walk.creep_step_count == 2
+    action, walk = next_walk_action(state(46, 7.0, 45), walk, cfg, 3)
+    assert action is None and walk.phase == "creep"
+
+
+def test_creep_exhausted_neutral_precedes_terminal_value() -> None:
+    cfg, _, walk = start_creep()
+    action, walk = next_walk_action(state(100, 9.5), walk, cfg, 3)
+    assert isinstance(action, Action) and action.payload == {
+        "move_x": 0, "move_y": 0, "move_duration": cfg.neutral_duration_ms,
+    }
+    assert walk.phase == "creep_exhausted"
+    assert next_walk_action(state(101, 9.6, 101), walk, cfg, 3)[0] == "creep_exhausted"
+
+
+def test_creep_cap_rejects_late_label_but_accepts_label_before_cap() -> None:
+    cfg, _, walk = start_creep()
+    before, before_state = next_walk_action(state(100, 9.49, 100), walk, cfg, 3)
+    assert isinstance(before, Action) and before_state.phase == "arrived"
+    at_cap, capped = next_walk_action(state(100, 9.5, 100), walk, cfg, 3)
+    assert isinstance(at_cap, Action) and capped.phase == "creep_exhausted"
+    assert next_walk_action(state(101, 9.51), capped, cfg, 3)[0] == "creep_exhausted"
+
+
+@pytest.mark.parametrize("fps", [30, 60])
+def test_creep_fps_independent_windows_and_cap(fps: int) -> None:
+    cfg = replace(creep_config(), settle_seconds=0)
+    cfg = replace(cfg, segments=(replace(cfg.segments[0], seconds=0.1),))
+    walk = WalkState()
+    bursts = []
+    neutral = []
+    for frame in range(fps * 5):
+        action, walk = next_walk_action(state(frame, frame / fps), walk, cfg, 3)
+        if isinstance(action, Action):
+            if action.payload["move_duration"] == cfg.creep.burst_ms:
+                bursts.append(frame / fps)
+            elif action.payload["move_x"] == action.payload["move_y"] == 0:
+                neutral.append(frame / fps)
+        if action == "creep_exhausted":
+            break
+    assert action == "creep_exhausted"
+    assert len(bursts) == 9
+    assert all(0.35 - 1e-9 <= b - a <= 0.35 + 1 / fps + 1e-9 for a, b in zip(bursts, bursts[1:]))
+    assert neutral == [pytest.approx(3.1)]
+    assert walk.creep_step_count == 9
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("enabled", 1), ("enabled", None), ("heading_deg", -181), ("heading_deg", 181),
+    ("heading_deg", True), ("heading_deg", float("nan")), ("heading_deg", float("inf")),
+    ("burst_ms", 0), ("burst_ms", 2147483648), ("burst_ms", True), ("burst_ms", 100.0),
+    ("observe_seconds", 0), ("observe_seconds", -1), ("observe_seconds", True),
+    ("observe_seconds", float("nan")), ("observe_seconds", float("inf")),
+    ("max_seconds", 0), ("max_seconds", -1), ("max_seconds", True),
+    ("max_seconds", float("nan")), ("max_seconds", float("inf")),
+])
+def test_invalid_creep_config(tmp_path: Path, key: str, value: object) -> None:
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    data["walk"]["creep"][key] = value
+    path = tmp_path / "turnin.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_walk_config(path, CONFIG / "buttons.yaml")
+
+
+@pytest.mark.parametrize("key", ["enabled", "heading_deg", "burst_ms", "observe_seconds", "max_seconds"])
+def test_required_creep_config_keys(tmp_path: Path, key: str) -> None:
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    del data["walk"]["creep"][key]
+    path = tmp_path / "turnin.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        load_walk_config(path, CONFIG / "buttons.yaml")
+
+
+@pytest.mark.parametrize("value", [None, [], False])
+def test_creep_config_requires_mapping(tmp_path: Path, value: object) -> None:
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    data["walk"]["creep"] = value
+    path = tmp_path / "turnin.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="creep"):
+        load_walk_config(path, CONFIG / "buttons.yaml")
+
+
+def test_creep_config_block_is_required(tmp_path: Path) -> None:
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    del data["walk"]["creep"]
+    path = tmp_path / "turnin.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="creep"):
+        load_walk_config(path, CONFIG / "buttons.yaml")
+
+
+def test_creep_config_accepts_boundaries(tmp_path: Path) -> None:
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    path = tmp_path / "turnin.yaml"
+    for heading in (-180, 180):
+        for duration in (1, 2147483647):
+            data["walk"]["creep"].update(heading_deg=heading, burst_ms=duration)
+            path.write_text(yaml.safe_dump(data), encoding="utf-8")
+            creep = load_walk_config(path, CONFIG / "buttons.yaml").creep
+            assert creep.heading_deg == heading and creep.burst_ms == duration

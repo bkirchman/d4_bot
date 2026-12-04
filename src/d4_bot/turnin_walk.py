@@ -19,6 +19,15 @@ class WalkSegment:
 
 
 @dataclass(frozen=True, slots=True)
+class CreepConfig:
+    enabled: bool
+    heading_deg: float
+    burst_ms: int
+    observe_seconds: float
+    max_seconds: float
+
+
+@dataclass(frozen=True, slots=True)
 class WalkConfig:
     segments: tuple[WalkSegment, ...]
     extra_seconds: float
@@ -27,6 +36,7 @@ class WalkConfig:
     neutral_duration_ms: int
     burst_ms: int
     resend_seconds: float
+    creep: CreepConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +47,9 @@ class WalkState:
     arrival_start_frame_id: int | None = None
     last_command_frame_id: int | None = None
     last_issue_timestamp: float | None = None
-    phase: Literal["settle", "walk", "extra", "arrived", "not_found"] = "settle"
+    creep_start_timestamp: float | None = None
+    creep_step_count: int = 0
+    phase: Literal["settle", "walk", "creep", "extra", "arrived", "not_found", "creep_exhausted"] = "settle"
 
 
 def _number(config: dict[str, Any], key: str, *, minimum: float, inclusive: bool = True) -> float:
@@ -84,9 +96,28 @@ def load_walk_config(path: str | Path, buttons_path: str | Path) -> WalkConfig:
     resend_seconds = _number(walk, "resend_seconds", minimum=0, inclusive=False)
     if resend_seconds >= burst_ms / 1000:
         raise ValueError("resend_seconds must be less than burst_ms / 1000")
+    creep = walk.get("creep")
+    if not isinstance(creep, dict):
+        raise ValueError("creep must be a mapping")
+    enabled = creep.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError("creep enabled must be a bool")
+    heading = _number(creep, "heading_deg", minimum=-180)
+    if heading > 180:
+        raise ValueError("creep heading_deg must be between -180 and 180")
+    creep_burst_ms = creep.get("burst_ms")
+    if (isinstance(creep_burst_ms, bool) or not isinstance(creep_burst_ms, int)
+            or not 1 <= creep_burst_ms <= 2147483647):
+        raise ValueError("creep burst_ms must be a positive integer in controller millisecond range")
+    creep_config = CreepConfig(
+        enabled, heading, creep_burst_ms,
+        _number(creep, "observe_seconds", minimum=0, inclusive=False),
+        _number(creep, "max_seconds", minimum=0, inclusive=False),
+    )
     return WalkConfig(
         tuple(segments), _number(walk, "extra_seconds", minimum=0),
         _number(walk, "settle_seconds", minimum=0), magnitude, duration, burst_ms, resend_seconds,
+        creep_config,
     )
 
 
@@ -98,18 +129,27 @@ def _neutral(state: GameState, config: WalkConfig) -> Action:
 
 def next_walk_action(
     state: GameState, walk_state: WalkState, config: WalkConfig, latency_frames: int,
-) -> tuple[Action | None | Literal["arrived", "not_found"], WalkState]:
+) -> tuple[Action | None | Literal["arrived", "not_found", "creep_exhausted"], WalkState]:
     if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
         raise ValueError("latency_frames must be a non-negative integer")
     if not math.isfinite(state.timestamp):
         raise ValueError("frame timestamp must be finite")
-    if walk_state.phase in ("arrived", "not_found"):
+    if walk_state.phase in ("arrived", "not_found", "creep_exhausted"):
         return walk_state.phase, walk_state
     if walk_state.arrival_start_timestamp is None:
         walk_state = replace(walk_state, arrival_start_timestamp=state.timestamp, arrival_start_frame_id=state.frame_id)
     assert walk_state.arrival_start_timestamp is not None and walk_state.arrival_start_frame_id is not None
     if state.timestamp < walk_state.arrival_start_timestamp:
         raise ValueError("frame timestamp precedes arrival")
+
+    if walk_state.phase == "creep":
+        assert walk_state.creep_start_timestamp is not None
+        if state.timestamp < walk_state.creep_start_timestamp:
+            raise ValueError("frame timestamp precedes creep start")
+        if state.timestamp - walk_state.creep_start_timestamp >= config.creep.max_seconds:
+            return _neutral(state, config), replace(
+                walk_state, phase="creep_exhausted", last_command_frame_id=state.frame_id,
+            )
 
     read = state.interact_label
     read_id = state.interact_label_frame_id
@@ -151,8 +191,29 @@ def next_walk_action(
                     state.timestamp if walk_state.segment_start_timestamp is None else walk_state.segment_start_timestamp
                 ), last_command_frame_id=state.frame_id, last_issue_timestamp=state.timestamp,
             )
-        return _neutral(state, config), replace(
-            walk_state, phase="extra", segment_start_timestamp=state.timestamp, last_command_frame_id=state.frame_id,
+        if not config.creep.enabled:
+            return _neutral(state, config), replace(
+                walk_state, phase="extra", segment_start_timestamp=state.timestamp,
+                last_command_frame_id=state.frame_id,
+            )
+        walk_state = replace(walk_state, phase="creep", creep_start_timestamp=state.timestamp)
+    if walk_state.phase == "creep":
+        if walk_state.creep_step_count:
+            assert walk_state.last_issue_timestamp is not None and walk_state.last_command_frame_id is not None
+            if state.timestamp < walk_state.last_issue_timestamp:
+                raise ValueError("frame timestamp precedes creep step")
+            if (state.timestamp - walk_state.last_issue_timestamp < config.creep.observe_seconds - 1e-9
+                    or state.frame_id < walk_state.last_command_frame_id + latency_frames):
+                return None, walk_state
+        angle = math.radians(config.creep.heading_deg)
+        payload = {
+            "move_x": round(math.cos(angle) * config.stick_magnitude),
+            "move_y": round(math.sin(angle) * config.stick_magnitude),
+            "move_duration": config.creep.burst_ms,
+        }
+        return Action(state.frame_id, state.timestamp, payload), replace(
+            walk_state, creep_step_count=walk_state.creep_step_count + 1,
+            last_command_frame_id=state.frame_id, last_issue_timestamp=state.timestamp,
         )
     assert walk_state.phase == "extra" and walk_state.segment_start_timestamp is not None
     if state.timestamp < walk_state.segment_start_timestamp:

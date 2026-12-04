@@ -195,3 +195,30 @@ def test_recording_writes_frames_and_actions(
         "frame_00000000.jpg", "frame_00000001.jpg",
     ]
     assert closed == ["capture"]
+
+
+def test_creep_exhaustion_exit_code_and_verbose_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
+
+    class Skill:
+        state = TurnInState.WALK
+        reason = "walk"
+        verify_note = None
+        creep_step_count = 2
+
+        def __init__(self, *args):
+            self.outcome = None
+
+        def step(self, frame, state, services):
+            if frame.frame_id > 0:
+                self.outcome = "crow_not_reached"
+                self.state = TurnInState.TERMINAL
+                return None
+            return Action(frame.frame_id, frame.timestamp, {
+                "move_x": -98, "move_y": -17, "move_duration": 100,
+            })
+
+    monkeypatch.setattr(runner, "TurnInSkill", Skill)
+    assert runner.main(["--config-dir", str(directory), "--start-delay", "0", "--verbose"], deps=deps) == 5
+    assert "creep_steps=2" in stdout.getvalue()
+    assert "TURNIN outcome=crow_not_reached reason=walk" in stdout.getvalue()

@@ -12,6 +12,13 @@ walk:
   resend_seconds: 0.1
   steering_command: move_nav_burst
   stick_magnitude: 100
+  # PLACEHOLDER: tune all creep values from recordings.
+  creep:
+    enabled: true
+    heading_deg: -170 # left, slightly up (y down: 180 left, -90 up)
+    burst_ms: 100 # one short packet per step; not resent
+    observe_seconds: 0.35 # neutral wait; cover latency_frames and detector cadence
+    max_seconds: 3.0 # whole creep phase cap
 mount:
   enabled: true
   command: mount_horse
