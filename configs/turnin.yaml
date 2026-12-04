@@ -8,3 +8,12 @@ walk:
   settle_seconds: 3.0
   steering_command: move_nav_burst
   stick_magnitude: 100
+timeouts:
+  interact_wait_seconds: 4.0 # PLACEHOLDER
+  dialog_open_seconds: 4.0 # PLACEHOLDER
+  reward_total_seconds: 12.0 # PLACEHOLDER
+  close_wait_seconds: 3.0 # PLACEHOLDER
+  session_max_seconds: 90.0 # PLACEHOLDER
+verify:
+  favors_check: false
+  favors_max_after: 2 # PLACEHOLDER

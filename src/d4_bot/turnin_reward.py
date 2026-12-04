@@ -6,6 +6,7 @@ from typing import Literal, Sequence
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors.reward_dialog import RewardKind
 from d4_bot.state import GameState
+from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action
 
 
@@ -28,6 +29,7 @@ def steps_to_row(highlighted_row: int, target_row: int) -> int:
 
 def next_reward_action(
     state: GameState, latency_frames: int, last_press_frame_id: int | None,
+    *, commands: CommandRegistry | None = None,
 ) -> Action | None | Literal["done"]:
     if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
         raise ValueError("latency_frames must be a non-negative integer")
@@ -50,6 +52,7 @@ def next_reward_action(
         return None
     steps = steps_to_row(result.highlighted_row, choose_row(result.rows))
     command = "menu_down" if steps > 0 else "menu_up" if steps < 0 else "press_a"
-    buttons_path = Path(__file__).resolve().parents[2] / "configs" / "buttons.yaml"
-    registry = build_command_registry(load_buttons_config(buttons_path))
-    return Action(state.frame_id, state.timestamp, registry.get(command)())
+    if commands is None:
+        buttons_path = Path(__file__).resolve().parents[2] / "configs" / "buttons.yaml"
+        commands = build_command_registry(load_buttons_config(buttons_path))
+    return Action(state.frame_id, state.timestamp, commands.get(command)())
