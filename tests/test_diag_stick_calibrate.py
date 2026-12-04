@@ -6,6 +6,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 
@@ -104,9 +105,9 @@ def test_frame_timestamps_and_latency_select_hold_window(
     args = diag.parse_args(["--hold-seconds", "1.5", "--rest-seconds", "0"])
     windows: list[tuple[float, float]] = []
 
-    def measure(heading: int, payload: dict[str, int], first: tuple | None, last: tuple | None) -> diag.Measurement:
-        assert first is not None and last is not None
-        windows.append((first[0], last[0]))
+    def measure(heading: int, payload: dict[str, int], samples: list[tuple]) -> diag.Measurement:
+        assert len(samples) >= 2
+        windows.append((samples[0][0], samples[-1][0]))
         return result()
 
     monkeypatch.setattr(diag, "measure", measure)
@@ -115,11 +116,31 @@ def test_frame_timestamps_and_latency_select_hold_window(
     assert windows[0][1] == pytest.approx(1.5 - 1 / fps)
 
 
+@pytest.mark.parametrize("fps", [10, 20, 40, 60])
+def test_step_samples_follow_timestamps_not_frame_count(monkeypatch: pytest.MonkeyPatch, fps: int) -> None:
+    capture, output = FakeCapture(fps=fps, latency=0), FakeOutput()
+    timestamps: list[list[float]] = []
+
+    def measure(heading: int, payload: dict[str, int], samples: list[tuple]) -> diag.Measurement:
+        timestamps.append([sample[0] for sample in samples])
+        return result()
+
+    monkeypatch.setattr(diag, "measure", measure)
+    diag.run_capture(capture, output, (0, 0, 64, 64),
+                     diag.parse_args(["--rest-seconds", "0"]), deps_for(capture, output))
+    times = timestamps[0]
+    assert times[0] == pytest.approx(0.3)
+    assert times[-1] == pytest.approx(1.5 - 1 / fps)
+    for index, timestamp in enumerate(times[:-1]):
+        assert timestamp == pytest.approx(0.3 + index * 0.1)
+    assert times[-1] - times[-2] <= 0.1 + 1e-9
+
+
 def test_correlation_negates_map_shift_and_uses_timestamp_speed() -> None:
     texture = np.random.default_rng(9).integers(0, 256, (128, 128), dtype=np.uint8)
     shifted = np.roll(texture, (6, -8), axis=(0, 1))
     payload = diag.stick_payload(0, 100, 1.5)
-    measured = diag.measure(0, payload, (10.0, texture), (12.0, shifted))
+    measured = diag.measure(0, payload, [(10.0, texture), (12.0, shifted)])
     assert measured.dx == pytest.approx(8, abs=0.15)
     assert measured.dy == pytest.approx(-6, abs=0.15)
     assert measured.speed == pytest.approx(5, abs=0.1)
@@ -127,6 +148,87 @@ def test_correlation_negates_map_shift_and_uses_timestamp_speed() -> None:
     assert measured.angular_error == pytest.approx(-36.87, abs=1)
     assert measured.response is not None and measured.response >= diag.MIN_RESPONSE
     assert measured.reliable
+
+
+def test_chained_steps_recover_large_total_displacement() -> None:
+    texture = np.random.default_rng(99).integers(0, 256, (210, 290), dtype=np.uint8)
+    samples = [(i / 10, np.roll(texture, -3 * i, axis=1)) for i in range(13)]
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), samples)
+    assert measured.dx == pytest.approx(36, abs=1.5)
+    assert measured.dy == pytest.approx(0, abs=1.5)
+    assert measured.speed == pytest.approx(30, abs=1.5)
+    assert len(measured.step_responses) == 12
+    assert measured.reliable
+
+
+def test_static_border_and_center_do_not_dominate_chained_motion() -> None:
+    texture = np.random.default_rng(84).integers(118, 138, (210, 290), dtype=np.uint8)
+    samples = []
+    for i in range(13):
+        image = np.roll(texture, -3 * i, axis=1)
+        image[:12, :] = image[-12:, :] = 255
+        image[:, :12] = image[:, -12:] = 255
+        cv2.circle(image, (145, 105), 14, 255, -1)
+        samples.append((i / 10, image))
+    before = cv2.resize(samples[0][1], None, fx=2, fy=2).astype(np.float32)
+    after = cv2.resize(samples[-1][1], None, fx=2, fy=2).astype(np.float32)
+    (old_dx, _), _ = cv2.phaseCorrelate(before, after)
+    assert abs(old_dx / 2) < 1
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), samples)
+    assert measured.dx == pytest.approx(36, abs=1.5)
+    assert measured.dy == pytest.approx(0, abs=1.5)
+    assert measured.reliable
+
+
+@pytest.mark.parametrize(("responses", "reliable"), [
+    ([0.1, 0.7, 0.8], True),
+    ([0.1, 0.4, 0.8], False),
+    ([0.4, 0.6], True),
+])
+def test_median_step_response_gates_reliability(
+    monkeypatch: pytest.MonkeyPatch, responses: list[float], reliable: bool,
+) -> None:
+    values = iter(responses)
+    monkeypatch.setattr(diag.cv2, "phaseCorrelate", lambda *args: ((-6.0, 0.0), next(values)))
+    texture = np.random.default_rng(13).integers(0, 256, (128, 128), dtype=np.uint8)
+    samples = [(i / 10, texture) for i in range(len(responses) + 1)]
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), samples)
+    assert measured.step_responses == responses
+    assert measured.response == pytest.approx(float(np.median(responses)))
+    assert measured.reliable is reliable
+
+
+def test_speed_uses_step_path_length_not_net_displacement(monkeypatch: pytest.MonkeyPatch) -> None:
+    shifts = iter([((-6.0, 0.0), 0.9), ((6.0, 0.0), 0.9)])
+    monkeypatch.setattr(diag.cv2, "phaseCorrelate", lambda *args: next(shifts))
+    texture = np.random.default_rng(14).integers(0, 256, (128, 128), dtype=np.uint8)
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5),
+                            [(0.0, texture), (0.1, texture), (0.2, texture)])
+    assert measured.dx == pytest.approx(0)
+    assert measured.speed == pytest.approx(30)
+
+
+def test_invalid_step_timestamp_raises() -> None:
+    texture = np.ones((128, 128), dtype=np.uint8)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        diag.measure(0, diag.stick_payload(0, 100, 1.5), [(1.0, texture), (1.0, texture)])
+
+
+def test_mask_is_applied_before_and_after_upscaling(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[np.ndarray] = []
+
+    def correlate(before: np.ndarray, after: np.ndarray) -> tuple[tuple[float, float], float]:
+        captured.extend([before.copy(), after.copy()])
+        return (-6.0, 0.0), 0.9
+
+    monkeypatch.setattr(diag.cv2, "phaseCorrelate", correlate)
+    texture = np.random.default_rng(22).integers(50, 200, (128, 128), dtype=np.uint8)
+    diag.measure(0, diag.stick_payload(0, 100, 1.5), [(0.0, texture), (0.1, texture)])
+    for image in captured:
+        assert np.all(image[:24, :] == 0)
+        assert np.all(image[:, -24:] == 0)
+        assert np.all(image[128, 100:157] == 0)
+        assert np.any(image[70:100, 70:100] != 0)
 
 
 @pytest.mark.parametrize("fps", [10, 20, 40])
@@ -142,13 +244,13 @@ def test_measured_speed_is_independent_of_fps(fps: int) -> None:
 def test_low_response_is_unreliable() -> None:
     before = np.random.default_rng(1).integers(0, 256, (128, 128), dtype=np.uint8)
     after = np.random.default_rng(2).integers(0, 256, (128, 128), dtype=np.uint8)
-    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), (0, before), (1, after))
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), [(0, before), (1, after)])
     assert measured.response is not None and measured.response < diag.MIN_RESPONSE
     assert not measured.reliable
 
 
 def test_insufficient_samples_are_unreliable() -> None:
-    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), None, None)
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), [])
     assert not measured.reliable
     assert measured.speed is None
 
@@ -174,7 +276,7 @@ def test_verdict_logic(errors: list[float], expected: str) -> None:
 
 def test_blocked_flag_excludes_heading_from_verdict() -> None:
     texture = np.random.default_rng(12).integers(0, 256, (128, 128), dtype=np.uint8)
-    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), (0, texture), (1, texture.copy()))
+    measured = diag.measure(0, diag.stick_payload(0, 100, 1.5), [(0, texture), (1, texture.copy())])
     assert measured.blocked is True
     assert not measured.reliable
     summary = diag.summarize([result()] * 5 + [measured])
@@ -265,5 +367,9 @@ def test_full_synthetic_run_writes_json(tmp_path: Path) -> None:
     assert len(data["measurements"]) == 8
     assert data["latency_frames"] == capture.latency_frames
     assert data["measurements"][0]["dx"] > 0
+    assert len(data["measurements"][0]["step_responses"]) > 1
+    assert data["measurements"][0]["response"] == pytest.approx(
+        float(np.median(data["measurements"][0]["step_responses"]))
+    )
     assert data["summary"]["verdict"] in deps.stdout.getvalue()
     assert capture.closed and output.closed

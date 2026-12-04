@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import statistics
 import sys
 import time
 from contextlib import ExitStack
@@ -33,6 +34,9 @@ BLOCKED_SPEED = 2.0
 ROTATED_ERROR_DEGREES = 20.0
 MIXED_SPREAD_DEGREES = 25.0
 MIN_RELIABLE_HEADINGS = 6
+STEP_SECONDS = 0.1
+MASK_BORDER_PX = 12
+MASK_CENTER_RADIUS_PX = 14
 NEUTRAL_DURATION_MS = 1
 HEADINGS = tuple(range(0, 360, 45))
 
@@ -129,6 +133,7 @@ class Measurement:
     angular_error: float | None
     blocked: bool | None
     reliable: bool
+    step_responses: list[float] = field(default_factory=list)
 
 
 def _crop(frame: StampedFrame, roi: tuple[int, int, int, int]) -> np.ndarray:
@@ -145,25 +150,60 @@ def _crop(frame: StampedFrame, roi: tuple[int, int, int, int]) -> np.ndarray:
 
 
 def measure(
-    heading: int, payload: dict[str, int], first: tuple[float, np.ndarray] | None,
-    last: tuple[float, np.ndarray] | None,
+    heading: int, payload: dict[str, int], samples: Sequence[tuple[float, np.ndarray]],
 ) -> Measurement:
     empty = Measurement(heading, payload["move_x"], payload["move_y"],
                         None, None, None, None, None, None, None, False)
-    if first is None or last is None or last[0] <= first[0]:
+    if len(samples) < 2:
         return empty
-    before = cv2.resize(first[1], None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR).astype(np.float32)
-    after = cv2.resize(last[1], None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR).astype(np.float32)
-    (map_dx, map_dy), response = cv2.phaseCorrelate(before, after)
-    if not all(math.isfinite(value) for value in (map_dx, map_dy, response)):
-        return empty
-    dx, dy = -map_dx / 2.0, -map_dy / 2.0
-    speed = math.hypot(dx, dy) / (last[0] - first[0])
+    height, width = samples[0][1].shape
+    if width <= 2 * MASK_BORDER_PX or height <= 2 * MASK_BORDER_PX:
+        raise ValueError("minimap crop is too small for the correlation mask")
+    source_mask = np.ones((height, width), dtype=np.uint8)
+    source_mask[:MASK_BORDER_PX, :] = source_mask[-MASK_BORDER_PX:, :] = 0
+    source_mask[:, :MASK_BORDER_PX] = source_mask[:, -MASK_BORDER_PX:] = 0
+    cv2.circle(source_mask, (width // 2, height // 2), MASK_CENTER_RADIUS_PX, 0, -1)
+    mask = np.ones((height * 2, width * 2), dtype=np.uint8)
+    border = MASK_BORDER_PX * 2
+    mask[:border, :] = mask[-border:, :] = 0
+    mask[:, :border] = mask[:, -border:] = 0
+    cv2.circle(mask, (width, height), MASK_CENTER_RADIUS_PX * 2, 0, -1)
+    if not np.any(source_mask):
+        raise ValueError("minimap correlation mask has no usable pixels")
+    window = cv2.createHanningWindow((width * 2, height * 2), cv2.CV_32F)
+
+    def prepare(crop: np.ndarray) -> np.ndarray:
+        if crop.shape != (height, width):
+            raise ValueError("minimap crop dimensions changed during measurement")
+        image = crop.astype(np.float32)
+        mean = cv2.mean(image, mask=source_mask)[0]
+        image = (image - mean) * source_mask
+        image = cv2.resize(image, None, fx=2, fy=2, interpolation=cv2.INTER_LINEAR)
+        return image * window * mask
+
+    dx = dy = path_length = 0.0
+    responses: list[float] = []
+    before = prepare(samples[0][1])
+    for (prev_time, _), (timestamp, crop) in zip(samples, samples[1:]):
+        if not math.isfinite(prev_time) or not math.isfinite(timestamp) or timestamp <= prev_time:
+            raise ValueError("measurement timestamps must be finite and strictly increasing")
+        after = prepare(crop)
+        (map_dx, map_dy), response = cv2.phaseCorrelate(before, after)
+        if not all(math.isfinite(value) for value in (map_dx, map_dy, response)):
+            return empty
+        step_dx, step_dy = -map_dx / 2.0, -map_dy / 2.0
+        dx += step_dx
+        dy += step_dy
+        path_length += math.hypot(step_dx, step_dy)
+        responses.append(response)
+        before = after
+    response = statistics.median(responses)
+    speed = path_length / (samples[-1][0] - samples[0][0])
     measured_heading = math.degrees(math.atan2(dy, dx)) % 360.0
     blocked = speed < BLOCKED_SPEED
     return Measurement(heading, payload["move_x"], payload["move_y"], dx, dy, measured_heading,
                        speed, response, angular_error(measured_heading, heading), blocked,
-                       response >= MIN_RESPONSE and not blocked)
+                       response >= MIN_RESPONSE and not blocked, responses)
 
 
 def summarize(results: Sequence[Measurement]) -> dict[str, float | int | str | None]:
@@ -252,26 +292,27 @@ def run_capture(
             last_action_frame = frame
             start = frame.timestamp
             count = 0
-            samples = 0
-            first = last = None
+            samples: list[tuple[float, np.ndarray]] = []
+            last_sample: tuple[float, np.ndarray] | None = None
             while frame.timestamp - start < args.hold_seconds:
                 if count >= capture.latency_frames and frame.timestamp - start >= SETTLE_SECONDS:
                     sample = (frame.timestamp, _crop(frame, roi))
-                    samples += 1
-                    if first is None:
-                        first = sample
-                    last = sample
+                    last_sample = sample
+                    if not samples or frame.timestamp - samples[-1][0] >= STEP_SECONDS - 1e-9:
+                        samples.append(sample)
                 count += 1
                 frame = reader.read()
+            if last_sample is not None and last_sample[0] != samples[-1][0]:
+                samples.append(last_sample)
             output.execute(neutral(frame))
             last_action_frame = frame
             rest_start = frame.timestamp
-            result = measure(heading, payload, first, last)
+            result = measure(heading, payload, samples)
             results.append(result)
             _print_result(result, deps.stdout)
             if args.verbose:
-                print(f"  hold samples={samples} "
-                      f"measurement_window={None if first is None or last is None else last[0] - first[0]}",
+                print(f"  hold samples={len(samples)} "
+                      f"measurement_window={None if len(samples) < 2 else samples[-1][0] - samples[0][0]}",
                       file=deps.stdout)
             while frame.timestamp - rest_start < args.rest_seconds:
                 frame = reader.read()
