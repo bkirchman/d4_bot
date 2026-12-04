@@ -28,6 +28,7 @@ from .screen_mode import CadencedScreenModeDetector
 from .segment_bar import SegmentBarDetector
 from .bar_fill import BarFillDetector
 from .reward_dialog import RewardDialogDetector
+from .interact_label import InteractLabelDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog",
+    "segment_bar", "bar_fill", "reward_dialog", "interact_label",
 )
 
 
@@ -94,6 +95,10 @@ def build_detectors(
 
         if detector_type == "reward_dialog":
             detectors[detector_name] = RewardDialogDetector(cfg, rois, config_dir.parent)
+            continue
+
+        if detector_type == "interact_label":
+            detectors[detector_name] = InteractLabelDetector(cfg, rois, config_dir.parent)
             continue
 
         if detector_type in ("segment_bar", "bar_fill"):
@@ -226,6 +231,8 @@ def build_detector_registry(
 
             registry.register(name, segment_present)
         elif isinstance(detector, RewardDialogDetector):
+            registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
+        elif isinstance(detector, InteractLabelDetector):
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)

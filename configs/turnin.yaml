@@ -1,0 +1,10 @@
+walk:
+  # PLACEHOLDERS from W3 odometry, tuned by the first live run.
+  segments:
+    - {heading_deg: 150, seconds: 1.2}
+    - {heading_deg: 180, seconds: 1.2}
+    - {heading_deg: -155, seconds: 1.1}
+  extra_seconds: 2.0
+  settle_seconds: 3.0
+  steering_command: move_nav_burst
+  stick_magnitude: 100

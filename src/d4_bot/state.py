@@ -8,6 +8,7 @@ from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
+from d4_bot.detectors.interact_label import InteractLabelResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -57,6 +58,8 @@ class GameState:
     target_bar_fill_frame_id: int | None = None
     reward_dialog: RewardDialogResult | None = None
     reward_dialog_frame_id: int | None = None
+    interact_label: InteractLabelResult | None = None
+    interact_label_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -258,6 +261,11 @@ class GameStateUpdater:
             raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
         reward_dialog_frame_id = reward_dialog.frame_id if reward_dialog is not None else None
 
+        interact_label = detector_results.get("interact_label")
+        if interact_label is not None and not isinstance(interact_label, InteractLabelResult):
+            raise TypeError("Detector 'interact_label' must return InteractLabelResult or None")
+        interact_label_frame_id = interact_label.frame_id if interact_label is not None else None
+
         if (
             health_fill_frame_id is None
             or screen_mode_frame_id is None
@@ -320,4 +328,6 @@ class GameStateUpdater:
             whisper_silenced_frame_id=whisper_silenced_frame_id,
             reward_dialog=reward_dialog,
             reward_dialog_frame_id=reward_dialog_frame_id,
+            interact_label=interact_label,
+            interact_label_frame_id=interact_label_frame_id,
         )

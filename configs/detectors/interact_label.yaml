@@ -1,0 +1,13 @@
+type: interact_label
+roi: interact_label_search # measured on f1400
+title:
+  template: configs/templates/interact_label/title.png
+  crop: [820, 122, 175, 28] # measured on f1400
+  threshold: 0.80 # placeholder, measured on f1400
+prompt:
+  template: configs/templates/interact_label/prompt.png
+  crop: [850, 157, 116, 29] # measured on f1400
+  threshold: 0.80 # placeholder, measured on f1400
+prompt_offset: [30, 35] # measured on f1400, relative to title
+offset_tolerance: [8, 8] # placeholder, measured relative to f1400
+cadence: 3 # measured on f1400; capture cadence
