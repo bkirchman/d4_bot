@@ -14,4 +14,4 @@ skill_bar: [355, 982, 370, 52]
 whisper_popup_search: [0, 400, 900, 400] # WHISPER SILENCED popup, left side mid-screen (W2 2026-12-02)
 reward_title: [780, 280, 360, 32] # measured on wl_w3_tree_turnin frame 00001700
 reward_footer: [840, 760, 270, 55] # measured on wl_w3_tree_turnin frame 00001700
-interact_label_search: [600, 60, 800, 300] # measured on wl_w3_tree_turnin f1400
+interact_label_search: [500, 60, 1000, 420] # includes turnin_walk_16 f1032

@@ -12,7 +12,7 @@ from d4_bot.detectors.interact_label import InteractLabelDetector, InteractLabel
 from d4_bot.state import GameState
 from d4_bot.turnin_walk import WalkState, load_walk_config, next_walk_action
 from framework.interfaces import Action, StampedFrame
-from turnin_test_helpers import TEST_WALK_SEGMENTS, use_test_walk_segments
+from turnin_test_helpers import TEST_CREEP_CONFIG, TEST_WALK_SEGMENTS, use_test_walk_segments
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -239,7 +239,7 @@ def test_nonmonotonic_timestamp_rejected() -> None:
 
 def creep_config():
     cfg = config()
-    return replace(cfg, creep=replace(cfg.creep, enabled=True))
+    return replace(cfg, creep=TEST_CREEP_CONFIG)
 
 
 def start_creep():

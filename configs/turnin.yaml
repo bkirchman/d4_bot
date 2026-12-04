@@ -7,9 +7,13 @@ walk:
   # stop short: left 1.2 s (~70 px from the mounted start) plus 0.08 s up (~10 px).
   # walk_13 (left 1.2 s): icon x 77, too short; 1.55 s gave 106, too far (target 94.7), so interpolate: left 1.4 s. The up leg is a single 200 ms burst minimum (~20-25 px).
   # walk_14 (left 1.4 s + up 0.08 s): icon x 80.5, too short. The up burst cuts the left coast (~25 px) that the no-up runs 10/11 had (x 106). With the up leg, ~51 px/s: need +14 px, so left 1.65 s.
-  # WL-4E: the coarse route now ends SHORT of the Crow (left 1.2 s, no up leg: icon x~77 with the cut); the closed-loop creep (WL-4E) closes the last ~18 px.
+  # On-foot route again (mount disabled below: mounting pushes ~37 px and coasts ~25 px, which a closed-loop creep does not need). Coarse legs end SHORT of the
+  # Crow: walk_06b (left 1.0, down 0.8, left 2.0, no up) ended icon (90.2,-16.1) from the arrival (-10,17) at ~32 px/s, target (94.7,-8.4); left 1.8 s ends ~6 px
+  # shorter. The creep (heading -141 = 0.8 up per left from ~(84,-16)) closes the rest on the fresh label read.
   segments:
-    - {heading_deg: 180, seconds: 1.2}
+    - {heading_deg: 180, seconds: 1.0}
+    - {heading_deg: 90, seconds: 0.8}
+    - {heading_deg: 180, seconds: 1.8}
   extra_seconds: 2.0
   settle_seconds: 3.0
   burst_ms: 200
@@ -19,12 +23,12 @@ walk:
   # PLACEHOLDER: tune all creep values from recordings.
   creep:
     enabled: true
-    heading_deg: -170 # left, slightly up (y down: 180 left, -90 up)
+    heading_deg: -141 # left and up, ~0.8 up per left (y down: 180 left, -90 up)
     burst_ms: 100 # one short packet per step; not resent
     observe_seconds: 0.35 # neutral wait; cover latency_frames and detector cadence
     max_seconds: 3.0 # whole creep phase cap
 mount:
-  enabled: true
+  enabled: false
   command: mount_horse
   confirm_seconds: 3.0 # PLACEHOLDER: from the press until a fresh read shows mounted
   retry_presses: 1 # PLACEHOLDER: extra presses allowed if not mounted after confirm_seconds

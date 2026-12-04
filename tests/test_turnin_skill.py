@@ -15,7 +15,7 @@ from d4_bot.survival import SurvivalReflex
 from d4_bot.town_config import TownConfig
 from d4_bot.turnin_config import load_turnin_config
 from framework.interfaces import Action, StampedFrame
-from turnin_test_helpers import TEST_WALK_SEGMENTS, use_test_walk_segments
+from turnin_test_helpers import TEST_CREEP_CONFIG, TEST_WALK_SEGMENTS, use_test_walk_segments
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -355,7 +355,7 @@ def test_creep_exhaustion_is_terminal_without_pressing_a() -> None:
     rig = Rig()
     walk_config = rig.config.walk
     rig.skill._config = replace(rig.config, walk=replace(
-        walk_config, creep=replace(walk_config.creep, enabled=True),
+        walk_config, creep=TEST_CREEP_CONFIG,
     ))
     rig.arrived()
     for frame, timestamp in ((5, 3.21), (7, 4.42), (9, 5.63), (11, 6.74)):

@@ -29,14 +29,17 @@ class InteractLabelDetector:
             raise ValueError("roi must reference a known ROI")
         self.roi = RewardDialogDetector._roi(rois[roi_name], "roi")
         self.title, self.title_threshold = self._template(config, "title", root)
-        self.prompt, self.prompt_threshold = self._template(config, "prompt", root)
+        self.glyph, self.glyph_threshold = self._template(config, "glyph", root)
+        self.glyph_mask = self._green_mask(self.glyph)
+        if not np.any(self.glyph_mask):
+            raise ValueError("glyph template must contain green pixels")
         self.offset = self._pair(config, "prompt_offset", nonnegative=False)
         self.tolerance = self._pair(config, "offset_tolerance", nonnegative=True)
         if self.tolerance[0] >= self.roi[2] or self.tolerance[1] >= self.roi[3]:
             raise ValueError("offset_tolerance must fit within roi")
         title_crop = config["title"]["crop"]
-        prompt_crop = config["prompt"]["crop"]
-        if any(abs(prompt_crop[i] - title_crop[i] - self.offset[i]) > self.tolerance[i] for i in (0, 1)):
+        glyph_crop = config["glyph"]["crop"]
+        if any(abs(glyph_crop[i] - title_crop[i] - self.offset[i]) > self.tolerance[i] for i in (0, 1)):
             raise ValueError("prompt_offset and offset_tolerance must include the template crop positions")
         self._cadenced = CadencedDetector(
             self._measure, RewardDialogDetector._integer(config, "cadence", 1),
@@ -67,13 +70,18 @@ class InteractLabelDetector:
             raise ValueError(f"{key} template could not be loaded or has incorrect dimensions: {path}")
         return template, RewardDialogDetector._fraction(spec, "threshold")
 
+    @staticmethod
+    def _green_mask(image: Any) -> Any:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        return cv2.inRange(hsv, (35, 60, 60), (95, 255, 255))
+
     def _measure(self, image: Any) -> tuple[bool, int | None, int | None, float]:
         x, y, width, height = self.roi
         if y + height > image.shape[0] or x + width > image.shape[1]:
             raise ValueError("interact label ROI must fit within the frame")
         region = image[y:y + height, x:x + width]
         titles = cv2.matchTemplate(region, self.title, cv2.TM_CCOEFF_NORMED)
-        prompts = cv2.matchTemplate(region, self.prompt, cv2.TM_CCOEFF_NORMED)
+        glyphs = 1.0 - cv2.matchTemplate(self._green_mask(region), self.glyph_mask, cv2.TM_SQDIFF_NORMED)
         _, _, _, best_title = cv2.minMaxLoc(titles)
         candidates = np.argwhere(titles >= self.title_threshold)
         if not len(candidates):
@@ -81,19 +89,19 @@ class InteractLabelDetector:
         best_score = 0.0
         best_position: tuple[int, int, float] | None = None
         for ty, tx in candidates:
-            px, py = int(tx) + self.offset[0], int(ty) + self.offset[1]
-            left = max(0, px - self.tolerance[0])
-            top = max(0, py - self.tolerance[1])
-            right = min(prompts.shape[1], px + self.tolerance[0] + 1)
-            bottom = min(prompts.shape[0], py + self.tolerance[1] + 1)
-            if left >= right or top >= bottom:
+            gx, gy = int(tx) + self.offset[0], int(ty) + self.offset[1]
+            left = gx - self.tolerance[0]
+            top = gy - self.tolerance[1]
+            right = gx + self.tolerance[0] + 1
+            bottom = gy + self.tolerance[1] + 1
+            if left < 0 or top < 0 or right > glyphs.shape[1] or bottom > glyphs.shape[0]:
                 continue
-            prompt_score = float(np.max(prompts[top:bottom, left:right]))
+            glyph_score = float(np.max(glyphs[top:bottom, left:right]))
             title_score = float(titles[ty, tx])
-            score = min(title_score, prompt_score)
+            score = min(title_score, glyph_score)
             if score > best_score:
                 best_score = score
-            if title_score >= self.title_threshold and prompt_score >= self.prompt_threshold:
+            if title_score >= self.title_threshold and glyph_score >= self.glyph_threshold:
                 if best_position is None or score >= best_position[2]:
                     best_position = (int(tx), int(ty), score)
         if best_position is None:

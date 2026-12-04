@@ -18,7 +18,7 @@ def main() -> None:
     if image is None:
         raise ValueError(f"failed to load frame: {args.frame}")
     config = yaml.safe_load((ROOT / "configs" / "detectors" / "interact_label.yaml").read_text(encoding="utf-8"))
-    for name in ("title", "prompt"):
+    for name in ("title", "glyph"):
         x, y, width, height = config[name]["crop"]
         crop = image[y:y + height, x:x + width]
         if crop.shape[:2] != (height, width):
