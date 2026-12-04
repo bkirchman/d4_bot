@@ -17,6 +17,7 @@ from d4_bot.processors.turnin import TurnInState
 from framework.contrib.detection import ScreenModeResult
 from framework.interfaces import Action, StampedFrame
 from test_run_combat import FakeCapture, FakeDetector, FakeOutput
+from turnin_test_helpers import use_test_walk_segments
 
 
 def setup(tmp_path: Path, *, favors: bool = False):
@@ -25,10 +26,11 @@ def setup(tmp_path: Path, *, favors: bool = False):
     for name in ("turnin.yaml", "town.yaml", "map.yaml", "hardware.yaml", "buttons.yaml",
                  "rois.yaml", "health.yaml", "survival.yaml"):
         shutil.copy2(ROOT / "configs" / name, directory / name)
+    values = yaml.safe_load((directory / "turnin.yaml").read_text())
+    use_test_walk_segments(values)
     if favors:
-        values = yaml.safe_load((directory / "turnin.yaml").read_text())
         values["verify"]["favors_check"] = True
-        (directory / "turnin.yaml").write_text(yaml.safe_dump(values))
+    (directory / "turnin.yaml").write_text(yaml.safe_dump(values))
     closed: list[str] = []
     now = [0.0]
     stdout = io.StringIO()

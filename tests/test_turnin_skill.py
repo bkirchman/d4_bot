@@ -15,6 +15,7 @@ from d4_bot.survival import SurvivalReflex
 from d4_bot.town_config import TownConfig
 from d4_bot.turnin_config import load_turnin_config
 from framework.interfaces import Action, StampedFrame
+from turnin_test_helpers import TEST_WALK_SEGMENTS, use_test_walk_segments
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,7 @@ class Rig:
     def __init__(self, *, verify: bool = False, latency: int = 2) -> None:
         self.commands = build_command_registry(load_buttons_config(CONFIG / "buttons.yaml"))
         config = load_turnin_config(CONFIG, "s09")
+        config = replace(config, walk=replace(config.walk, segments=TEST_WALK_SEGMENTS))
         if verify:
             from d4_bot.map_config import load_map_config
             config = replace(config, favors_check=True, map_config=load_map_config(CONFIG, "s09"))
@@ -311,6 +313,7 @@ def test_invalid_config(tmp_path: Path, section: str, key: str, value: object) -
     for name in ("turnin.yaml", "buttons.yaml", "map.yaml"):
         (tmp_path / name).write_bytes((CONFIG / name).read_bytes())
     data = yaml.safe_load((tmp_path / "turnin.yaml").read_text())
+    use_test_walk_segments(data)
     data[section][key] = value
     (tmp_path / "turnin.yaml").write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError):
@@ -326,6 +329,7 @@ def test_required_config_keys(tmp_path: Path, section: str, key: str) -> None:
     for name in ("turnin.yaml", "buttons.yaml"):
         (tmp_path / name).write_bytes((CONFIG / name).read_bytes())
     data = yaml.safe_load((tmp_path / "turnin.yaml").read_text())
+    use_test_walk_segments(data)
     del data[section][key]
     (tmp_path / "turnin.yaml").write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError, match=key):
@@ -337,6 +341,7 @@ def test_required_config_sections(tmp_path: Path, section: str) -> None:
     for name in ("turnin.yaml", "buttons.yaml"):
         (tmp_path / name).write_bytes((CONFIG / name).read_bytes())
     data = yaml.safe_load((tmp_path / "turnin.yaml").read_text())
+    use_test_walk_segments(data)
     del data[section]
     (tmp_path / "turnin.yaml").write_text(yaml.safe_dump(data))
     with pytest.raises(ValueError, match=section):

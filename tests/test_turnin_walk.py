@@ -12,6 +12,7 @@ from d4_bot.detectors.interact_label import InteractLabelDetector, InteractLabel
 from d4_bot.state import GameState
 from d4_bot.turnin_walk import WalkState, load_walk_config, next_walk_action
 from framework.interfaces import Action, StampedFrame
+from turnin_test_helpers import TEST_WALK_SEGMENTS, use_test_walk_segments
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +20,13 @@ CONFIG = ROOT / "configs"
 
 
 def config():
-    return load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml")
+    return replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"), segments=TEST_WALK_SEGMENTS)
+
+
+def test_shipped_turnin_config_walk_segments_validate() -> None:
+    config = load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml")
+    assert config.segments
+    assert all(-180 <= segment.heading_deg <= 180 and segment.seconds > 0 for segment in config.segments)
 
 
 def state(frame: int, timestamp: float, read: int | None = None, present: bool = True) -> GameState:
@@ -135,6 +142,7 @@ def test_fps_independent_route_and_no_a(fps: int) -> None:
 ])
 def test_invalid_walk_config(tmp_path: Path, key: str, value: object) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    use_test_walk_segments(data)
     data["walk"][key] = value
     path = tmp_path / "turnin.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -148,6 +156,7 @@ def test_invalid_walk_config(tmp_path: Path, key: str, value: object) -> None:
 ])
 def test_invalid_segment_config(tmp_path: Path, key: str, value: object) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    use_test_walk_segments(data)
     data["walk"]["segments"][0][key] = value
     path = tmp_path / "turnin.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -158,6 +167,7 @@ def test_invalid_segment_config(tmp_path: Path, key: str, value: object) -> None
 @pytest.mark.parametrize("key", ["segments", "settle_seconds", "extra_seconds", "stick_magnitude", "steering_command"])
 def test_required_walk_config(tmp_path: Path, key: str) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    use_test_walk_segments(data)
     del data["walk"][key]
     path = tmp_path / "turnin.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
@@ -168,6 +178,7 @@ def test_required_walk_config(tmp_path: Path, key: str) -> None:
 @pytest.mark.parametrize("key", ["heading_deg", "seconds"])
 def test_required_segment_keys(tmp_path: Path, key: str) -> None:
     data = yaml.safe_load((CONFIG / "turnin.yaml").read_text(encoding="utf-8"))
+    use_test_walk_segments(data)
     del data["walk"]["segments"][0][key]
     path = tmp_path / "turnin.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
