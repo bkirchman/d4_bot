@@ -26,6 +26,11 @@ class CombatConfig:
     stall_ignore_seconds: float
     far_dot_px: float
     far_stall_window_seconds: float
+    static_stall_window_seconds: float
+    static_distance_tolerance_px: float
+    static_count_tolerance: int
+    minimap_sample_ticks: int
+    minimap_sample_cap: int
 
     def __post_init__(self) -> None:
         if (
@@ -35,20 +40,25 @@ class CombatConfig:
             or not 0 <= self.aim_threshold_degrees <= 180
         ):
             raise ValueError("combat config 'aim_threshold_degrees' must be finite and between 0 and 180")
-        for name in ("aim_stick_magnitude", "aim_move_duration_ms", "stall_min_change_px"):
+        for name in ("aim_stick_magnitude", "aim_move_duration_ms", "stall_min_change_px",
+                     "minimap_sample_ticks", "minimap_sample_cap"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"combat config '{name}' must be an integer at least 1")
         for name in ("opener_settle_seconds", "idle_clear_seconds", "engagement_timeout_seconds",
-                     "stall_window_seconds", "stall_ignore_seconds", "far_dot_px", "far_stall_window_seconds"):
+                     "stall_window_seconds", "stall_ignore_seconds", "far_dot_px", "far_stall_window_seconds",
+                     "static_stall_window_seconds", "static_distance_tolerance_px"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
                 raise ValueError(f"combat config '{name}' must be a finite number")
-            if name == "opener_settle_seconds":
+            if name in ("opener_settle_seconds", "static_distance_tolerance_px"):
                 if value < 0:
                     raise ValueError(f"combat config '{name}' must be non-negative")
             elif value <= 0:
                 raise ValueError(f"combat config '{name}' must be positive")
+        if (isinstance(self.static_count_tolerance, bool) or not isinstance(self.static_count_tolerance, int)
+                or self.static_count_tolerance < 0):
+            raise ValueError("combat config 'static_count_tolerance' must be a non-negative integer")
         if (
             isinstance(self.kill_verify_extra_ticks, bool)
             or not isinstance(self.kill_verify_extra_ticks, int)
@@ -93,6 +103,8 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         "aim_threshold_degrees", "aim_stick_magnitude", "aim_move_duration_ms",
         "stall_window_seconds", "stall_min_change_px", "stall_ignore_seconds",
         "far_dot_px", "far_stall_window_seconds",
+        "static_stall_window_seconds", "static_distance_tolerance_px", "static_count_tolerance",
+        "minimap_sample_ticks", "minimap_sample_cap",
     )
     for key in keys:
         if key not in values:
@@ -119,4 +131,9 @@ def load_combat_config(config_dir: str | Path, season: str) -> CombatConfig:
         stall_ignore_seconds=values["stall_ignore_seconds"],
         far_dot_px=values["far_dot_px"],
         far_stall_window_seconds=values["far_stall_window_seconds"],
+        static_stall_window_seconds=values["static_stall_window_seconds"],
+        static_distance_tolerance_px=values["static_distance_tolerance_px"],
+        static_count_tolerance=values["static_count_tolerance"],
+        minimap_sample_ticks=values["minimap_sample_ticks"],
+        minimap_sample_cap=values["minimap_sample_cap"],
     )

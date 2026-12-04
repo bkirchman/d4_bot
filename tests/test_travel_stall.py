@@ -144,4 +144,4 @@ def test_scripts_record_stall_event_and_summary(tmp_path, monkeypatch, runner) -
     stalls = [event for event in events if event["event"] == "stall"]
     assert len(stalls) == 1 and stalls[0]["frame_id"] == 1
     summary = next(line for line in output.getvalue().splitlines() if line.startswith(("CLEAR ", "TERMINAL ")))
-    assert summary.endswith("stalls=1 bar_stalls=0 far_dot_stalls=0 pursuit_exclusions=0")
+    assert summary.endswith("stalls=1 bar_stalls=0 far_dot_stalls=0 static_stalls=0 pursuit_exclusions=0 minimap_samples=0 minimap_sample_failures=0")

@@ -36,7 +36,7 @@ from d4_bot.state import GameState, GameStateUpdater, diff
 from d4_bot.survival import SurvivalReflex, load_survival_config
 from run_travel import (
     Dependencies, DryRunOutput, DEFAULT_START_DELAY_SECONDS, VERBOSE_STATE_INTERVAL_TICKS,
-    AnomalyRecorder, _close_device, _command_name, _countdown, _engagement_flags, _engagement_text,
+    AnomalyRecorder, MinimapSampler, _close_device, _command_name, _countdown, _engagement_flags, _engagement_text,
     _non_negative_seconds, _sustain_duration,
 )
 
@@ -112,6 +112,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         first_timestamp = None
         last_frame = first_frame
         anomaly = AnomalyRecorder(record_dir, rois["minimap"], deps.stdout) if args.record else None
+        sampler = (MinimapSampler(record_dir, rois["minimap"], events, deps.stdout,
+                                  combat_config.minimap_sample_ticks, combat_config.minimap_sample_cap)
+                   if events is not None else None)
         try:
             capture, first_frame = deps.build_capture(config_dir)
             last_frame = first_frame
@@ -180,6 +183,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                           f"{_engagement_text(state)}", file=deps.stdout)
                 if anomaly is not None:
                     anomaly.observe(frame, processor.latest_state, travel.counters.episodes)
+                if sampler is not None:
+                    sampler.observe(frame, processor.latest_state, travel.mode.value)
                 if recorder is not None:
                     recorder.record(frame, action)
                 previous_mode = travel.mode
@@ -208,7 +213,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"stalls={travel_counts.stalls if travel_counts else 0} "
             f"bar_stalls={combat.bar_stalls if travel is not None else 0} "
             f"far_dot_stalls={combat.far_dot_stalls if travel is not None else 0} "
-            f"pursuit_exclusions={pursue.pursuit_exclusions if pursue else 0}", file=deps.stdout,
+            f"static_stalls={combat.static_stalls if travel is not None else 0} "
+            f"pursuit_exclusions={pursue.pursuit_exclusions if pursue else 0} "
+            f"minimap_samples={sampler.samples if sampler else 0} "
+            f"minimap_sample_failures={sampler.failures if sampler else 0}", file=deps.stdout,
         )
     if status not in EXIT_CODES:
         print(f"unknown clear status: {status}", file=deps.stdout)

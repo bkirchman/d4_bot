@@ -116,14 +116,19 @@ class CombatProcessor(FrameProcessor):
         self._stalls = 0
         self._bar_stalls = 0
         self._far_dot_stalls = 0
+        self._static_stalls = 0
         self._last_stall_bearing: tuple[float, float] | None = None
-        self._last_stall_kind: Literal["bar", "far_dot"] | None = None
+        self._last_stall_kind: Literal["bar", "far_dot", "static_dots"] | None = None
         self._episode_start_frame_id: int | None = None
         self._stall_ref_px: int | None = None
         self._stall_window_start_timestamp: float | None = None
         self._stall_last_read_frame_id: int | None = None
         self._far_stall_start_timestamp: float | None = None
         self._far_stall_last_read_frame_id: int | None = None
+        self._static_stall_start_timestamp: float | None = None
+        self._static_stall_last_read_frame_id: int | None = None
+        self._static_distance_ref: float | None = None
+        self._static_count_ref: int | None = None
 
     @property
     def combat_state(self) -> CombatState:
@@ -173,11 +178,15 @@ class CombatProcessor(FrameProcessor):
         return self._far_dot_stalls
 
     @property
+    def static_stalls(self) -> int:
+        return self._static_stalls
+
+    @property
     def last_stall_bearing(self) -> tuple[float, float] | None:
         return self._last_stall_bearing
 
     @property
-    def last_stall_kind(self) -> Literal["bar", "far_dot"] | None:
+    def last_stall_kind(self) -> Literal["bar", "far_dot", "static_dots"] | None:
         return self._last_stall_kind
 
     @property
@@ -301,6 +310,10 @@ class CombatProcessor(FrameProcessor):
                 self._stall_last_read_frame_id = None
                 self._far_stall_start_timestamp = None
                 self._far_stall_last_read_frame_id = None
+                self._static_stall_start_timestamp = None
+                self._static_stall_last_read_frame_id = None
+                self._static_distance_ref = None
+                self._static_count_ref = None
                 self._last_episode_result = None
                 self._last_sustain_frame_id = None
                 self._last_aim_bearing = None
@@ -335,6 +348,7 @@ class CombatProcessor(FrameProcessor):
                         return
                 if state.enemy_present is True:
                     self._far_stall_start_timestamp = None
+                    self._static_stall_start_timestamp = None
                 else:
                     read_id = state.enemy_nearby_frame_id
                     if (
@@ -353,6 +367,31 @@ class CombatProcessor(FrameProcessor):
                         elif frame.timestamp - self._far_stall_start_timestamp >= self._config.far_stall_window_seconds:
                             self._record_stall(frame, state, "far_dot")
                             return
+                    read_id = state.enemy_nearby_frame_id
+                    if (
+                        read_id is not None
+                        and self._episode_start_frame_id is not None
+                        and read_id >= self._episode_start_frame_id + self._latency_frames
+                        and (self._static_stall_last_read_frame_id is None or read_id > self._static_stall_last_read_frame_id)
+                    ):
+                        self._static_stall_last_read_frame_id = read_id
+                        dots = state.minimap_enemy_dots
+                        cluster = dots.nearest_cluster if dots is not None else None
+                        if dots is None or cluster is None or dots.dots_in_radius < 1:
+                            self._static_stall_start_timestamp = None
+                        elif (
+                            self._static_stall_start_timestamp is None
+                            or self._static_distance_ref is None
+                            or self._static_count_ref is None
+                            or abs(cluster.distance - self._static_distance_ref) > self._config.static_distance_tolerance_px
+                            or abs(dots.dots_in_radius - self._static_count_ref) > self._config.static_count_tolerance
+                        ):
+                            self._static_distance_ref = cluster.distance
+                            self._static_count_ref = dots.dots_in_radius
+                            self._static_stall_start_timestamp = frame.timestamp
+                        elif frame.timestamp - self._static_stall_start_timestamp >= self._config.static_stall_window_seconds:
+                            self._record_stall(frame, state, "static_dots")
+                            return
             if (
                 self._combat_state == CombatState.ATTACKING
                 and frame.timestamp - self._engagement_start >= self._config.engagement_timeout_seconds
@@ -367,6 +406,7 @@ class CombatProcessor(FrameProcessor):
                     self._terminate("combat_timeout")
                 return
             if self._combat_state == CombatState.ATTACKING and not state.enemy_engaged:
+                self._static_stall_start_timestamp = None
                 self._combat_state = CombatState.KILL_VERIFY
                 self._verify_start = frame.frame_id
             if self._combat_state == CombatState.KILL_VERIFY:
@@ -386,12 +426,14 @@ class CombatProcessor(FrameProcessor):
                         if maximum is not None and self._engagements >= maximum:
                             self._terminate("max_engagements")
 
-    def _record_stall(self, frame: StampedFrame, state: GameState, kind: Literal["bar", "far_dot"]) -> None:
+    def _record_stall(self, frame: StampedFrame, state: GameState, kind: Literal["bar", "far_dot", "static_dots"]) -> None:
         self._stalls += 1
         if kind == "bar":
             self._bar_stalls += 1
-        else:
+        elif kind == "far_dot":
             self._far_dot_stalls += 1
+        else:
+            self._static_stalls += 1
         dots = state.minimap_enemy_dots
         cluster = dots.nearest_cluster if dots is not None else None
         self._last_stall_bearing = (cluster.dx, cluster.dy) if cluster is not None else None

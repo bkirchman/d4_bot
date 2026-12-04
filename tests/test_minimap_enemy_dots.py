@@ -182,7 +182,7 @@ def test_red_wrap_mask_merges_touching_hues_and_applies_area_estimate() -> None:
 
 def test_band_summaries_obey_bearing_radius_and_area_filters() -> None:
     image = _image()
-    _dot(image, 246, 105, hue=175)
+    _dot(image, 145 + CONFIG["bearing_radius_px"] + 1, 105, hue=175)
     colour = cv2.cvtColor(np.array([[[3, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
     image[100:102, 140:142] = colour
     image[110:115, 150:179] = colour
@@ -467,13 +467,14 @@ def test_nearest_cluster_radius_inclusive_and_not_transitive() -> None:
 
 
 def test_nearest_cluster_requires_seed_within_inclusive_bearing_radius() -> None:
+    radius = CONFIG["bearing_radius_px"]
     image = _image()
-    _dot(image, 245, 105)
+    _dot(image, 145 + radius, 105)
     result = _detector().detect(image)
     assert result.nearest_cluster is not None
-    assert result.nearest_cluster.distance == 100
+    assert result.nearest_cluster.distance == radius
     image = _image()
-    _dot(image, 246, 105)
+    _dot(image, 145 + radius + 1, 105)
     result = _detector().detect(image)
     assert result.dots_total == 1
     assert result.nearest_cluster is None
@@ -525,9 +526,10 @@ def test_new_detector_keys_reject_invalid_positive_integers(key: str, value: obj
 
 
 def test_cluster_radius_cannot_exceed_bearing_radius() -> None:
+    radius = CONFIG["bearing_radius_px"]
     with pytest.raises(ValueError, match="cluster_radius_px"):
-        _detector(cluster_radius_px=101)
-    _detector(cluster_radius_px=100)
+        _detector(cluster_radius_px=radius + 1)
+    _detector(cluster_radius_px=radius)
 
 
 def test_blob_and_cluster_records_are_frozen_and_slotted() -> None:

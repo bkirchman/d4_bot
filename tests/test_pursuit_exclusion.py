@@ -290,4 +290,4 @@ def test_scripts_stall_event_and_summary_include_kind_and_bearing(tmp_path, monk
     event = next(event for event in events if event["event"] == "stall")
     assert event["kind"] == kind and event["bearing"] == [40, 0]
     summary = next(line for line in output.getvalue().splitlines() if line.startswith(("CLEAR ", "TERMINAL ")))
-    assert f"bar_stalls={int(kind == 'bar')} far_dot_stalls={int(kind == 'far_dot')} pursuit_exclusions=0" in summary
+    assert f"bar_stalls={int(kind == 'bar')} far_dot_stalls={int(kind == 'far_dot')} static_stalls=0 pursuit_exclusions=0" in summary

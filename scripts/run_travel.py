@@ -198,6 +198,57 @@ class AnomalyRecorder:
               file=self._stdout)
 
 
+class MinimapSampler:
+    def __init__(self, record_dir: Path, roi: tuple[int, int, int, int], events: TextIO,
+                 stdout: TextIO, sample_ticks: int, sample_cap: int) -> None:
+        self._directory = record_dir / "minimap"
+        self._roi = roi
+        self._events = events
+        self._stdout = stdout
+        self._sample_ticks = sample_ticks
+        self._sample_cap = sample_cap
+        self._engaged_ticks = 0
+        self._attempts = 0
+        self.samples = 0
+        self.failures = 0
+
+    def observe(self, frame: StampedFrame, state: GameState | None, mode: str) -> None:
+        if state is None or not state.enemy_engaged or self._attempts >= self._sample_cap:
+            return
+        self._engaged_ticks += 1
+        if self._engaged_ticks % self._sample_ticks:
+            return
+        self._attempts += 1
+        try:
+            x, y, width, height = self._roi
+            image = frame.frame
+            if x < 0 or y < 0 or width <= 0 or height <= 0 or y + height > image.shape[0] or x + width > image.shape[1]:
+                raise OSError("minimap ROI does not fit the frame")
+            ok, encoded = cv2.imencode(".png", image[y:y + height, x:x + width])
+            if not ok:
+                raise OSError("PNG encoding failed")
+            self._directory.mkdir(parents=True, exist_ok=True)
+            (self._directory / f"frame_{frame.frame_id}.png").write_bytes(encoded.tobytes())
+            dots = state.minimap_enemy_dots
+            cluster = dots.nearest_cluster if dots is not None else None
+            record = {
+                "event": "minimap_sample", "frame_id": frame.frame_id, "timestamp": frame.timestamp,
+                "mode": mode, "enemy_present": state.enemy_present, "enemy_nearby": state.enemy_nearby,
+                "dots_in_radius": dots.dots_in_radius if dots is not None else None,
+                "est_in_radius": dots.est_in_radius if dots is not None else None,
+                "nearest_cluster_distance": cluster.distance if cluster is not None else None,
+                "dots": [asdict(dot) for dot in dots.dots] if dots is not None else [],
+                "bearing_radius_px": dots.bearing_radius_px if dots is not None else None,
+            }
+            self._events.write(json.dumps(record, sort_keys=True) + "\n")
+            self._events.flush()
+        except Exception as exc:
+            self.failures += 1
+            print(f"MINIMAP f={frame.frame_id} sample failed: {exc}", file=self._stdout)
+            return
+        self.samples += 1
+
+
 def _event(handle: TextIO | None, frame: StampedFrame, processor: TravelProcessor | None,
            event: str, **details: Any) -> None:
     if handle is None:
@@ -263,6 +314,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         first_frame = StampedFrame(-1, 0.0, None)
         processor: TravelProcessor | None = None
         anomaly = AnomalyRecorder(record_dir, rois["minimap"], deps.stdout) if args.record else None
+        sampler = (MinimapSampler(record_dir, rois["minimap"], events, deps.stdout,
+                                  combat_config.minimap_sample_ticks, combat_config.minimap_sample_cap)
+                   if events is not None else None)
         try:
             capture, first_frame = deps.build_capture(config_dir)
             cleanup.callback(_close_device, capture)
@@ -300,7 +354,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if duration_ms is not None:
                 print(f"Sustain self-releases within {duration_ms} ms without further refreshes.", file=deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
-            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0 bar_stalls=0 far_dot_stalls=0 pursuit_exclusions=0", file=deps.stdout)
+            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0 bar_stalls=0 far_dot_stalls=0 static_stalls=0 pursuit_exclusions=0 minimap_samples=0 minimap_sample_failures=0", file=deps.stdout)
             return EXIT_CODES["interrupted"]
 
         assert processor is not None
@@ -370,6 +424,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     )
                 if anomaly is not None:
                     anomaly.observe(frame, processor.latest_state, processor.counters.episodes)
+                if sampler is not None:
+                    sampler.observe(frame, processor.latest_state, current_mode.value)
                 if recorder is not None:
                     recorder.record(frame, action)
                 previous_mode = current_mode
@@ -391,7 +447,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} "
             f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "
             f"anomaly_failures={anomaly.failures if anomaly else 0} stalls={counters.stalls} "
-            f"bar_stalls={combat.bar_stalls} far_dot_stalls={combat.far_dot_stalls} pursuit_exclusions=0", file=deps.stdout,
+            f"bar_stalls={combat.bar_stalls} far_dot_stalls={combat.far_dot_stalls} "
+            f"static_stalls={combat.static_stalls} pursuit_exclusions=0 "
+            f"minimap_samples={sampler.samples if sampler else 0} "
+            f"minimap_sample_failures={sampler.failures if sampler else 0}", file=deps.stdout,
         )
     if status in EXIT_CODES:
         return EXIT_CODES[status]
