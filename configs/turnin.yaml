@@ -1,11 +1,15 @@
 walk:
-  # Route: left, down, left, up (y down: 90 = down, 180 = left, -90 = up). Tuned by waypoint-icon tracking on walk_06/06b against the W3 hand walk
-  # (target icon offset (94.7,-8.4) at the Crow label): walk_06b ended 4.5 px short left and 8 px low, so last left +0.1 s and a 0.3 s up leg.
+  # Route (mounted): one left leg (y down: 90 = down, 180 = left, -90 = up). Mounting pushes the character ~37 minimap px left and ~34 down before the walk
+  # starts (waypoint icon (-10,17) -> ~(27,-17)); target icon offset at the Crow label (94.7,-8.4) from the W3 hand walk. Mounted speed ~40 px/s and the
+  # mount coasts ~20 px (x) and ~30 px (y) after the stick goes neutral. walk_09 (left 2.1 s, up 0.25 s) ended icon (106,+18.6): 12 px too far left,
+  # ~27 px too far up, so left 1.8 s and no up leg. walk_10 (left 1.8 s only): icon (105.5,-8.2): y on target, x still 11 px too far left (same x as 2.1 s, likely stopped by the planter), so left 1.55 s. Brian's eyes on walk_10: still too far left and a bit low, so left 1.5 s (same 0.3 s cut as 2.1 -> 1.8) and a 0.08 s up leg (~10 px with coast).
+  # walk_11 (left 1.55 s): icon (106.2,-19): x 106 again for 2.1/1.8/1.55 s, i.e. a hard stop at x~106 reached before 1.55 s (52 px/s incl. coast), so the leg must
+  # stop short: left 1.2 s (~70 px from the mounted start) plus 0.08 s up (~10 px).
+  # walk_13 (left 1.2 s): icon x 77, too short; 1.55 s gave 106, too far (target 94.7), so interpolate: left 1.4 s. The up leg is a single 200 ms burst minimum (~20-25 px).
+  # walk_14 (left 1.4 s + up 0.08 s): icon x 80.5, too short. The up burst cuts the left coast (~25 px) that the no-up runs 10/11 had (x 106). With the up leg, ~51 px/s: need +14 px, so left 1.65 s.
+  # WL-4E: the coarse route now ends SHORT of the Crow (left 1.2 s, no up leg: icon x~77 with the cut); the closed-loop creep (WL-4E) closes the last ~18 px.
   segments:
-    - {heading_deg: 180, seconds: 1.0}
-    - {heading_deg: 90, seconds: 0.8}
-    - {heading_deg: 180, seconds: 2.1}
-    - {heading_deg: -90, seconds: 0.3}
+    - {heading_deg: 180, seconds: 1.2}
   extra_seconds: 2.0
   settle_seconds: 3.0
   burst_ms: 200
