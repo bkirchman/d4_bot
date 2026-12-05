@@ -18,6 +18,11 @@ waypoint:
   template: configs/templates/map_hover/waypoint.png
   crop: [869, 207, 102, 26]
   threshold: 0.80
+waypoint_tall:
+  roi: map_waypoint_header
+  template: configs/templates/map_hover/waypoint_tall.png
+  crop: [1104, 90, 102, 26]
+  threshold: 0.80
 action:
   roi: map_hover_action
   template: configs/templates/map_hover/action.png

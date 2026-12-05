@@ -10,6 +10,7 @@ import yaml
 
 from d4_bot.detectors import build_detectors, load_rois
 from d4_bot.detectors.map_hover import MapHoverDetector, MapHoverResult
+from d4_bot.detectors.map_icons import MapIconsDetector
 from d4_bot.health import load_health_config
 from d4_bot.state import GameStateUpdater
 from framework.contrib.detection import ScreenModeResult
@@ -20,10 +21,11 @@ from framework.interfaces import StampedFrame
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs"
 FRAMES = ROOT / "frames" / "wl_w1_map_pan_whisper" / "frames"
+CITY_FRAMES = ROOT / "frames" / "wl_w1c_city_card" / "frames"
 
 
-def recorded(number: int) -> np.ndarray:
-    path = FRAMES / f"frame_{number:08}.jpg"
+def recorded(number: int, folder: Path = FRAMES) -> np.ndarray:
+    path = folder / f"frame_{number:08}.jpg"
     if not path.exists():
         pytest.skip(f"recorded frame not available: {path}")
     image = cv2.imread(str(path))
@@ -64,6 +66,120 @@ def test_recorded_frames(number: int, reticle: bool, kind: str | None) -> None:
     assert (result.card_rect is not None) is (kind is not None)
     assert (result.header_x is not None) is (kind is not None)
     assert (result.title, result.objective, result.expiry) == (None, None, None)
+
+
+@pytest.mark.parametrize("number", [387, 483, 580, 677, 774])
+def test_recorded_tall_waypoint(number: int) -> None:
+    result = measure(recorded(number, CITY_FRAMES))
+    assert result.card_kind == "waypoint" and not result.ambiguous
+    assert result.header_x in (1104, 1105)
+    assert result.waypoint_score >= 0.98 and result.structure_score >= 0.75
+    assert result.card_rect is not None
+    x, y, w, h = result.card_rect
+    assert 930 <= x <= 933 and y == 55 and 445 <= w <= 449 and h == 522
+
+
+@pytest.mark.parametrize("number", [96, 193, 290, 870, 967, 1064])
+def test_recorded_city_no_card(number: int) -> None:
+    result = measure(recorded(number, CITY_FRAMES))
+    assert result.card_kind is None and result.card_rect is None and not result.ambiguous
+
+
+@pytest.mark.parametrize("number", [820, 830])
+def test_fading_tall_waypoint_keeps_tall_rectangle(number: int) -> None:
+    result = measure(recorded(number, CITY_FRAMES))
+    assert result.card_kind == "waypoint" and result.card_rect is not None
+    assert result.card_rect[1] == 55 and result.card_rect[3] == 522
+
+
+@pytest.mark.parametrize("background", [0, 45, 130])
+def test_pasted_tall_waypoint_card(background: int) -> None:
+    source = recorded(483, CITY_FRAMES)
+    image = np.full_like(source, background)
+    image[55:577, 931:1378] = source[55:577, 931:1378]
+    assert measure(image).card_kind == "waypoint"
+
+
+def test_tall_waypoint_header_without_panel_is_absent() -> None:
+    source = recorded(483, CITY_FRAMES)
+    image = np.zeros_like(source)
+    image[90:116, 1104:1206] = source[90:116, 1104:1206]
+    result = measure(image)
+    assert result.waypoint_score > 0.99
+    assert result.card_kind is None and result.card_rect is None
+
+
+def test_tall_waypoint_template_is_recorded_crop() -> None:
+    spec = settings()["waypoint_tall"]
+    template = cv2.imread(str(ROOT / spec["template"]))
+    x, y, w, h = spec["crop"]
+    assert np.array_equal(template, recorded(483, CITY_FRAMES)[y:y + h, x:x + w])
+
+
+def test_tall_waypoint_header_action_and_corner_without_panel_are_absent() -> None:
+    source = recorded(483, CITY_FRAMES)
+    image = np.zeros_like(source)
+    for x, y, w, h in ((1104, 90, 102, 26), (971, 501, 27, 27), (955, 557, 20, 20)):
+        image[y:y + h, x:x + w] = source[y:y + h, x:x + w]
+    assert measure(image).card_kind is None
+
+
+def test_tall_waypoint_with_whisper_header_is_ambiguous() -> None:
+    source = recorded(483, CITY_FRAMES)
+    whisper = recorded(5815)
+    image = np.zeros_like(source)
+    image[55:577, 931:1378] = source[55:577, 931:1378]
+    image[90:115, 1390:1480] = whisper[90:115, 1160:1250]
+    result = measure(image)
+    assert result.ambiguous and result.card_kind is None and result.card_rect is None
+
+
+def test_tall_word_ambiguity_uses_its_own_threshold() -> None:
+    config = settings()
+    config["waypoint_tall"]["threshold"] = 1.0
+    whisper, city = recorded(5815), recorded(387, CITY_FRAMES)
+    image = np.zeros_like(whisper)
+    image[61:664, 1006:1406] = whisper[61:664, 1006:1406]
+    image[180:206, 900:1002] = city[90:116, 1105:1207]
+    d = detector(config)
+    score, _ = d._match(image, d.waypoint_tall, d.waypoint_tall.roi)
+    assert 0.8 < score < 1.0
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None and result.card_kind == "whisper" and not result.ambiguous
+
+
+def test_tall_card_marks_icons_under_panel_occluded() -> None:
+    image = recorded(483, CITY_FRAMES)
+    template = cv2.imread(str(ROOT / "configs" / "templates" / "map_icons" / "city_plain.png"),
+                          cv2.IMREAD_UNCHANGED)
+    assert template is not None
+    h, w = template.shape[:2]
+    area = image[340:340 + h, 1200:1200 + w]
+    mask = template[:, :, 3] != 0
+    area[mask] = template[:, :, :3][mask]
+    hover = measure(image)
+    assert hover.card_kind == "waypoint" and hover.card_rect is not None
+    icon_config = yaml.safe_load((CONFIG / "detectors" / "map_icons.yaml").read_text(encoding="utf-8"))
+    icons = MapIconsDetector(icon_config, load_rois(CONFIG / "rois.yaml"), ROOT)
+    result = icons.update(StampedFrame(0, 0, image))
+    assert result is not None
+    marked = icons.with_card(result, hover.card_rect)
+    assert any(c.kind == "city" and abs(c.cx - 1214) <= 1 and abs(c.cy - 355) <= 1 and c.occluded
+               for c in marked.candidates)
+
+    class Screen:
+        last_inference_frame_id = 0
+        mounted_evidence: tuple[str, ...] = ()
+
+        def update(self, frame: StampedFrame) -> ScreenModeResult:
+            return ScreenModeResult("MAP", "MAP", ())
+
+    updater = GameStateUpdater({"screen_mode": Screen(), "map_hover": detector(), "map_icons": icons},
+                               load_health_config(CONFIG, "s09"))
+    state = updater.update(StampedFrame(0, 0, image))
+    assert state.map_icons is not None
+    assert any(c.kind == "city" and abs(c.cx - 1214) <= 1 and abs(c.cy - 355) <= 1 and c.occluded
+               for c in state.map_icons.candidates)
 
 
 @pytest.mark.parametrize("background", [0, 45, 130])
@@ -147,6 +263,7 @@ def test_uniform_bright_background_is_not_a_reticle(brightness: int) -> None:
 @pytest.mark.parametrize(("key", "field", "value"), [
     ("whisper", "roi", "missing"), ("whisper", "crop", [0, 0, 0, 1]),
     ("waypoint", "template", "missing.png"), ("reticle", "scales", [0]),
+    ("waypoint_tall", "roi", "missing"), ("waypoint_tall", "template", "missing.png"),
     ("action", "threshold", float("nan")), ("text", "enabled", "yes"),
     ("text", "cadence", 0),
 ])
@@ -187,6 +304,20 @@ def test_enabled_text_reads_anchored_regions() -> None:
     moved = d.update(StampedFrame(3, 0, recorded(1799)))
     assert moved is not None and moved.title == "line 40" and moved.objective == "line 75"
     assert (40, 360) in engine.shapes and (75, 360) in engine.shapes and (35, 360) in engine.shapes
+
+
+def test_enabled_text_reads_tall_waypoint_title() -> None:
+    class Engine:
+        def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
+            return "Kurast Bazaar", 1.0
+
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 3}
+    d = detector(config, text_engine=Engine(), season="s09")
+    result = d.update(StampedFrame(0, 0, recorded(483, CITY_FRAMES)))
+    assert result is not None and result.card_kind == "waypoint"
+    assert result.title == "Kurast Bazaar"
+    assert result.objective is None and result.expiry is None
 
 
 def test_factory_text_uses_vocabulary_and_season_override() -> None:

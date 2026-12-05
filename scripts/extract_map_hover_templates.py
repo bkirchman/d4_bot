@@ -14,14 +14,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("frames", type=Path)
+    parser.add_argument("--city-frames", type=Path, default=ROOT / "frames" / "wl_w1c_city_card" / "frames")
     args = parser.parse_args()
     config = yaml.safe_load((ROOT / "configs" / "detectors" / "map_hover.yaml").read_text(encoding="utf-8"))
     sources = {
         "reticle": 1440, "whisper": 5815, "waypoint": 7373, "action": 5815,
-        "corner": 5815, "waypoint_corner": 7373,
+        "corner": 5815, "waypoint_corner": 7373, "waypoint_tall": 483,
     }
     for name, number in sources.items():
-        frame_path = args.frames / f"frame_{number:08}.jpg"
+        frames = args.city_frames if name == "waypoint_tall" else args.frames
+        frame_path = frames / f"frame_{number:08}.jpg"
         image = cv2.imread(str(frame_path))
         if image is None:
             raise ValueError(f"failed to load frame: {frame_path}")

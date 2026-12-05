@@ -51,6 +51,7 @@ class MapHoverDetector:
         self.reticle_edge_min = RewardDialogDetector._integer(config["reticle"], "edge_min", 1, 1443)
         self.whisper = self._template(config, "whisper", rois, root)
         self.waypoint = self._template(config, "waypoint", rois, root)
+        self.waypoint_tall = self._template(config, "waypoint_tall", rois, root)
         self.action = self._template(config, "action", rois, root)
         self.corner = self._template(config, "corner", rois, root, require_roi=False)
         self.waypoint_corner = self._template(config, "waypoint_corner", rois, root, require_roi=False)
@@ -186,12 +187,14 @@ class MapHoverDetector:
             top = wy - 29
             left_guess, right_guess = wx - 154, wx + 244
         else:
-            action_roi = (wx - 139, wy + 180, 40, 95)
+            action_roi = (wx - 139, wy + 180, 40, 330)
             corner = self.waypoint_corner
             edge_y0, edge_y1 = wy + 90, wy + 200
-            top = wy - 68
             left_guess, right_guess = wx - 149, wx + 249
         action_score, (ax, ay) = self._match(image, self.action, action_roi)
+        if kind == "waypoint":
+            # Either word template can match during transitions; layout follows the action spacing.
+            top = wy - (35 if ay - wy >= 300 else 68)
         corner_roi = (ax - 21, ay + 30, 32, 180 if kind == "whisper" else 60)
         corner_score, (_, cy) = self._match(image, corner, corner_roi)
         structure = min(action_score, corner_score)
@@ -213,11 +216,18 @@ class MapHoverDetector:
 
     def _measure(self, image: np.ndarray) -> tuple[Any, ...]:
         reticle_score = self._reticle_score(image)
-        assert self.whisper.roi is not None and self.waypoint.roi is not None and self.action.roi is not None
+        assert self.whisper.roi is not None and self.waypoint.roi is not None
+        assert self.waypoint_tall.roi is not None and self.action.roi is not None
         action_region = self._crop(image, self.action.roi)
         action_scores = cv2.matchTemplate(action_region, self.action.image, cv2.TM_CCOEFF_NORMED)
         whisper_score, whisper_pos = self._match(image, self.whisper, self.whisper.roi)
         waypoint_score, waypoint_pos = self._match(image, self.waypoint, self.waypoint.roi)
+        tall_score, tall_pos = self._match(image, self.waypoint_tall, self.waypoint_tall.roi)
+        waypoint_word_present = (
+            waypoint_score >= self.waypoint.threshold or tall_score >= self.waypoint_tall.threshold
+        )
+        if tall_score > waypoint_score:
+            waypoint_score, waypoint_pos = tall_score, tall_pos
         peaks = (action_scores >= self.action.threshold) & (
             action_scores == cv2.dilate(action_scores, np.ones((3, 3), dtype=np.uint8))
         )
@@ -226,6 +236,7 @@ class MapHoverDetector:
             action_x = self.action.roi[0] + int(ax)
             kinds: tuple[tuple[CardKind, _Template, int], ...] = (
                 ("whisper", self.whisper, 139), ("waypoint", self.waypoint, 133),
+                ("waypoint", self.waypoint_tall, 133),
             )
             for kind, template, offset in kinds:
                 assert template.roi is not None
@@ -246,7 +257,7 @@ class MapHoverDetector:
         ambiguous = (
             (whisper or waypoint)
             and whisper_score >= self.whisper.threshold
-            and waypoint_score >= self.waypoint.threshold
+            and waypoint_word_present
         )
         kind: CardKind | None = None if ambiguous or not (whisper or waypoint) else (
             "whisper" if whisper else "waypoint"
