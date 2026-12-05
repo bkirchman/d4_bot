@@ -15,3 +15,7 @@ whisper_popup_search: [0, 400, 900, 400] # WHISPER SILENCED popup, left side mid
 reward_title: [780, 280, 360, 32] # measured on wl_w3_tree_turnin frame 00001700
 reward_footer: [840, 760, 270, 55] # measured on wl_w3_tree_turnin frame 00001700
 interact_label_search: [500, 60, 1000, 420] # includes turnin_walk_16 f1032
+map_reticle: [868, 490, 100, 100]
+map_whisper_header: [900, 80, 600, 45]
+map_waypoint_header: [864, 202, 112, 36]
+map_hover_action: [730, 385, 660, 405]

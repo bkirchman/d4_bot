@@ -29,14 +29,16 @@ from .segment_bar import SegmentBarDetector
 from .bar_fill import BarFillDetector
 from .reward_dialog import RewardDialogDetector
 from .interact_label import InteractLabelDetector
+from .map_hover import MapHoverDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
+    from framework.contrib.text import TextEngine
 
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "interact_label",
+    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover",
 )
 
 
@@ -45,13 +47,19 @@ def build_detectors(
     rois: dict[str, tuple[int, int, int, int]],
     season_overrides: dict[str, Any],
     include: Collection[str] | None = None,
+    *,
+    text_engine: TextEngine | None = None,
+    season: str | None = None,
 ) -> dict[str, object]:
     detector_path = Path(detector_dir)
     if not detector_path.exists():
         raise FileNotFoundError(f"detector directory not found: {detector_path}")
 
     config_paths = sorted(detector_path.glob("*.yaml"))
-    if include is not None:
+    if include is None:
+        # Map hover is reserved for an explicitly selected map-pan consumer.
+        config_paths = [path for path in config_paths if path.stem != "map_hover"]
+    else:
         available = {path.stem for path in config_paths}
         for name in include:
             if name not in available:
@@ -99,6 +107,12 @@ def build_detectors(
 
         if detector_type == "interact_label":
             detectors[detector_name] = InteractLabelDetector(cfg, rois, config_dir.parent)
+            continue
+
+        if detector_type == "map_hover":
+            detectors[detector_name] = MapHoverDetector(
+                cfg, rois, config_dir.parent, text_engine=text_engine, season=season,
+            )
             continue
 
         if detector_type in ("segment_bar", "bar_fill"):
@@ -234,6 +248,8 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
         elif isinstance(detector, InteractLabelDetector):
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
+        elif isinstance(detector, MapHoverDetector):
+            continue
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)
         elif isinstance(detector, CadencedBorderedBarDetector):

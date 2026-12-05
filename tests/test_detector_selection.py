@@ -42,8 +42,12 @@ def test_default_detector_builder_still_builds_all(monkeypatch: pytest.MonkeyPat
     rois = builders.load_rois(CONFIG_DIR / "rois.yaml")
     overrides = builders.load_season_overrides(CONFIG_DIR, "s09")
     detectors = builders.build_detectors(CONFIG_DIR / "detectors", rois, overrides)
-    expected = [path.stem for path in sorted((CONFIG_DIR / "detectors").glob("*.yaml"))]
+    expected = [
+        path.stem for path in sorted((CONFIG_DIR / "detectors").glob("*.yaml"))
+        if path.stem != "map_hover"
+    ]
     assert list(detectors) == expected + ["minimap_pin"]
+    assert "map_hover" not in detectors
     assert {"yolo", "roi_motion", "minimap_pin", "class_map"} <= set(built)
 
 

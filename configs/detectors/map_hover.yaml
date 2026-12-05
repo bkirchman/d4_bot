@@ -1,0 +1,36 @@
+type: map_hover
+cadence: 3
+edge_strength_min: 12
+reticle:
+  roi: map_reticle
+  template: configs/templates/map_hover/reticle.png
+  crop: [876, 498, 84, 84]
+  threshold: 0.90
+  edge_min: 100
+  scales: [0.85, 1.0]
+whisper:
+  roi: map_whisper_header
+  template: configs/templates/map_hover/whisper.png
+  crop: [1160, 90, 90, 25]
+  threshold: 0.80
+waypoint:
+  roi: map_waypoint_header
+  template: configs/templates/map_hover/waypoint.png
+  crop: [869, 207, 102, 26]
+  threshold: 0.80
+action:
+  roi: map_hover_action
+  template: configs/templates/map_hover/action.png
+  crop: [1021, 521, 27, 27]
+  threshold: 0.80
+corner:
+  template: configs/templates/map_hover/corner.png
+  crop: [1006, 644, 20, 20]
+  threshold: 0.75
+waypoint_corner:
+  template: configs/templates/map_hover/waypoint_corner.png
+  crop: [720, 484, 20, 20]
+  threshold: 0.75
+text:
+  enabled: false
+  cadence: 60

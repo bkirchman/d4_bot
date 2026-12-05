@@ -9,6 +9,7 @@ from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
 from d4_bot.detectors.interact_label import InteractLabelResult
+from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -58,6 +59,8 @@ class GameState:
     target_bar_fill_frame_id: int | None = None
     reward_dialog: RewardDialogResult | None = None
     reward_dialog_frame_id: int | None = None
+    map_hover: MapHoverResult | None = None
+    map_hover_frame_id: int | None = None
     interact_label: InteractLabelResult | None = None
     interact_label_frame_id: int | None = None
 
@@ -261,6 +264,13 @@ class GameStateUpdater:
             raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
         reward_dialog_frame_id = reward_dialog.frame_id if reward_dialog is not None else None
 
+        map_hover = detector_results.get("map_hover")
+        if map_hover is not None and not isinstance(map_hover, MapHoverResult):
+            raise TypeError("Detector 'map_hover' must return MapHoverResult or None")
+        if screen_mode != "MAP":
+            map_hover = None
+        map_hover_frame_id = map_hover.frame_id if map_hover is not None else None
+
         interact_label = detector_results.get("interact_label")
         if interact_label is not None and not isinstance(interact_label, InteractLabelResult):
             raise TypeError("Detector 'interact_label' must return InteractLabelResult or None")
@@ -328,6 +338,8 @@ class GameStateUpdater:
             whisper_silenced_frame_id=whisper_silenced_frame_id,
             reward_dialog=reward_dialog,
             reward_dialog_frame_id=reward_dialog_frame_id,
+            map_hover=map_hover,
+            map_hover_frame_id=map_hover_frame_id,
             interact_label=interact_label,
             interact_label_frame_id=interact_label_frame_id,
         )
