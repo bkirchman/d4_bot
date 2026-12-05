@@ -35,6 +35,7 @@ def _state(frame_id: int, *, arrow: tuple[int, int] | None = (1300, 450),
         frame_id=frame_id, timestamp=frame_id / 60, character_moving=moving,
         character_moving_frame_id=frame_id, character_moving_raw=moving,
         nav_arrows=arrows, nav_arrows_frame_id=frame_id if arrows else None, pin_visible=pin,
+        pin_position=(1700, 100) if pin else None,
     )
 
 
@@ -101,7 +102,7 @@ def test_golden_scenarios_cover_recovery_and_terminal_paths() -> None:
     assert sequences["stale_search_backstop"][3][:2] == ["searching", None]
     assert sequences["search_guide_lost"][3][4] == "guide_lost"
     assert sequences["arrival_both_lost"][4][4] == "arrived"
-    assert sequences["arrival_backstop"][12][4] == "arrived"
+    assert sequences["arrival_backstop"][12][4] == "pin_not_reached"
     recovery = sequences["recovery_budget"]
     assert [recovery[i][2] for i in (2, 5, 11, 20, 23, 29)] == [1, 2, 3, 1, 2, 3]
     assert ["button_2" in recovery[i][1] for i in (5, 6, 7, 8)] == [True, False, True, False]

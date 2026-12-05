@@ -47,6 +47,13 @@ def _make_config() -> dict[str, Any]:
         "search_grace_ticks": 3,
         "arrival_confirm_ticks": 4,
         "nav_arrow_only_arrival_backstop_ticks": 12,
+        "minimap_center_x": 1750,
+        "minimap_center_y": 155,
+        "pin_homing_enabled": False,
+        "pin_arrival_radius_px": 12,
+        "pin_arrival_confirm_ticks": 12,
+        "pin_progress_min_px": 8,
+        "pin_progress_window_ticks": 300,
         "stuck_window_ticks": 90,
         "stuck_quiet_fraction": 0.5,
         "stuck_event_budget": 6,
@@ -207,7 +214,7 @@ def test_arrival_case4_pin_returns_once_resets_compound_counter() -> None:
     assert processor.nav_state is NavigationState.SEARCHING
 
 
-def test_arrival_case5_nav_lost_pin_visible_backstop_ticks_arrives_backstop() -> None:
+def test_arrival_case5_nav_lost_pin_visible_backstop_ticks_fails() -> None:
     cfg = _make_config()
     states = [_state(frame_id=0, nav=True, pin_visible=True)] + [
         _state(frame_id=i + 1, nav=False, pin_visible=True, pin_position=(1700, 100))
@@ -217,9 +224,9 @@ def test_arrival_case5_nav_lost_pin_visible_backstop_ticks_arrives_backstop() ->
 
     _run_ticks(processor, len(states))
 
-    assert processor.terminal_status == "arrived"
-    assert processor.nav_state is NavigationState.ARRIVED
-    assert processor.arrival_via_backstop is True
+    assert processor.terminal_status == "pin_not_reached"
+    assert processor.nav_state is NavigationState.SEARCHING
+    assert processor.arrival_via_backstop is False
 
 
 def test_arrival_case6_nav_lost_pin_visible_backstop_minus_one_not_terminal() -> None:

@@ -26,6 +26,15 @@
   recovery_reapproach_offset_degrees: 45
   recovery_reapproach_ticks: 30
   history_capacity: 512
+  # PLACEHOLDER: tune minimap geometry and homing thresholds on recorded runs.
+  minimap_center_x: 1750
+  minimap_center_y: 155
+  # Disabling homing preserves arrow-only steering; a far pin still fails the backstop.
+  pin_homing_enabled: true
+  pin_arrival_radius_px: 12
+  pin_arrival_confirm_ticks: 12
+  pin_progress_min_px: 8
+  pin_progress_window_ticks: 300
   target_class_name: Navigation
   record_output_dir: frames/nav_run
   record_every_n: 1

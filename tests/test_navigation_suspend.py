@@ -208,9 +208,9 @@ def test_arrival_after_resume_requires_fresh_confirmation_ticks(pin_visible: boo
         if offset < threshold - 1:
             assert processor.terminal_status is None
         else:
-            assert processor.terminal_status == "arrived"
-            assert processor.nav_state is NavigationState.ARRIVED
-            assert processor.arrival_via_backstop is pin_visible
+            assert processor.terminal_status == ("pin_not_reached" if pin_visible else "arrived")
+            assert processor.nav_state is (NavigationState.SEARCHING if pin_visible else NavigationState.ARRIVED)
+            assert processor.arrival_via_backstop is False
 
 
 def test_resume_resets_exact_transient_state() -> None:
@@ -320,7 +320,8 @@ def test_suspend_when_terminal_is_noop(pin_visible: bool) -> None:
             SERVICES,
         )
     assert processor.is_terminal
-    assert processor.arrival_via_backstop is pin_visible
+    assert processor.terminal_status == ("pin_not_reached" if pin_visible else "arrived")
+    assert processor.arrival_via_backstop is False
     before = vars(processor).copy()
 
     processor.suspend()

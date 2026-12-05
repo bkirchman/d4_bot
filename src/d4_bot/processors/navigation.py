@@ -8,6 +8,7 @@ from framework.contrib.content_loops import CommandRegistry
 from framework.contrib.ml import Detection
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
+from d4_bot.navigation_config import validate_pin_homing_config
 from d4_bot.recovery import StuckMonitor
 from d4_bot.state import GameState, GameStateUpdater, StateDiff
 from d4_bot.steering import (
@@ -68,6 +69,14 @@ class NavigationProcessor(FrameProcessor):
         )
         self._stale_direction_tolerance_ticks = int(_require_config_key(config, "stale_direction_tolerance_ticks"))
         self._target_class_name = config.get("target_class_name")
+        validate_pin_homing_config(config)
+        self._minimap_center_x = config["minimap_center_x"]
+        self._minimap_center_y = config["minimap_center_y"]
+        self._pin_homing_enabled = config["pin_homing_enabled"]
+        self._pin_arrival_radius_px = config["pin_arrival_radius_px"]
+        self._pin_arrival_confirm_ticks = config["pin_arrival_confirm_ticks"]
+        self._pin_progress_min_px = config["pin_progress_min_px"]
+        self._pin_progress_window_ticks = config["pin_progress_window_ticks"]
 
         validate_steering_config(commands, config, stage="stick")
         if self._character_anchor_x <= 0:
@@ -122,6 +131,12 @@ class NavigationProcessor(FrameProcessor):
         self._nav_arrow_lost_ticks: int = 0
         self._target_acquired: bool = False
         self._arrival_via_backstop: bool = False
+        self._arrival_reason: str | None = None
+        self._pin_near_ticks = 0
+        self._pin_homing_emitted_frame_id: int | None = None
+        self._pin_progress_start_frame_id: int | None = None
+        self._pin_progress_start_distance: float | None = None
+        self._selected_pin_direction = False
 
     @property
     def nav_state(self) -> NavigationState:
@@ -180,6 +195,10 @@ class NavigationProcessor(FrameProcessor):
         return self._arrival_via_backstop
 
     @property
+    def arrival_reason(self) -> str | None:
+        return self._arrival_reason
+
+    @property
     def active_recovery_rung(self) -> int | None:
         if self._steering_driver.active_recovery is None:
             return None
@@ -234,6 +253,8 @@ class NavigationProcessor(FrameProcessor):
         self._nav_lost_started_frame_id = None
         self._both_lost_ticks = 0
         self._nav_arrow_lost_ticks = 0
+        self._pin_near_ticks = 0
+        self._reset_pin_progress()
         self._prev_state = None
         self._last_non_stale_detection_observed_frame_id = None
         self._stale_ticks_since_non_stale_detection = 0
@@ -278,16 +299,19 @@ class NavigationProcessor(FrameProcessor):
             return None
 
         if (not self._steering_driver.in_pre_effect_window(frame.frame_id)) and self._target_acquired:
-            if self._try_arrival():
+            if self._try_arrival(state):
                 return None
 
+        pin_available = self._pin_homing_enabled and self._pin_distance(state) is not None
+        recovery_kwargs = {"guide_visible": True} if pin_available and not state.nav_arrows else {}
         recovery_action, terminal_status, recovery_started, recovery_finished = self._steering_driver.tick_recovery(
-            frame, state, lambda: self._resolve_recovery_bearing(frame, state),
+            frame, state, lambda: self._resolve_recovery_bearing(frame, state), **recovery_kwargs,
         )
         if terminal_status is not None:
             self._terminal_status = terminal_status
         if recovery_started:
             self._state = NavigationState.STUCK_RECOVERY
+            self._reset_pin_progress()
         if recovery_finished and not self.is_terminal:
             self._state = NavigationState.STEERING
         if recovery_action is not None:
@@ -297,12 +321,21 @@ class NavigationProcessor(FrameProcessor):
         if self._steering_driver.active_recovery is not None:
             return None
 
-        if self._state is NavigationState.SEARCHING:
-            return self._tick_searching(frame, state)
+        if self._update_pin_progress(frame, state):
+            return None
 
+        if self._state is NavigationState.SEARCHING:
+            if not pin_available:
+                return self._tick_searching(frame, state)
+            self._state = NavigationState.STEERING
+            self._search_started_frame_id = None
+
+        self._selected_pin_direction = False
         action = self._steering_driver.emit_on_cadence(
             frame, services, lambda: self._select_direction_for_emission(frame, state),
         )
+        if action is not None and self._selected_pin_direction and self._pin_homing_emitted_frame_id is None:
+            self._pin_homing_emitted_frame_id = frame.frame_id
 
         if self._steering_driver.in_pre_effect_window(frame.frame_id):
             self._state = NavigationState.PRE_EFFECT
@@ -312,7 +345,7 @@ class NavigationProcessor(FrameProcessor):
             self._state = NavigationState.STEERING
 
         # STEERING no-arrows decision (outside PRE_EFFECT): arrival path vs searching path.
-        if not state.nav_arrows and self._stale_tolerance_exhausted(frame.frame_id):
+        if not state.nav_arrows and self._stale_tolerance_exhausted(frame.frame_id) and not pin_available:
             return self._handle_missing_nav_guide(frame)
 
         return action
@@ -359,17 +392,72 @@ class NavigationProcessor(FrameProcessor):
             self._target_acquired = True
         self._nav_arrow_lost_ticks = self._nav_arrow_lost_ticks + 1 if nav_lost else 0
         self._both_lost_ticks = self._both_lost_ticks + 1 if (nav_lost and pin_lost) else 0
+        distance = self._pin_distance(state)
+        near = distance is not None and distance <= self._pin_arrival_radius_px
+        self._pin_near_ticks = self._pin_near_ticks + 1 if near else 0
 
-    def _try_arrival(self) -> bool:
+    def _try_arrival(self, state: GameState) -> bool:
         if self._both_lost_ticks >= self._arrival_confirm_ticks:
             self._state = NavigationState.ARRIVED
             self._terminal_status = "arrived"
+            self._arrival_reason = "pin_gone"
             return True
-        if self._nav_arrow_lost_ticks >= self._nav_arrow_only_arrival_backstop_ticks:
+        if self._pin_homing_enabled and self._pin_near_ticks >= self._pin_arrival_confirm_ticks:
             self._state = NavigationState.ARRIVED
             self._terminal_status = "arrived"
-            self._arrival_via_backstop = True
+            self._arrival_reason = "pin_near"
             return True
+        if self._nav_arrow_lost_ticks >= self._nav_arrow_only_arrival_backstop_ticks:
+            distance = self._pin_distance(state)
+            if distance is not None and distance <= self._pin_arrival_radius_px:
+                self._state = NavigationState.ARRIVED
+                self._terminal_status = "arrived"
+                self._arrival_reason = "pin_near"
+            else:
+                self._terminal_status = "pin_not_reached"
+            return True
+        return False
+
+    def _pin_distance(self, state: GameState) -> float | None:
+        if not state.pin_visible or state.pin_position is None:
+            return None
+        return math.hypot(
+            state.pin_position[0] - self._minimap_center_x,
+            state.pin_position[1] - self._minimap_center_y,
+        )
+
+    def _reset_pin_progress(self) -> None:
+        self._pin_homing_emitted_frame_id = None
+        self._pin_progress_start_frame_id = None
+        self._pin_progress_start_distance = None
+
+    def _update_pin_progress(self, frame: StampedFrame, state: GameState) -> bool:
+        distance = self._pin_distance(state)
+        detection = _select_freshest_non_stale_detection(
+            state.nav_arrows, self._target_class_name,
+            self._steering_driver.direction_stale_after_frame_id(), state.nav_arrows_frame_id,
+        )
+        if (
+            not self._pin_homing_enabled or distance is None
+            or distance <= self._pin_arrival_radius_px
+            or (detection is not None and self._steering_from_detection(frame, detection) is not None)
+        ):
+            self._reset_pin_progress()
+            return False
+        if self._pin_homing_emitted_frame_id is None:
+            return False
+        if frame.frame_id < self._pin_homing_emitted_frame_id + self._latency_frames + PRE_EFFECT_SETTLING_TICKS:
+            return False
+        if self._pin_progress_start_frame_id is None:
+            self._pin_progress_start_frame_id = frame.frame_id
+            self._pin_progress_start_distance = distance
+        elif frame.frame_id - self._pin_progress_start_frame_id >= self._pin_progress_window_ticks:
+            assert self._pin_progress_start_distance is not None
+            if self._pin_progress_start_distance - distance < self._pin_progress_min_px:
+                self._terminal_status = "pin_not_reached"
+                return True
+            self._pin_progress_start_frame_id = frame.frame_id
+            self._pin_progress_start_distance = distance
         return False
 
     def _select_direction_for_emission(
@@ -377,6 +465,9 @@ class NavigationProcessor(FrameProcessor):
         frame: StampedFrame,
         state: GameState,
     ) -> tuple[SteeringVector | None, bool, int, bool]:
+        distance = self._pin_distance(state)
+        if self._pin_homing_enabled and distance is not None and distance <= self._pin_arrival_radius_px:
+            return None, False, self._stale_ticks_since_non_stale_detection, False
         target_detection = _select_freshest_non_stale_detection(
             detections=state.nav_arrows,
             target_class_name=self._target_class_name,
@@ -386,21 +477,27 @@ class NavigationProcessor(FrameProcessor):
 
         if target_detection is not None:
             steering = self._steering_from_detection(frame, target_detection)
-            if steering is None:
+            if steering is not None:
+                self._last_known_good_direction = steering
+                self._last_known_good_direction_frame_id = frame.frame_id
+                return steering, False, 0, False
+            if not self._pin_homing_enabled:
                 return None, False, self._stale_ticks_since_non_stale_detection, False
 
-            self._last_known_good_direction = steering
-            self._last_known_good_direction_frame_id = frame.frame_id
-            return steering, False, 0, False
+        stale_ticks = self._stale_ticks_since_non_stale_detection
+        if self._last_known_good_direction is not None and self._last_known_good_direction_frame_id is not None:
+            stale_ticks = frame.frame_id - self._last_known_good_direction_frame_id
+            if stale_ticks <= self._stale_direction_tolerance_ticks:
+                return self._last_known_good_direction, True, stale_ticks, False
 
-        if self._last_known_good_direction is None or self._last_known_good_direction_frame_id is None:
-            return None, False, self._stale_ticks_since_non_stale_detection, False
+        if self._pin_homing_enabled and distance is not None and state.pin_position is not None:
+            self._selected_pin_direction = True
+            return SteeringVector(
+                (state.pin_position[0] - self._minimap_center_x) / distance,
+                (state.pin_position[1] - self._minimap_center_y) / distance,
+            ), False, stale_ticks, False
 
-        stale_ticks = frame.frame_id - self._last_known_good_direction_frame_id
-        if stale_ticks <= self._stale_direction_tolerance_ticks:
-            return self._last_known_good_direction, True, stale_ticks, False
-
-        return None, False, stale_ticks, True
+        return None, False, stale_ticks, self._last_known_good_direction is not None
 
     def _stale_tolerance_exhausted(self, frame_id: int) -> bool:
         if self._last_known_good_direction_frame_id is None:

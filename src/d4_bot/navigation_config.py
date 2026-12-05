@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import math
 from typing import Any
 
 from framework.contrib.config import load_layered_config
@@ -12,6 +13,13 @@ REQUIRED_NAV_CONFIG_KEYS = (
     "search_grace_ticks",
     "arrival_confirm_ticks",
     "nav_arrow_only_arrival_backstop_ticks",
+    "minimap_center_x",
+    "minimap_center_y",
+    "pin_homing_enabled",
+    "pin_arrival_radius_px",
+    "pin_arrival_confirm_ticks",
+    "pin_progress_min_px",
+    "pin_progress_window_ticks",
     "stuck_window_ticks",
     "stuck_quiet_fraction",
     "stuck_event_budget",
@@ -42,3 +50,17 @@ def _validate_required_navigation_keys(config: dict[str, Any]) -> None:
     for key in REQUIRED_NAV_CONFIG_KEYS:
         if key not in config:
             raise ValueError(f"navigation config missing required key '{key}'")
+    validate_pin_homing_config(config)
+
+
+def validate_pin_homing_config(config: dict[str, Any]) -> None:
+    for key in ("minimap_center_x", "minimap_center_y", "pin_arrival_confirm_ticks", "pin_progress_window_ticks"):
+        value = config.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"navigation config {key} must be a positive integer")
+    for key in ("pin_arrival_radius_px", "pin_progress_min_px"):
+        value = config.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"navigation config {key} must be a positive finite number")
+    if not isinstance(config.get("pin_homing_enabled"), bool):
+        raise ValueError("navigation config pin_homing_enabled must be a boolean")

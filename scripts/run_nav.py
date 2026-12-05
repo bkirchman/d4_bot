@@ -170,10 +170,11 @@ def main() -> int:
         f"[f={terminal_frame_id}] TERMINAL "
         f"status={processor.terminal_status} "
         f"via_backstop={processor.arrival_via_backstop} "
+        f"arrival_reason={processor.arrival_reason} "
         f"bursts_emitted={bursts_emitted} "
         f"runtime_ticks={runtime_ticks}"
     )
-    return 0
+    return 2 if processor.terminal_status in {"guide_lost", "pin_not_reached", "stuck_unrecoverable"} else 0
 
 
 def _build_recorder_if_enabled(enabled: bool, navigation_config: dict[str, Any]) -> FrameRecorder | None:

@@ -48,6 +48,7 @@ MAX_ANOMALY_SNAPSHOTS = 5
 EXIT_CODES = {
     "arrived": 0,
     "guide_lost": 2,
+    "pin_not_reached": 2,
     "stuck_unrecoverable": 2,
     "travel_timeout": 2,
     "combat_timeouts_exceeded": 2,

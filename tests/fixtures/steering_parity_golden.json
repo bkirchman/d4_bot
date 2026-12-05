@@ -165,25 +165,25 @@
       null
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ]
   ],
   "search_guide_lost": [
@@ -404,25 +404,25 @@
       null
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ],
     [
-      "arrived",
+      "searching",
       null,
       null,
       0,
-      "arrived"
+      "pin_not_reached"
     ]
   ],
   "recovery_budget": [
