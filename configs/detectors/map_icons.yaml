@@ -1,0 +1,38 @@
+type: map_icons
+cadence: 3
+frame_size: [1920, 1080]
+reticle_center: [918, 540]
+max_candidates: 150
+merge_distance: 10
+hud_rois:
+  - map_hud_tabs
+  - map_hud_rank
+  - map_hud_season
+  - map_hud_legion
+  - map_hud_war_plan
+  - map_hud_favors
+  - map_hud_legend
+  - map_hud_sidebar
+waypoint:
+  plain:
+    template: configs/templates/map_icons/waypoint_plain.png
+    crop: [709, 591, 27, 27]
+    threshold: 0.75
+  selected:
+    template: configs/templates/map_icons/waypoint_selected.png
+    crop: [899, 520, 38, 38]
+    threshold: 0.80
+city:
+  plain:
+    template: configs/templates/map_icons/city_plain.png
+    crop: [933, 394, 28, 30]
+    threshold: 0.80
+  selected:
+    template: configs/templates/map_icons/city_selected.png
+    crop: [901, 523, 38, 40]
+    threshold: 0.80
+cyan:
+  hue_range: [80, 110]
+  saturation_min: 30
+  value_min: 100
+  min_area: 35

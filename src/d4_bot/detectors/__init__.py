@@ -30,6 +30,7 @@ from .bar_fill import BarFillDetector
 from .reward_dialog import RewardDialogDetector
 from .interact_label import InteractLabelDetector
 from .map_hover import MapHoverDetector
+from .map_icons import MapIconsDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover",
+    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover", "map_icons",
 )
 
 
@@ -57,8 +58,8 @@ def build_detectors(
 
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
-        # Map hover is reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem != "map_hover"]
+        # Map detectors are reserved for an explicitly selected map-pan consumer.
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -113,6 +114,10 @@ def build_detectors(
             detectors[detector_name] = MapHoverDetector(
                 cfg, rois, config_dir.parent, text_engine=text_engine, season=season,
             )
+            continue
+
+        if detector_type == "map_icons":
+            detectors[detector_name] = MapIconsDetector(cfg, rois, config_dir.parent)
             continue
 
         if detector_type in ("segment_bar", "bar_fill"):
@@ -248,7 +253,7 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
         elif isinstance(detector, InteractLabelDetector):
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
-        elif isinstance(detector, MapHoverDetector):
+        elif isinstance(detector, (MapHoverDetector, MapIconsDetector)):
             continue
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)

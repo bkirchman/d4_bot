@@ -10,6 +10,7 @@ from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
 from d4_bot.detectors.interact_label import InteractLabelResult
 from d4_bot.detectors.map_hover import MapHoverResult
+from d4_bot.detectors.map_icons import MapIconsDetector, MapIconsResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -61,6 +62,8 @@ class GameState:
     reward_dialog_frame_id: int | None = None
     map_hover: MapHoverResult | None = None
     map_hover_frame_id: int | None = None
+    map_icons: MapIconsResult | None = None
+    map_icons_frame_id: int | None = None
     interact_label: InteractLabelResult | None = None
     interact_label_frame_id: int | None = None
 
@@ -271,6 +274,21 @@ class GameStateUpdater:
             map_hover = None
         map_hover_frame_id = map_hover.frame_id if map_hover is not None else None
 
+        map_icons = detector_results.get("map_icons")
+        if map_icons is not None and not isinstance(map_icons, MapIconsResult):
+            raise TypeError("Detector 'map_icons' must return MapIconsResult or None")
+        if screen_mode != "MAP":
+            map_icons = None
+        if map_icons is not None and "map_hover" in self._detectors:
+            if map_hover is None or map_icons.frame_id != map_hover.frame_id:
+                map_icons = None
+            else:
+                detector = self._detectors["map_icons"]
+                if not isinstance(detector, MapIconsDetector):
+                    raise TypeError("Detector 'map_icons' must be a MapIconsDetector for card occlusion")
+                map_icons = detector.with_card(map_icons, map_hover.card_rect)
+        map_icons_frame_id = map_icons.frame_id if map_icons is not None else None
+
         interact_label = detector_results.get("interact_label")
         if interact_label is not None and not isinstance(interact_label, InteractLabelResult):
             raise TypeError("Detector 'interact_label' must return InteractLabelResult or None")
@@ -340,6 +358,8 @@ class GameStateUpdater:
             reward_dialog_frame_id=reward_dialog_frame_id,
             map_hover=map_hover,
             map_hover_frame_id=map_hover_frame_id,
+            map_icons=map_icons,
+            map_icons_frame_id=map_icons_frame_id,
             interact_label=interact_label,
             interact_label_frame_id=interact_label_frame_id,
         )
