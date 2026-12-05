@@ -12,6 +12,7 @@ from d4_bot.state import GameState
 
 
 PRE_EFFECT_SETTLING_TICKS = 2
+CADENCE_TOLERANCE_MS = 1e-3
 
 
 def validate_steering_config(
@@ -129,6 +130,8 @@ class SteeringDriver:
         self.last_significant_change_frame_id: int | None = None
         self.last_burst_frame_id: int | None = None
         self.last_emission_attempt_frame_id: int | None = None
+        self.last_emission_attempt_timestamp: float | None = None
+        self._last_cadence_frame_timestamp: float | None = None
         self.previous_burst_direction: SteeringVector | None = None
         self.last_emission_sig_change = False
         self.last_emission_stale_reuse = False
@@ -143,8 +146,11 @@ class SteeringDriver:
         self._stuck_monitor.reset_window()
         self.previous_burst_direction = None
         self.last_emission_attempt_frame_id = None
+        self.last_emission_attempt_timestamp = None
+        self._last_cadence_frame_timestamp = None
 
     def in_pre_effect_window(self, frame_id: int) -> bool:
+        # TODO: latency ticks represent different elapsed times at different capture frame rates.
         if self.last_significant_change_frame_id is None:
             return False
         return frame_id < self.last_significant_change_frame_id + self._latency_frames + PRE_EFFECT_SETTLING_TICKS
@@ -160,12 +166,26 @@ class SteeringDriver:
     ) -> Action | None:
         self.last_emission_sig_change = False
         self.last_emission_stale_reuse = False
+        timestamp = frame.timestamp
+        valid_timestamp = isinstance(timestamp, (int, float)) and math.isfinite(timestamp)
+        previous_frame_timestamp = self._last_cadence_frame_timestamp
+        self._last_cadence_frame_timestamp = timestamp if valid_timestamp else None
         if self.last_emission_attempt_frame_id is not None:
-            fps = _capture_fps_from_services(services)
-            elapsed_ms = (frame.frame_id - self.last_emission_attempt_frame_id) * (1000.0 / fps)
-            if not elapsed_ms >= float(self._emission_interval_ms):
+            previous_timestamp = self.last_emission_attempt_timestamp
+            if (
+                valid_timestamp
+                and previous_timestamp is not None and math.isfinite(previous_timestamp)
+                and timestamp >= previous_timestamp
+                and (previous_frame_timestamp is None or timestamp >= previous_frame_timestamp)
+            ):
+                elapsed_ms = (timestamp - previous_timestamp) * 1000.0
+            else:
+                fps = _capture_fps_from_services(services)
+                elapsed_ms = (frame.frame_id - self.last_emission_attempt_frame_id) * (1000.0 / fps)
+            if elapsed_ms + CADENCE_TOLERANCE_MS < self._emission_interval_ms:
                 return None
         self.last_emission_attempt_frame_id = frame.frame_id
+        self.last_emission_attempt_timestamp = timestamp if isinstance(timestamp, (int, float)) else None
         steering, stale_reuse, stale_ticks, stale_exhausted = resolve_direction()
         if steering is None:
             if stale_exhausted:

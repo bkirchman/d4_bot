@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
+import pytest
+
 from framework.contrib.content_loops import CommandRegistry
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
@@ -69,6 +71,116 @@ def test_cadence_uses_attempts_and_elapsed_time_at_capture_fps() -> None:
     assert driver.last_emission_stale_reuse
     assert driver.last_skip_emission_frame_id is None
     assert driver.last_skip_emission_stale_ticks is None
+
+
+def test_cadence_uses_elapsed_timestamps_without_capture_service() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    for frame_id in range(6):
+        action = driver.emit_on_cadence(StampedFrame(frame_id, frame_id / 24, None), {}, resolve)
+        assert (action is not None) == (frame_id in (0, 5))
+    assert driver.last_emission_attempt_frame_id == 5
+    assert driver.last_emission_attempt_timestamp == 5 / 24
+
+
+def test_cadence_60fps_timestamps_match_frame_pacing() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    for frame_id in range(25):
+        action = driver.emit_on_cadence(_frame(frame_id), {}, resolve)
+        assert (action is not None) == (frame_id in (0, 12, 24))
+
+
+def test_cadence_100ms_at_60fps_emits_every_six_ticks() -> None:
+    driver, _ = _driver(emission_interval_ms=100)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    emissions = [
+        frame_id for frame_id in range(60)
+        if driver.emit_on_cadence(_frame(frame_id), {}, resolve) is not None
+    ]
+    assert emissions == list(range(0, 60, 6))
+
+
+def test_cadence_tolerance_boundary() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    assert driver.emit_on_cadence(StampedFrame(0, 0.0, None), {}, resolve) is not None
+    assert driver.emit_on_cadence(StampedFrame(100, 0.199998, None), {}, resolve) is None
+    assert driver.emit_on_cadence(StampedFrame(101, math.nextafter(0.2, -math.inf), None), {}, resolve) is not None
+
+
+@pytest.mark.parametrize("timestamp", [-1.0, math.nan, math.inf, None])
+def test_invalid_or_backward_timestamp_falls_back_to_frame_id(timestamp: float | None) -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    services = {"capture": SimpleNamespace(fps=60)}
+    assert driver.emit_on_cadence(StampedFrame(0, 1.0, None), services, resolve) is not None
+    assert driver.emit_on_cadence(StampedFrame(5, timestamp, None), services, resolve) is None
+    assert driver.last_emission_attempt_frame_id == 0
+    assert driver.emit_on_cadence(StampedFrame(12, timestamp, None), services, resolve) is not None
+    assert driver.last_emission_attempt_frame_id == 12
+    assert driver.last_emission_attempt_timestamp == timestamp or (
+        isinstance(timestamp, float) and math.isnan(timestamp)
+        and math.isnan(driver.last_emission_attempt_timestamp)
+    )
+    assert driver.emit_on_cadence(StampedFrame(24, 2.0, None), services, resolve) is not None
+    assert driver.last_emission_attempt_timestamp == 2.0
+
+
+def test_missing_direction_still_updates_timestamp_attempt() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    no_direction = lambda: (None, False, 0, False)
+    direction = lambda: (SteeringVector(1, 0), False, 0, False)
+    assert driver.emit_on_cadence(StampedFrame(0, 0.0, None), {}, no_direction) is None
+    assert driver.last_emission_attempt_frame_id == 0
+    assert driver.last_emission_attempt_timestamp == 0.0
+    assert driver.emit_on_cadence(StampedFrame(100, 0.1, None), {}, direction) is None
+    assert driver.emit_on_cadence(StampedFrame(101, 0.2, None), {}, direction) is not None
+
+
+def test_non_numeric_timestamp_falls_back_and_next_call_recovers() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    services = {"capture": SimpleNamespace(fps=60)}
+    assert driver.emit_on_cadence(StampedFrame(0, 1.0, None), services, resolve) is not None
+    invalid = StampedFrame(12, "invalid", None)
+    assert driver.emit_on_cadence(invalid, services, resolve) is not None
+    assert driver.last_emission_attempt_timestamp is None
+    assert driver.emit_on_cadence(StampedFrame(24, 2.0, None), services, resolve) is not None
+    assert driver.last_emission_attempt_timestamp == 2.0
+
+
+def test_fallback_requires_nominal_capture_fps() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    assert driver.emit_on_cadence(StampedFrame(0, 1.0, None), {}, resolve) is not None
+    with pytest.raises(ValueError, match="capture.*fps"):
+        driver.emit_on_cadence(StampedFrame(12, math.nan, None), {}, resolve)
+
+
+def test_timestamp_regression_since_skipped_frame_uses_frame_id() -> None:
+    driver, _ = _driver(emission_interval_ms=200)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    services = {"capture": SimpleNamespace(fps=60)}
+    assert driver.emit_on_cadence(StampedFrame(0, 1.0, None), services, resolve) is not None
+    assert driver.emit_on_cadence(StampedFrame(5, 1.15, None), services, resolve) is None
+    assert driver.emit_on_cadence(StampedFrame(12, 1.1, None), services, resolve) is not None
+    assert driver.last_emission_attempt_timestamp == 1.1
+
+
+@pytest.mark.parametrize("fps", [24.0, 23.7])
+def test_cadence_slow_capture_over_five_seconds_has_overlapping_bursts(fps: float) -> None:
+    driver, _ = _driver(emission_interval_ms=200, burst_duration_ms=400)
+    resolve = lambda: (SteeringVector(1, 0), False, 0, False)
+    actions = [
+        action for frame_id in range(math.ceil(5 * fps))
+        if (action := driver.emit_on_cadence(StampedFrame(frame_id, frame_id / fps, None), {}, resolve)) is not None
+    ]
+    assert 23 <= len(actions) <= 26
+    assert all(
+        (current.timestamp - previous.timestamp) * 1000 <= previous.payload["move_duration"]
+        for previous, current in zip(actions, actions[1:])
+    )
 
 
 def test_stick_scaling_rounding_and_clamping() -> None:
@@ -145,6 +257,8 @@ def test_reset_transient_preserves_run_history_and_alternating_side() -> None:
     assert driver.active_recovery is None
     assert driver.previous_burst_direction is None
     assert driver.last_emission_attempt_frame_id is None
+    assert driver.last_emission_attempt_timestamp is None
+    assert driver._last_cadence_frame_timestamp is None
     assert driver.reapproach_left_next is False
     assert monitor.stuck_event_count == count
     assert driver.last_significant_change_frame_id == significant_frame

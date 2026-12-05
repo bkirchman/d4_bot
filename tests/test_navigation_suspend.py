@@ -247,6 +247,8 @@ def test_resume_resets_exact_transient_state() -> None:
         "active_recovery": None,
         "previous_burst_direction": None,
         "last_emission_attempt_frame_id": None,
+        "last_emission_attempt_timestamp": None,
+        "_last_cadence_frame_timestamp": None,
     }
 
 
