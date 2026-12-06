@@ -1,9 +1,11 @@
 map_pan:
   # PLACEHOLDER: zoom levels, settle times and motion limits need rig calibration.
+  # Legacy MAP1C-A level placeholders, not used as an absolute zoom signature.
   far_taps: 0
   near_taps: 1
   max_zoom_taps: 10
-  pan_settle_frames: 3
+  # W1 release tail stops within about 0.25 s at 60 fps.
+  pan_settle_frames: 15
   zoom_settle_frames: 30
   # Worst-case processing age of the decision frame measured in the paced benchmark: 2.82 frames.
   # MAP1C-B settle gate: latency_frames + loop_margin_frames + pan/zoom_settle_frames.
@@ -30,3 +32,37 @@ map_pan:
   max_seconds: 90
   max_no_progress: 4
   neighbours_radius_px: 40
+  # Direction/duration resolve from buttons.yaml: PLACEHOLDER, measure live.
+  zoom_in_command: map_zoom_in
+  zoom_out_command: map_zoom_out
+  # Counted from observed saturation, never inferred from icon size.
+  far_zoom_taps: 1
+  near_zoom_taps: 1
+  max_zoom_retries: 2
+  zoom_noop_tolerance: 0.04
+  # Require this adjacent-frame scale stability for zoom_settle_frames
+  # before taking either endpoint of a zoom measurement. Unstable frames wait
+  # in zoom_settle_frames windows, up to max_zoom_retries; never resend a tap
+  # while its animation is still moving.
+  zoom_stability_tolerance: 0.02
+  # PLACEHOLDER: W1 sampled tap ratio about 1.25-1.3; measure live on the rig.
+  zoom_tap_ratio_expected: 1.3
+  zoom_tap_ratio_tolerance: 0.3
+  scale_roi: [520, 180, 960, 500]
+  reticle_center: [918, 540]
+  reticle_mask: [868, 490, 100, 100]
+  # The map_icons HUD mask intersecting the default scale crop.
+  scale_hud_masks: [[820, 140, 280, 50]]
+  target_lost_reads: 8
+  map_lost_reads: 3
+  confirm_reads: 2
+  association_radius_px: 120
+  wrong_card_max_pushes: 6
+  wrong_card_max_ms: 400
+  hold_threshold_px: 1000
+  burst_ms: 150
+  resend_ms: 80
+  stick_magnitude: 100
+  max_compare_px: 80
+  speed_learning_gain: 0.65
+  progress_min_px: 3

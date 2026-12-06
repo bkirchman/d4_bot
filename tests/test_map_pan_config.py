@@ -51,6 +51,19 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
     ("coarse_radius_px", 39), ("near_radius_px", 0),
     ("snap_jump_factor", 1), ("max_pushes", 0), ("max_seconds", float("inf")),
     ("max_no_progress", 0), ("neighbours_radius_px", -1),
+    ("far_zoom_taps", 2), ("near_zoom_taps", -1), ("near_zoom_taps", 11),
+    ("max_zoom_retries", True), ("zoom_noop_tolerance", 1),
+    ("zoom_stability_tolerance", 0), ("zoom_stability_tolerance", 1),
+    ("zoom_tap_ratio_expected", 1), ("zoom_tap_ratio_tolerance", 1.3),
+    ("scale_roi", [0, 0, 0, 500]), ("scale_roi", [0, 0, 960]),
+    ("reticle_center", [918, True]), ("reticle_mask", [0, 0, 100, -1]),
+    ("scale_hud_masks", "bad"), ("scale_hud_masks", [[0, 0, 0, 10]]),
+    ("target_lost_reads", 0), ("map_lost_reads", 0), ("confirm_reads", 1),
+    ("association_radius_px", 0), ("wrong_card_max_pushes", 0),
+    ("wrong_card_max_ms", 401), ("wrong_card_max_ms", 49),
+    ("hold_threshold_px", float("nan")), ("burst_ms", 80), ("resend_ms", 150),
+    ("stick_magnitude", 101), ("max_compare_px", 81), ("speed_learning_gain", 1.1),
+    ("progress_min_px", 0), ("zoom_in_command", ""),
 ])
 def test_config_rejects_invalid_values(field: str, value: object) -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
@@ -94,3 +107,27 @@ def test_aim_duration_registry_and_real_zoom_commands() -> None:
 def test_aim_duration_rejects_invalid_command(command: dict) -> None:
     with pytest.raises(ValueError):
         build_command_registry({"zoom": command})
+
+
+def test_skill_config_fields_and_zoom_commands() -> None:
+    config = load_map_pan_config(ROOT / "configs", "s09")
+    assert config.far_zoom_taps == config.near_zoom_taps == 1
+    assert config.zoom_noop_tolerance == 0.04
+    assert config.zoom_tap_ratio_expected == 1.3 and config.zoom_tap_ratio_tolerance == 0.3
+    assert config.pan_settle_frames == 15 and config.max_compare_px == 80
+    commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
+    config.validate_commands(commands)
+    with pytest.raises(ValueError, match="unknown zoom command"):
+        replace(config, zoom_in_command="missing").validate_commands(commands)
+    commands.register("not_zoom", lambda: {"move_x": 100, "move_y": 0, "move_duration": 80})
+    with pytest.raises(ValueError, match="aim_duration"):
+        replace(config, zoom_in_command="not_zoom").validate_commands(commands)
+
+
+@pytest.mark.parametrize("missing", ["max_zoom_retries", "scale_hud_masks", "near_zoom_taps"])
+def test_skill_config_fields_required(tmp_path: Path, missing: str) -> None:
+    values = yaml.safe_load((ROOT / "configs" / "map_pan.yaml").read_text())
+    del values["map_pan"][missing]
+    (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"missing required key '{missing}'"):
+        load_map_pan_config(tmp_path, "s09")

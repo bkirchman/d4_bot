@@ -1,0 +1,360 @@
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import math
+
+import numpy as np
+import pytest
+
+from map_sim import MapSimulator, SimIcon
+from d4_bot.detectors.map_icons import IconKind
+from d4_bot.detectors.map_pan import MapPanResult
+from d4_bot.processors.map_pan import MapPanState
+
+
+@pytest.mark.parametrize("distance", [200, 600, 1500])
+@pytest.mark.parametrize("direction", [
+    (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
+])
+def test_targets_in_all_directions(distance: float, direction: tuple[int, int]) -> None:
+    norm = math.hypot(*direction)
+    sim = MapSimulator((distance * direction[0] / norm, distance * direction[1] / norm))
+    assert sim.run() == "on_target"
+    assert sim.zoom_level == 1 and sim.lock == "target" and sim.open
+    assert sim.now / sim.fps < sim.config.max_seconds
+    pushes = [entry for entry in sim.skill.logs if entry["event"] == "push"]
+    assert len(pushes) < sim.config.max_pushes
+    for axis in ("move_x", "move_y"):
+        signs = [np.sign(entry["push"][axis]) for entry in pushes if entry["push"][axis]]
+        assert sum(a != b for a, b in zip(signs, signs[1:])) <= 6
+    assert all(set(action.payload) <= {"move_x", "move_y", "move_duration", "aim_x", "aim_y", "aim_duration"}
+               for _, action in sim.actions)
+
+
+@pytest.mark.parametrize("prior", [0.5, 2])
+def test_speed_learning_wrong_prior(prior: float) -> None:
+    sim = MapSimulator((1500, 0), prior_factor=prior)
+    sim.skill.config = replace(sim.config, hold_threshold_px=2000)
+    assert sim.run() == "on_target"
+    decisions = [e for e in sim.skill.logs if "measured_motion" in e and e["phase"] == "coarse" and not e["snap"]]
+    assert len(decisions) >= 4
+    assert decisions[3]["speed_estimate"] == pytest.approx(430, rel=0.25)
+
+
+@pytest.mark.parametrize("delay", [3, 6])
+def test_push_decisions_respect_gate(delay: int) -> None:
+    sim = MapSimulator((600, 0), delay=delay)
+    assert sim.run() == "on_target"
+    last_input = None
+    for entry in sim.skill.logs:
+        if entry["event"] == "push" or entry["event"] == "zoom":
+            if last_input is not None:
+                assert entry["frame_id"] >= last_input["gate_until"]
+        if entry["event"] in ("push", "resend", "release", "zoom"):
+            last_input = entry
+    assert sim.survival.expected_absence_until is not None
+
+
+def test_neighbour_grabs_then_nudges_to_target() -> None:
+    sim = MapSimulator((350, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 325, 0))
+    assert sim.run() == "on_target"
+    assert sim.lock == "target"
+    assert next(lock for _, lock in sim.lock_history if lock is not None) == "neighbour"
+    assert any(e["phase"] == "confirm" and e["event"] == "push" for e in sim.skill.logs)
+
+
+def test_same_kind_neighbour_with_title() -> None:
+    sim = MapSimulator((200, 0), kind="city", neighbour=SimIcon("neighbour", "city", 175, 0), expected_title=True)
+    assert sim.run() == "on_target"
+    assert sim.lock == "target"
+
+
+def test_blind_zone_card_is_proof() -> None:
+    sim = MapSimulator((10, 0))
+    assert sim.run() == "on_target" and sim.lock == "target"
+
+
+def test_occluded_target_lost() -> None:
+    sim = MapSimulator((600, 0), hidden=True)
+    assert sim.run() == "target_lost"
+    assert not any(e["event"] == "push" for e in sim.skill.logs)
+
+
+def test_target_becomes_occluded() -> None:
+    sim = MapSimulator((600, 0))
+    sim.hide_at = 180
+    assert sim.run() == "target_lost"
+
+
+def test_edge_no_progress() -> None:
+    sim = MapSimulator((600, 0), map_edge=0)
+    assert sim.run() == "no_progress"
+
+
+def test_map_closed_mid_run() -> None:
+    sim = MapSimulator((600, 0))
+    sim.close_at = 190
+    assert sim.run() == "map_lost"
+
+
+def test_zoom_noop_fails_after_configured_retries() -> None:
+    sim = MapSimulator(zoom_broken=True)
+    assert sim.run() == "zoom_failed"
+    zooms = [e for e in sim.skill.logs if e["event"] == "zoom"]
+    assert len(zooms) == 1 + 1 + sim.config.max_zoom_retries
+    assert not any(e["event"] == "push" for e in sim.skill.logs)
+
+
+@pytest.mark.parametrize("ratio", [1.2, 1.5])
+def test_zoom_ratio_variants(ratio: float) -> None:
+    sim = MapSimulator((600, 0), zoom_tap_ratio=ratio)
+    assert sim.run() == "on_target"
+
+
+def test_near_zoom_expected_lock_drop() -> None:
+    sim = MapSimulator((200, 0))
+    assert sim.run() == "on_target"
+    assert any(e["phase"] == "zoom_near" and e["event"] == "zoom" for e in sim.skill.logs)
+
+
+def test_pan_integrates_once_and_skip_is_not_zero() -> None:
+    sim = MapSimulator((600, 0))
+    while sim.skill._push is None:
+        sim.tick()
+    skill = sim.skill
+    start = skill._push["start_id"]
+    frame, state = sim.outputs[sim.now]
+    result = MapPanResult(-20, 1, 1, start + 3, True, 3)
+    state = replace(state, map_pan=result)
+    skill._integrate(state)
+    motion = skill._push_motion.copy()
+    skill._integrate(state)
+    assert np.array_equal(motion, skill._push_motion)
+    skill._integrate(replace(state, map_pan=None))
+    assert np.array_equal(motion, skill._push_motion)
+    skill._integrate(replace(state, map_pan=MapPanResult(-30, 1, 1, start + 9, True, 3)))
+    assert skill._push_motion == pytest.approx([-50, 2])
+    assert skill._push_invalid
+
+
+def test_missing_pan_outputs_and_invalid_fallback() -> None:
+    sim = MapSimulator((600, 0))
+    sim.gap_frames = set(range(180, 240, 3))
+    sim.bad_pan_frames = set(range(240, 270, 3))
+    assert sim.run() == "on_target"
+    assert any(e.get("fallback") for e in sim.skill.logs)
+
+
+def test_simulator_rejects_comparison_above_145() -> None:
+    sim = MapSimulator()
+    sim.now = 3
+    sim._outputs()
+    sim.now = 6
+    sim.map_offset += [146, 0]
+    _, state = sim._outputs()
+    assert state.map_pan is not None and not state.map_pan.valid and state.map_pan.span_frames == 3
+    sim.now = 9
+    sim.map_offset += [100, 0]
+    _, state = sim._outputs()
+    assert state.map_pan is not None and state.map_pan.valid
+
+
+def test_deterministic_logs() -> None:
+    first, second = MapSimulator((600, 0), seed=42), MapSimulator((600, 0), seed=42)
+    assert first.run() == second.run() == "on_target"
+    assert json.dumps(first.skill.logs, sort_keys=True) == json.dumps(second.skill.logs, sort_keys=True)
+
+
+def test_timeout_and_wrong_card_caps() -> None:
+    sim = MapSimulator()
+    sim.skill.config = replace(sim.config, max_seconds=0.1)
+    assert sim.run() == "pan_timeout"
+    wrong = MapSimulator((10, 0), expected_title=True)
+    wrong.skill.expected_title = "other title"
+    assert wrong.run() == "wrong_card"
+
+
+def test_rejected_selector_candidates() -> None:
+    sim = MapSimulator((600, 0))
+    sim.skill.selector = lambda candidates: None
+    assert sim.run() == "target_lost"
+
+
+@pytest.mark.parametrize("kind", ["city", "waypoint", "whisper_fight"])
+def test_all_target_kinds(kind: IconKind) -> None:
+    sim = MapSimulator((600, 0), kind=kind)
+    assert sim.run() == "on_target" and sim.lock == "target"
+
+
+def test_reticle_missing_counts_fresh_reads() -> None:
+    sim = MapSimulator()
+    sim.reticle_missing = True
+    assert sim.run() == "map_lost"
+    assert sim.now - sim.delay == sim.config.map_lost_reads * 3
+
+
+def test_blind_zone_without_any_icon_detection() -> None:
+    sim = MapSimulator((10, 0))
+    sim.omit_blind_selected = True
+    assert sim.run() == "on_target"
+    assert any(e.get("card_proof") for e in sim.skill.logs)
+
+
+def test_near_zoom_out_noop_retries() -> None:
+    sim = MapSimulator((200, 0))
+    while sim.skill.state != MapPanState.ZOOM_BACK:
+        sim.tick()
+        assert sim.skill.outcome is None
+    sim.broken_zoom_direction = -1
+    assert sim.run() == "zoom_failed"
+    taps = [e for e in sim.skill.logs if e["phase"] == "zoom_back" and e["event"] == "zoom"]
+    assert len(taps) == 1 + sim.config.max_zoom_retries
+
+
+def test_zoom_in_from_far_noop_retries() -> None:
+    sim = MapSimulator((200, 0))
+    while sim.skill.state != MapPanState.ZOOM_NEAR:
+        sim.tick()
+        assert sim.skill.outcome is None
+    sim.broken_zoom_direction = 1
+    assert sim.run() == "zoom_failed"
+    taps = [e for e in sim.skill.logs if e["phase"] == "zoom_near" and e["event"] == "zoom"]
+    assert len(taps) == 1 + sim.config.max_zoom_retries
+
+
+def test_long_hold_resends_and_comparison_budget() -> None:
+    sim = MapSimulator((1500, 0))
+    assert sim.run() == "on_target"
+    assert any(e["event"] == "resend" for e in sim.skill.logs)
+    assert sim.skill._hold_used
+    assert all(action.payload["move_duration"] <= sim.config.burst_ms
+               for _, action in sim.actions if "move_duration" in action.payload)
+    assert max(math.hypot(p.dx, p.dy) for p in sim.pan_outputs if p.valid) <= 80
+
+
+@pytest.mark.parametrize("delay", [3, 6])
+def test_release_tail_settles_within_gate(delay: int) -> None:
+    sim = MapSimulator((600, 0), release_tail_s=0.25, delay=delay)
+    assert sim.run() == "on_target"
+
+
+def test_snap_is_not_speed_learning() -> None:
+    sim = MapSimulator()
+    while sim.skill._push is None:
+        sim.tick()
+    skill = sim.skill
+    start = skill._push["start_id"]
+    _, state = sim.outputs[sim.now]
+    skill._integrate(replace(state, map_pan=MapPanResult(-140, 0, 1, start + 3, True, 3)))
+    assert skill._push_snap
+    estimate = skill.speed_estimates["FAR"]
+    frame, state = sim.outputs[sim.now]
+    skill._end_push(frame, None)
+    assert skill.speed_estimates["FAR"] == estimate
+
+
+def test_incomplete_motion_does_not_update_speed_or_progress() -> None:
+    sim = MapSimulator()
+    while sim.skill._push is None:
+        sim.tick()
+    skill = sim.skill
+    skill._push_invalid = True
+    estimate = skill.speed_estimates["FAR"]
+    frame, _ = sim.outputs[sim.now]
+    skill._end_push(frame, None)
+    assert skill.speed_estimates["FAR"] == estimate and skill._no_progress == 0
+
+
+def test_cached_hover_cannot_confirm_twice() -> None:
+    sim = MapSimulator((10, 0))
+    while sim.skill._confirm_count != 1:
+        sim.tick()
+        assert sim.skill.outcome is None
+    frame, state = sim.outputs[sim.now]
+    assert state.map_hover is not None and state.map_icons is not None
+    cached = replace(state.map_hover, frame_id=sim.skill._last_confirm_id)
+    skill = sim.skill
+    skill._log(frame, "decision", intervening=True)
+    for i in range(1, 4):
+        next_frame = replace(frame, frame_id=frame.frame_id + i, timestamp=frame.timestamp + i / sim.fps)
+        next_state = replace(state, map_hover=cached, map_icons=replace(state.map_icons, frame_id=next_frame.frame_id))
+        skill.step(next_frame, next_state, {})
+    assert skill._confirm_count == 1 and skill.outcome is None
+
+
+def test_reject_list_excludes_candidate() -> None:
+    sim = MapSimulator((600, 0), reject_positions=((1518, 540),))
+    assert sim.run() == "target_lost"
+
+
+def test_custom_selector_returns_only_eligible_candidate() -> None:
+    sim = MapSimulator((600, 0))
+    sim.skill.selector = lambda candidates: replace(candidates[0], kind="city")
+    with pytest.raises(ValueError, match="outside the eligible set"):
+        sim.run()
+
+
+def test_card_vanishing_during_near_zoom_is_expected() -> None:
+    sim = MapSimulator((100, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 0, 0))
+    reads = []
+    for _ in range(3000):
+        sim.tick()
+        if sim.skill.state == MapPanState.ZOOM_NEAR and sim.now % 3 == 0:
+            reads.append(sim.latest_hover.title)
+        if sim.skill.outcome is not None:
+            break
+    assert sim.skill.outcome == "on_target"
+    assert reads[0] == "neighbour" and None in reads
+    assert sim.icon_sizes["target"] == pytest.approx(28 * 1.35)
+
+
+@pytest.mark.parametrize("radius", [10, 30])
+def test_grab_radius_is_test_geometry_not_a_required_calibration(radius: float) -> None:
+    sim = MapSimulator((600, 0))
+    sim.grab_radius = radius
+    assert sim.run() == "on_target"
+
+
+def test_unstable_pre_zoom_frame_waits_for_full_plateau() -> None:
+    sim = MapSimulator((600, 0))
+    sim.unstable_until = 40
+    assert sim.run() == "on_target"
+    first = next(e for e in sim.skill.logs if e["event"] == "zoom")
+    assert first["frame_id"] >= 40 + sim.config.zoom_settle_frames
+
+
+def test_unstable_post_zoom_waits_without_resending_tap() -> None:
+    sim = MapSimulator((600, 0))
+    while not any(e["event"] == "zoom" for e in sim.skill.logs):
+        sim.tick()
+    sim.unstable_until = sim.now + 55
+    last_unstable = sim.unstable_until
+    assert sim.run() == "on_target"
+    first_measurement = next(e for e in sim.skill.logs if "scale_ratio" in e)
+    assert first_measurement["frame_id"] >= last_unstable + sim.config.zoom_settle_frames
+    taps_before_measurement = [e for e in sim.skill.logs
+                               if e["event"] == "zoom" and e["frame_id"] < first_measurement["frame_id"]]
+    assert len(taps_before_measurement) == 1
+    assert any(e.get("not_settled") for e in sim.skill.logs)
+
+
+def test_unstable_zoom_exhausts_wait_retries() -> None:
+    sim = MapSimulator((600, 0))
+    sim.unstable_until = 1000
+    assert sim.run() == "zoom_failed"
+    assert not any("scale_ratio" in e or e["event"] == "zoom" for e in sim.skill.logs)
+    retries = [e["settle_retry"] for e in sim.skill.logs if e.get("not_settled")]
+    assert retries == list(range(1, sim.config.max_zoom_retries + 2))
+
+
+def test_stability_gap_cannot_count_unobserved_frames() -> None:
+    sim = MapSimulator()
+    frame, state = sim._outputs()
+    skill = sim.skill
+    skill._observe_stability(frame, state)
+    for i in range(1, 5):
+        skill._observe_stability(replace(frame, frame_id=i), state)
+    assert skill._stable_comparisons == 4
+    skill._observe_stability(replace(frame, frame_id=10), state)
+    assert skill._stable_comparisons == 0

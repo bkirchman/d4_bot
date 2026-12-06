@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from framework.contrib.content_loops import CommandRegistry
+
 from framework.contrib.config import load_layered_config
 
 
@@ -56,9 +58,36 @@ class MapPanConfig:
     max_seconds: float
     max_no_progress: int
     neighbours_radius_px: float
+    zoom_in_command: str
+    zoom_out_command: str
+    far_zoom_taps: int
+    near_zoom_taps: int
+    max_zoom_retries: int
+    zoom_noop_tolerance: float
+    zoom_stability_tolerance: float
+    zoom_tap_ratio_expected: float
+    zoom_tap_ratio_tolerance: float
+    scale_roi: tuple[int, int, int, int]
+    reticle_center: tuple[int, int]
+    reticle_mask: tuple[int, int, int, int]
+    scale_hud_masks: tuple[tuple[int, int, int, int], ...]
+    target_lost_reads: int
+    map_lost_reads: int
+    confirm_reads: int
+    association_radius_px: float
+    wrong_card_max_pushes: int
+    wrong_card_max_ms: int
+    hold_threshold_px: float
+    burst_ms: int
+    resend_ms: int
+    stick_magnitude: int
+    max_compare_px: float
+    speed_learning_gain: float
+    progress_min_px: float
 
     def __post_init__(self) -> None:
-        for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames"):
+        for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
+                     "max_zoom_retries", "near_zoom_taps"):
             _integer(getattr(self, name), name, minimum=0)
         for name in ("max_zoom_taps", "min_push_ms", "max_push_ms", "max_hold_ms", "max_pushes", "max_no_progress"):
             _integer(getattr(self, name), name)
@@ -75,6 +104,55 @@ class MapPanConfig:
             raise ValueError("map pan config gain must be at most 1 and snap_jump_factor greater than 1")
         if self.near_radius_px > self.coarse_radius_px:
             raise ValueError("map pan config near_radius_px must not exceed coarse_radius_px")
+        for name in ("far_zoom_taps", "target_lost_reads", "map_lost_reads", "confirm_reads",
+                     "wrong_card_max_pushes", "wrong_card_max_ms", "burst_ms", "resend_ms", "stick_magnitude"):
+            _integer(getattr(self, name), name)
+        if self.far_zoom_taps != 1:
+            raise ValueError("FAR must be one zoom-in tap after saturation")
+        if (self.stick_magnitude > 100 or self.resend_ms >= self.burst_ms or self.wrong_card_max_ms > 400
+                or self.wrong_card_max_ms < self.min_push_ms or self.confirm_reads < 2):
+            raise ValueError("invalid stick magnitude, resend interval or wrong-card push limit")
+        for name in ("zoom_noop_tolerance", "zoom_stability_tolerance", "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance",
+                     "association_radius_px", "hold_threshold_px", "max_compare_px",
+                     "speed_learning_gain", "progress_min_px"):
+            _number(getattr(self, name), name)
+        if (self.zoom_noop_tolerance >= 1 or self.zoom_stability_tolerance >= 1 or self.speed_learning_gain > 1
+                or self.zoom_tap_ratio_expected <= 1 or self.max_compare_px > 80
+                or self.zoom_tap_ratio_tolerance >= self.zoom_tap_ratio_expected
+                or self.near_zoom_taps > self.max_zoom_taps):
+            raise ValueError("invalid zoom, learning or comparison bound")
+        if not isinstance(self.scale_hud_masks, (tuple, list)):
+            raise ValueError("scale_hud_masks must contain rectangles")
+        for name, length in (("scale_roi", 4), ("reticle_mask", 4), ("reticle_center", 2)):
+            value = getattr(self, name)
+            if not isinstance(value, (tuple, list)) or len(value) != length:
+                raise ValueError(f"{name} must contain {length} integers")
+            for item in value:
+                _integer(item, name, minimum=0)
+            if length == 4 and min(value[2:]) <= 0:
+                raise ValueError(f"{name} must have positive dimensions")
+        for rectangle in self.scale_hud_masks:
+            if not isinstance(rectangle, (tuple, list)) or len(rectangle) != 4:
+                raise ValueError("scale_hud_masks must contain rectangles")
+            for item in rectangle:
+                _integer(item, "scale_hud_masks", minimum=0)
+            if min(rectangle[2:]) <= 0:
+                raise ValueError("scale_hud_masks must have positive dimensions")
+        for name in ("zoom_in_command", "zoom_out_command"):
+            if not isinstance(getattr(self, name), str) or not getattr(self, name).strip():
+                raise ValueError(f"{name} must be a non-empty command name")
+
+    def validate_commands(self, commands: CommandRegistry) -> None:
+        for name in (self.zoom_in_command, self.zoom_out_command):
+            if name not in commands:
+                raise ValueError(f"unknown zoom command '{name}'")
+            payload = commands.get(name)()
+            if set(payload) != {"aim_x", "aim_y", "aim_duration"}:
+                raise ValueError(f"zoom command '{name}' must be an aim_duration payload")
+            for key in ("aim_x", "aim_y", "aim_duration"):
+                _integer(payload[key], key, minimum=-100 if key != "aim_duration" else 1)
+                if key != "aim_duration" and payload[key] > 100:
+                    raise ValueError(f"{key} exceeds controller range")
 
 
 def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
