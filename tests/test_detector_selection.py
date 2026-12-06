@@ -44,11 +44,12 @@ def test_default_detector_builder_still_builds_all(monkeypatch: pytest.MonkeyPat
     detectors = builders.build_detectors(CONFIG_DIR / "detectors", rois, overrides)
     expected = [
         path.stem for path in sorted((CONFIG_DIR / "detectors").glob("*.yaml"))
-        if path.stem not in ("map_hover", "map_icons")
+        if path.stem not in ("map_hover", "map_icons", "map_pan")
     ]
     assert list(detectors) == expected + ["minimap_pin"]
     assert "map_hover" not in detectors
     assert "map_icons" not in detectors
+    assert "map_pan" not in detectors
     assert {"yolo", "roi_motion", "minimap_pin", "class_map"} <= set(built)
 
 

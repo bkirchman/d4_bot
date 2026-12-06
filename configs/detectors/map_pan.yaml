@@ -1,0 +1,21 @@
+type: map_pan
+# One displacement per three input frames; span_frames identifies the interval.
+# Correlation runs at half resolution; dx/dy remain full-resolution pixels.
+cadence: 3
+roi: map_pan
+reticle_roi: map_reticle
+min_response: 0.5
+# Regional displacement disagreement identifies zoom, not translation.
+zoom_disagreement_px: 2.0
+zoom_scale_min: 0.001
+# Conservative guard covers the decaying zoom animation after its last detectable scale change.
+zoom_guard_frames: 30
+hud_rois:
+  - map_hud_tabs
+  - map_hud_rank
+  - map_hud_season
+  - map_hud_legion
+  - map_hud_war_plan
+  - map_hud_favors
+  - map_hud_legend
+  - map_hud_sidebar

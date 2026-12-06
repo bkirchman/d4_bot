@@ -31,6 +31,7 @@ from .reward_dialog import RewardDialogDetector
 from .interact_label import InteractLabelDetector
 from .map_hover import MapHoverDetector
 from .map_icons import MapIconsDetector
+from .map_pan import MapPanDetector
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover", "map_icons",
+    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover", "map_icons", "map_pan",
 )
 
 
@@ -59,7 +60,7 @@ def build_detectors(
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
         # Map detectors are reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons")]
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -118,6 +119,19 @@ def build_detectors(
 
         if detector_type == "map_icons":
             detectors[detector_name] = MapIconsDetector(cfg, rois, config_dir.parent)
+            continue
+
+        if detector_type == "map_pan":
+            screen_path = detector_path / "screen_mode.yaml"
+            screen_cfg = _merge_dicts(_load_yaml_mapping(screen_path), _resolve_detector_override(season_overrides, "screen_mode"))
+            screen_cfg["enter_evaluations"] = 1
+            screen = _build_screen_mode(screen_cfg, rois, screen_path, config_dir, 1)
+            hover_path = detector_path / "map_hover.yaml"
+            hover_cfg = _merge_dicts(_load_yaml_mapping(hover_path), _resolve_detector_override(season_overrides, "map_hover"))
+            hover_cfg["cadence"] = 1
+            hover_cfg["text"] = {"enabled": False, "cadence": 1}
+            hover = MapHoverDetector(hover_cfg, rois, config_dir.parent)
+            detectors[detector_name] = MapPanDetector(cfg, rois, screen, hover)
             continue
 
         if detector_type in ("segment_bar", "bar_fill"):
@@ -253,7 +267,7 @@ def build_detector_registry(
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
         elif isinstance(detector, InteractLabelDetector):
             registry.register(name, lambda frame, detector=detector: detector._measure(frame)[0])
-        elif isinstance(detector, (MapHoverDetector, MapIconsDetector)):
+        elif isinstance(detector, (MapHoverDetector, MapIconsDetector, MapPanDetector)):
             continue
         elif isinstance(detector, CadencedFillLevelDetector):
             registry.register(name, lambda frame, detector=detector: detector.detector(frame).liquid_found)

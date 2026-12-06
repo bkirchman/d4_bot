@@ -71,6 +71,24 @@ def build_command_registry(buttons_config: dict[str, dict[str, Any]]) -> Command
             registry.register(command_name, _payload_factory(payload))
             continue
 
+        if command_type == "aim_duration":
+            for key in ("aim_x", "aim_y", "duration_ms"):
+                _validate_required_key(command_name, command, key)
+                value = command[key]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError(f"buttons config command '{command_name}' {key} must be an integer")
+                if key != "duration_ms" and not -100 <= value <= 100:
+                    raise ValueError(f"buttons config command '{command_name}' {key} must be between -100 and 100")
+                if key == "duration_ms" and not 1 <= value <= 2147483647:
+                    raise ValueError(f"buttons config command '{command_name}' duration_ms must be positive")
+            payload = {
+                "aim_x": command["aim_x"],
+                "aim_y": command["aim_y"],
+                "aim_duration": command["duration_ms"],
+            }
+            registry.register(command_name, _payload_factory(payload))
+            continue
+
         if command_type == "trigger_duration":
             has_rt = "trigger" in command
             has_lt = "trigger_lt" in command
@@ -98,7 +116,7 @@ def build_command_registry(buttons_config: dict[str, dict[str, Any]]) -> Command
 
         raise ValueError(
             f"buttons config command '{command_name}' has unsupported type '{command_type}'. "
-            "Supported types: button_duration, hat_duration, move_duration, trigger_duration"
+            "Supported types: button_duration, hat_duration, move_duration, trigger_duration, aim_duration"
         )
 
     return registry
