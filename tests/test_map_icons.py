@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs"
 W1 = ROOT / "frames" / "wl_w1_map_pan_whisper" / "frames"
 CITY = ROOT / "frames" / "wl_w1c_city_card" / "frames"
+FIGHT = ROOT / "frames" / "wl_w1d_fight_icon" / "frames"
 
 
 def settings() -> dict:
@@ -71,6 +72,18 @@ def find(result: MapIconsResult, kind: str, state: str, x: int, y: int, slack: i
     (CITY, 387, "city", "selected", 920, 543),
     (CITY, 774, "city", "selected", 920, 543),
     (CITY, 96, "waypoint", "plain", 467, 638),
+    (FIGHT, 299, "whisper_fight", "plain", 1009, 631),
+    (FIGHT, 748, "whisper_fight", "plain", 983, 605),
+    (FIGHT, 1496, "whisper_fight", "plain", 1032, 637),
+    (FIGHT, 2094, "whisper_fight", "plain", 821, 544),
+    (FIGHT, 2244, "whisper_fight", "plain", 821, 544),
+    (FIGHT, 1047, "whisper_fight", "selected", 923, 543),
+    (FIGHT, 1199, "whisper_fight", "selected", 923, 543),
+    (FIGHT, 1944, "whisper_fight", "selected", 921, 543),
+    (FIGHT, 2393, "whisper_fight", "selected", 907, 544),
+    (FIGHT, 2543, "whisper_fight", "selected", 920, 544),
+    (FIGHT, 2692, "whisper_fight", "selected", 919, 541),
+    (FIGHT, 2992, "whisper_fight", "selected", 919, 541),
 ])
 def test_recorded_kind_and_state(folder: Path, number: int, kind: str, state: str, x: int, y: int) -> None:
     matches = find(measure(recorded(folder, number)), kind, state, x, y)
@@ -79,6 +92,7 @@ def test_recorded_kind_and_state(folder: Path, number: int, kind: str, state: st
 
 @pytest.mark.parametrize(("kind", "state"), [
     ("waypoint", "plain"), ("waypoint", "selected"), ("city", "plain"), ("city", "selected"),
+    ("whisper_fight", "plain"), ("whisper_fight", "selected"),
 ])
 @pytest.mark.parametrize(("x", "y", "occluded"), [(900, 520, False), (150, 170, True), (1200, 700, False)])
 def test_pasted_icon_and_hud_mask(kind: str, state: str, x: int, y: int, occluded: bool) -> None:
@@ -138,6 +152,7 @@ def test_no_icons_returns_empty() -> None:
 @pytest.mark.parametrize(("kind", "state", "folder", "number"), [
     ("waypoint", "plain", W1, 7373), ("waypoint", "selected", W1, 7373),
     ("city", "plain", CITY, 96), ("city", "selected", CITY, 387),
+    ("whisper_fight", "plain", FIGHT, 299), ("whisper_fight", "selected", FIGHT, 1047),
 ])
 def test_template_is_masked_recording_crop(kind: str, state: str, folder: Path, number: int) -> None:
     spec = settings()[kind][state]
@@ -179,6 +194,8 @@ def test_sorted_distance_and_cap() -> None:
     ("city", "plain", "crop", [1910, 100, 28, 30]),
     ("city", "plain", "threshold", float("nan")),
     ("city", "selected", "template", None),
+    ("whisper_fight", "plain", "template", "missing.png"),
+    ("whisper_fight", "selected", "threshold", 1.1),
 ])
 def test_invalid_template_config(kind: str, state: str, field: str, value: object) -> None:
     config = deepcopy(settings())
@@ -197,6 +214,30 @@ def test_invalid_root_config(key: str, value: object) -> None:
     config[key] = value
     with pytest.raises(ValueError):
         detector(config)
+
+
+@pytest.mark.parametrize("number", [3957, 6594])
+def test_other_whisper_is_not_fight_at_reticle(number: int) -> None:
+    result = measure(recorded(W1, number))
+    assert not any(c.kind == "whisper_fight" and (c.cx - 918) ** 2 + (c.cy - 540) ** 2 < 40 ** 2
+                   for c in result.candidates)
+
+
+def test_fight_proposal_threshold_validation() -> None:
+    config = settings()
+    config["whisper_fight"]["proposal_threshold"] = 1.1
+    with pytest.raises(ValueError):
+        detector(config)
+
+
+def test_fight_card_occlusion() -> None:
+    image = np.full((1080, 1920, 3), 140, dtype=np.uint8)
+    paste(image, "whisper_fight", "plain", 900, 520)
+    d = detector()
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None
+    marked = d.with_card(result, (890, 500, 60, 60))
+    assert find(marked, "whisper_fight", "plain", 914, 534, 1)[0].occluded
 
 
 def test_factory_cadence_and_state_occlusion() -> None:

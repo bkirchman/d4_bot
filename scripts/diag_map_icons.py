@@ -30,7 +30,7 @@ def main() -> None:
     detector = MapIconsDetector(config, load_rois(configs / "rois.yaml"), ROOT)
     counts: dict[str, Counter[int]] = {
         f"{kind}.{state}": Counter()
-        for kind in ("waypoint", "city") for state in ("plain", "selected")
+        for kind in ("waypoint", "city", "whisper_fight") for state in ("plain", "selected")
     }
     active: dict[str, list[int]] = {name: [] for name in counts}
     samples = missing = capped = 0

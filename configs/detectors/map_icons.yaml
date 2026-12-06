@@ -31,6 +31,16 @@ city:
     template: configs/templates/map_icons/city_selected.png
     crop: [901, 523, 38, 40]
     threshold: 0.80
+whisper_fight:
+  proposal_threshold: 0.70
+  plain:
+    template: configs/templates/map_icons/fight_plain.png
+    crop: [995, 617, 28, 28]
+    threshold: 0.80
+  selected:
+    template: configs/templates/map_icons/fight_selected.png
+    crop: [905, 525, 36, 36]
+    threshold: 0.80
 cyan:
   hue_range: [80, 110]
   saturation_min: 30

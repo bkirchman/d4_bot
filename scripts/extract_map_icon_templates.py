@@ -15,6 +15,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("waypoint_frames", type=Path)
     parser.add_argument("city_frames", type=Path)
+    parser.add_argument("--fight-frames", type=Path,
+                        default=ROOT / "frames" / "wl_w1d_fight_icon" / "frames")
     args = parser.parse_args()
     config = yaml.safe_load((ROOT / "configs" / "detectors" / "map_icons.yaml").read_text(encoding="utf-8"))
     for kind, state, frames, number in (
@@ -22,6 +24,8 @@ def main() -> None:
         ("waypoint", "selected", args.waypoint_frames, 7373),
         ("city", "plain", args.city_frames, 96),
         ("city", "selected", args.city_frames, 387),
+        ("whisper_fight", "plain", args.fight_frames, 299),
+        ("whisper_fight", "selected", args.fight_frames, 1047),
     ):
         spec = config[kind][state]
         path = frames / f"frame_{number:08}.jpg"
@@ -32,7 +36,10 @@ def main() -> None:
         crop = image[y:y + h, x:x + w]
         if crop.shape[:2] != (h, w):
             raise ValueError(f"{kind}.{state} crop does not fit frame")
-        if kind == "waypoint" and state == "plain":
+        if kind == "whisper_fight":
+            mask = np.zeros((h, w), dtype=np.uint8)
+            mask[2:-2, 2:-2] = 255
+        elif kind == "waypoint" and state == "plain":
             mask = np.zeros((h, w), dtype=np.uint8)
             cv2.circle(mask, (13, 13), 11, 255, -1)
             mask[15:, :] = 0
