@@ -39,3 +39,17 @@ waypoint_corner:
 text:
   enabled: false
   cadence: 60
+# Unrecognized hover cards (dungeons, etc.): a dark panel between two long vertical
+# borders; reported as kind "other" only when no known kind matches.
+other:
+  search: [660, 40, 780, 660]
+  edge_min: 20
+  min_edge_run: 150
+  width_min: 300
+  width_max: 540
+  dark_value_max: 75
+  dark_saturation_max: 80
+  dark_fraction_min: 0.7
+  top_max: 300
+  above_bottom_max: 520
+  right_left_min: 958

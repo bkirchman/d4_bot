@@ -85,6 +85,55 @@ def test_recorded_city_no_card(number: int) -> None:
     assert result.card_kind is None and result.card_rect is None and not result.ambiguous
 
 
+PAN03_FRAMES = ROOT / "frames" / "map_pan_03" / "frames"
+W1D_FRAMES = ROOT / "frames" / "wl_w1d_fight_icon" / "frames"
+
+
+@pytest.mark.parametrize("number", [485, 500, 513, 514, 530, 540, 553, 556])
+def test_recorded_dungeon_card_is_other_with_rect(number: int) -> None:
+    # "Dungeon - Refuge of the Lost" card at the reticle; no known header word or action glyph.
+    result = measure(recorded(number, PAN03_FRAMES))
+    assert result.reticle_present and result.card_kind == "other" and not result.ambiguous
+    assert result.card_rect is not None
+    x, y, w, h = result.card_rect
+    assert 728 <= x <= 735 and 215 <= y <= 221 and 390 <= w <= 400 and 286 <= h <= 294
+    assert (result.title, result.objective, result.expiry) == (None, None, None)
+
+
+@pytest.mark.parametrize(("folder", "number"), [
+    *((PAN03_FRAMES, n) for n in (222, 250, 280, 310, 340, 370, 400, 430, 462)),
+    (W1D_FRAMES, 300), (W1D_FRAMES, 800), (FRAMES, 1000), (FRAMES, 3000), (FRAMES, 4500),
+])
+def test_reticle_only_frames_have_no_other_card(folder: Path, number: int) -> None:
+    result = measure(recorded(number, folder))
+    assert result.reticle_present
+    assert result.card_kind is None and result.card_rect is None
+
+
+def test_known_kind_keeps_priority_over_other() -> None:
+    result = measure(recorded(5815))
+    assert result.card_kind == "whisper"
+    result = measure(recorded(483, CITY_FRAMES))
+    assert result.card_kind == "waypoint"
+
+
+def test_synthetic_dark_panel_is_other_and_flat_map_is_not() -> None:
+    image = np.full((1080, 1920, 3), (120, 140, 150), dtype=np.uint8)
+    assert measure(image).card_kind is None
+    cv2.rectangle(image, (740, 200), (1140, 500), (90, 95, 100), 8)
+    image[204:497, 744:1137] = 28
+    result = measure(image)
+    assert result.card_kind == "other" and result.card_rect is not None
+    x, y, w, h = result.card_rect
+    assert abs(x - 740) <= 6 and abs(w - 400) <= 10 and h >= 280
+    covering = image.copy()
+    # A panel over the reticle is not a hover card.
+    covering[:] = (120, 140, 150)
+    cv2.rectangle(covering, (700, 300), (1100, 650), (90, 95, 100), 8)
+    covering[304:647, 704:1097] = 28
+    assert measure(covering).card_kind is None
+
+
 @pytest.mark.parametrize("number", [820, 830])
 def test_fading_tall_waypoint_keeps_tall_rectangle(number: int) -> None:
     result = measure(recorded(number, CITY_FRAMES))
@@ -266,6 +315,8 @@ def test_uniform_bright_background_is_not_a_reticle(brightness: int) -> None:
     ("waypoint_tall", "roi", "missing"), ("waypoint_tall", "template", "missing.png"),
     ("action", "threshold", float("nan")), ("text", "enabled", "yes"),
     ("text", "cadence", 0),
+    ("other", "search", [0, 0, 0, 10]), ("other", "width_min", 600), ("other", "edge_min", 0),
+    ("other", "dark_fraction_min", 1.5), ("other", "min_edge_run", True),
 ])
 def test_invalid_config(key: str, field: str, value: object) -> None:
     config = deepcopy(settings())
@@ -318,6 +369,29 @@ def test_enabled_text_reads_tall_waypoint_title() -> None:
     assert result is not None and result.card_kind == "waypoint"
     assert result.title == "Kurast Bazaar"
     assert result.objective is None and result.expiry is None
+
+
+def test_enabled_text_reads_other_card_title_only() -> None:
+    class Engine:
+        def __init__(self) -> None:
+            self.images: list[np.ndarray] = []
+
+        def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
+            self.images.append(image)
+            return "Refuge of the Lost", 1.0
+
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 3}
+    engine = Engine()
+    d = detector(config, text_engine=engine, season="s09")
+    image = recorded(513, PAN03_FRAMES)
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None and result.card_kind == "other" and result.card_rect is not None
+    assert result.title == "Refuge of the Lost" and result.objective is None and result.expiry is None
+    assert len(engine.images) == 1 and engine.images[0].shape[:2] == (40, 360)
+    x, y, w, _ = result.card_rect
+    expected = image[y + 55:y + 95, x + (w - 360) // 2:x + (w - 360) // 2 + 360]
+    assert np.array_equal(engine.images[0], cv2.cvtColor(expected, cv2.COLOR_BGR2GRAY))
 
 
 def test_factory_text_uses_vocabulary_and_season_override() -> None:

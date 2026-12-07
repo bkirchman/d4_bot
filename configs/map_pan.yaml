@@ -49,10 +49,18 @@ map_pan:
   zoom_stability_mad: 1.0
   # Above this value the pair is unstable without SIFT; SIFT only runs in between.
   zoom_unstable_mad: 4.0
+  # Saturation (zoom-out) taps need only a direction, not a precise ratio: a tap
+  # moved if masked MAD > zoom_unstable_mad, or a valid ratio (or a stage-1 SIFT
+  # estimate with at least zoom_moved_stage1_inliers inliers) differs from 1 by
+  # more than zoom_moved_ratio_delta.
+  zoom_moved_ratio_delta: 0.1
+  zoom_moved_stage1_inliers: 20
   # The hover card appears/disappears on zoom: mask its rect (plus margin) from
-  # either endpoint in both scale images, or this band when no rect is known.
+  # either endpoint in both scale images, or this band when no rect is known and
+  # a card was seen on card_band_confirm_reads consecutive hover reads.
   card_mask_margin_px: 24
   card_mask_band: [695, 55, 710, 605]
+  card_band_confirm_reads: 2
   # 2026-12-07: first IN ratio measured; remaining ratios are reciprocals of OUT.
   # Ordered from the saturated end.
   zoom_in_expected_ratios: [1.622, 1.875, 2.398, 3.324]

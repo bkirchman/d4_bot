@@ -31,7 +31,9 @@ from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
 from d4_bot.detectors.map_pan import measure_scale
 from d4_bot.health import load_health_config
 from d4_bot.map_pan_config import MapPanConfig, load_map_pan_config
-from d4_bot.processors.map_pan import MapPanSkill, ScaleCrop, pair_mask, scale_crop, zoom_pair_stable
+from d4_bot.processors.map_pan import (
+    CardBandDebounce, MapPanSkill, ScaleCrop, pair_mask, scale_crop, zoom_pair_stable,
+)
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex
 
@@ -166,8 +168,10 @@ class NeutralWatchdog:
             raise RuntimeError("deadline neutralization failed") from self.error
 
 
-def _crop(frame: StampedFrame, state: GameState, config: MapPanConfig) -> ScaleCrop:
-    return scale_crop(frame, state.map_hover, config)
+def _crop(frame: StampedFrame, state: GameState, config: MapPanConfig,
+          band: CardBandDebounce | None = None) -> ScaleCrop:
+    confirmed = band.observe(state.map_hover) if band is not None else False
+    return scale_crop(frame, state.map_hover, config, band_confirmed=confirmed)
 
 
 class Stability:
@@ -176,9 +180,10 @@ class Stability:
         self.previous: ScaleCrop | None = None
         self.frame_id: int | None = None
         self.count = 0
+        self.band = CardBandDebounce(config.card_band_confirm_reads)
 
     def observe(self, frame: StampedFrame, state: GameState) -> ScaleCrop:
-        current = _crop(frame, state, self.config)
+        current = _crop(frame, state, self.config, self.band)
         stable = False
         if self.previous is not None and self.frame_id == frame.frame_id - 1:
             mask = pair_mask(self.previous, current, self.config)

@@ -44,6 +44,7 @@ def verify_plateau(first: int, last: int) -> None:
         assert valid and abs(ratio - 1) <= 0.02, (frame_id, ratio, valid)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(("before", "after", "first", "last"), [
     ((759, 773), (783, 806), 773, 806),
     ((783, 806), (814, 832), 806, 832),

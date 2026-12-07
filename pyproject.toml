@@ -26,3 +26,9 @@ include = ["d4_bot*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Default runs skip slow recorded-frame replays. Run everything with:
+#   python -m pytest -m "slow or not slow"
+addopts = ["-m", "not slow"]
+markers = [
+    "slow: recorded-frame replay tests over 3 s; skipped by default",
+]

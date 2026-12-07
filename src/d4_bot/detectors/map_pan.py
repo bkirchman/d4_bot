@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import cv2
 import numpy as np
@@ -13,10 +13,26 @@ from .reward_dialog import RewardDialogDetector, Roi
 from .screen_mode import CadencedScreenModeDetector
 
 
+class ScaleMeasurement(NamedTuple):
+    ratio: float
+    inliers: int
+    valid: bool
+    # SIFT/RANSAC initialization, before flow refinement; 0 inliers when unavailable.
+    stage1_ratio: float
+    stage1_inliers: int
+
+
 def measure_scale(
     before_gray: np.ndarray, after_gray: np.ndarray, mask: np.ndarray,
 ) -> tuple[float, int, bool]:
     """Measure a settled zoom with scale-invariant initialization and flow refinement."""
+    return measure_scale_stages(before_gray, after_gray, mask)[:3]
+
+
+def measure_scale_stages(
+    before_gray: np.ndarray, after_gray: np.ndarray, mask: np.ndarray,
+) -> ScaleMeasurement:
+    """measure_scale plus the stage-1 (SIFT/RANSAC) estimate that seeds the refinement."""
     if (before_gray.ndim != 2 or before_gray.dtype != np.uint8
             or after_gray.shape != before_gray.shape or after_gray.dtype != np.uint8
             or mask.shape != before_gray.shape or mask.dtype != np.uint8):
@@ -25,24 +41,25 @@ def measure_scale(
     keypoints_a, descriptors_a = sift.detectAndCompute(before_gray, mask)
     keypoints_b, descriptors_b = sift.detectAndCompute(after_gray, mask)
     if descriptors_a is None or descriptors_b is None:
-        return 1.0, 0, False
+        return ScaleMeasurement(1.0, 0, False, 1.0, 0)
     matches = [
         pair[0] for pair in cv2.BFMatcher().knnMatch(descriptors_a, descriptors_b, k=2)
         if len(pair) == 2 and pair[0].distance < 0.7 * pair[1].distance
     ]
     if len(matches) < 20:
-        return 1.0, len(matches), False
+        return ScaleMeasurement(1.0, len(matches), False, 1.0, 0)
     source = np.float32([keypoints_a[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     destination = np.float32([keypoints_b[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     transform, consensus = cv2.estimateAffinePartial2D(
         source, destination, method=cv2.RANSAC, ransacReprojThreshold=2,
     )
     if transform is None or consensus is None:
-        return 1.0, 0, False
+        return ScaleMeasurement(1.0, 0, False, 1.0, 0)
     count = int(np.count_nonzero(consensus))
     ratio = math.hypot(float(transform[0, 0]), float(transform[1, 0]))
+    stage1 = (ratio, count) if math.isfinite(ratio) else (1.0, 0)
     if count < 20 or count < len(matches) * 0.5 or not math.isfinite(ratio):
-        return ratio, count, False
+        return ScaleMeasurement(ratio, count, False, *stage1)
     # Align scale first: ordinary LK patches cannot match a settled 1.5x zoom.
     size = (after_gray.shape[1], after_gray.shape[0])
     aligned = cv2.warpAffine(before_gray, transform, size)
@@ -52,18 +69,19 @@ def measure_scale(
         flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
     )
     if tracked is None or status is None:
-        return ratio, count, False
+        return ScaleMeasurement(ratio, count, False, *stage1)
     good = status.ravel().astype(bool)
     if np.count_nonzero(good) < 20:
-        return ratio, int(np.count_nonzero(good)), False
+        return ScaleMeasurement(ratio, int(np.count_nonzero(good)), False, *stage1)
     residual, consensus = cv2.estimateAffinePartial2D(
         source[good], tracked[good], method=cv2.RANSAC, ransacReprojThreshold=2,
     )
     if residual is None or consensus is None:
-        return ratio, 0, False
+        return ScaleMeasurement(ratio, 0, False, *stage1)
     count = int(np.count_nonzero(consensus))
     ratio *= math.hypot(float(residual[0, 0]), float(residual[1, 0]))
-    return ratio, count, math.isfinite(ratio) and count >= 20 and count >= np.count_nonzero(good) * 0.5
+    valid = math.isfinite(ratio) and count >= 20 and count >= np.count_nonzero(good) * 0.5
+    return ScaleMeasurement(ratio, count, bool(valid), *stage1)
 
 
 @dataclass(frozen=True, slots=True)

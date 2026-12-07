@@ -14,7 +14,7 @@ from .cadence import CadencedDetector
 from .reward_dialog import RewardDialogDetector, Roi
 
 
-CardKind = Literal["whisper", "waypoint"]
+CardKind = Literal["whisper", "waypoint", "other"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +56,7 @@ class MapHoverDetector:
         self.corner = self._template(config, "corner", rois, root, require_roi=False)
         self.waypoint_corner = self._template(config, "waypoint_corner", rois, root, require_roi=False)
         self.edge_strength_min = RewardDialogDetector._integer(config, "edge_strength_min", 1, 255)
+        self.other = self._other_settings(config.get("other"))
         scales = config["reticle"].get("scales")
         if not isinstance(scales, list) or not scales or any(
             isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v <= 1
@@ -214,6 +215,64 @@ class MapHoverDetector:
             right += 25
         return structure, (left, top, right - left, bottom - top)
 
+    @staticmethod
+    def _other_settings(spec: Any) -> dict[str, Any]:
+        if not isinstance(spec, dict):
+            raise ValueError("other must be a mapping")
+        integer = RewardDialogDetector._integer
+        settings: dict[str, Any] = {
+            "search": RewardDialogDetector._roi(spec.get("search"), "other search"),
+            "edge_min": integer(spec, "edge_min", 1, 255),
+            "min_edge_run": integer(spec, "min_edge_run", 20, 1080),
+            "width_min": integer(spec, "width_min", 1, 1920),
+            "width_max": integer(spec, "width_max", 1, 1920),
+            "dark_value_max": integer(spec, "dark_value_max", 1, 255),
+            "dark_saturation_max": integer(spec, "dark_saturation_max", 1, 255),
+            "dark_fraction_min": RewardDialogDetector._fraction(spec, "dark_fraction_min"),
+            "top_max": integer(spec, "top_max", 0, 1080),
+            "above_bottom_max": integer(spec, "above_bottom_max", 0, 1080),
+            "right_left_min": integer(spec, "right_left_min", 0, 1920),
+        }
+        if settings["width_min"] > settings["width_max"]:
+            raise ValueError("other width_min must not exceed width_max")
+        return settings
+
+    def _find_other(self, image: np.ndarray) -> Roi | None:
+        """Find an unrecognized hover card: a dark panel between two long straight vertical borders."""
+        settings = self.other
+        x0, y0, width, height = settings["search"]
+        crop = self._crop(image, settings["search"])
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.int16)
+        edges = np.zeros(gray.shape, dtype=np.uint8)
+        edges[:, 1:] = np.abs(np.diff(gray, axis=1)) >= settings["edge_min"]
+        edges = cv2.dilate(edges, np.ones((1, 3), dtype=np.uint8))
+        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, np.ones((9, 1), dtype=np.uint8))
+        run = settings["min_edge_run"]
+        edges = cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones((run, 1), dtype=np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats(edges)
+        borders = [(int(s[0]) + int(s[2]) // 2, int(s[1]), int(s[1]) + int(s[3])) for s in stats[1:count]]
+        dark = (hsv[:, :, 2] <= settings["dark_value_max"]) & (hsv[:, :, 1] <= settings["dark_saturation_max"])
+        best: tuple[float, Roi] | None = None
+        for left, left_top, left_bottom in borders:
+            for right, right_top, right_bottom in borders:
+                span = right - left
+                top, bottom = max(left_top, right_top), min(left_bottom, right_bottom)
+                if not settings["width_min"] <= span <= settings["width_max"] or bottom - top < run:
+                    continue
+                rect = (x0 + left, y0 + top, span, bottom - top)
+                if rect[1] > settings["top_max"] or not (
+                    rect[1] + rect[3] <= settings["above_bottom_max"] or rect[0] >= settings["right_left_min"]
+                ):
+                    continue
+                fraction = float(dark[top:bottom, left + 8:right - 8].mean())
+                if fraction < settings["dark_fraction_min"]:
+                    continue
+                score = (bottom - top) * fraction
+                if best is None or score > best[0]:
+                    best = (score, rect)
+        return None if best is None else best[1]
+
     def _measure(self, image: np.ndarray) -> tuple[Any, ...]:
         reticle_score = self._reticle_score(image)
         assert self.whisper.roi is not None and self.waypoint.roi is not None
@@ -268,6 +327,10 @@ class MapHoverDetector:
             whisper_structure, _ = self._panel(image, "whisper", whisper_pos)
             waypoint_structure, _ = self._panel(image, "waypoint", waypoint_pos)
             structure, rect, position = max(whisper_structure, waypoint_structure), None, None
+            if not ambiguous:
+                rect = self._find_other(image)
+                if rect is not None:
+                    kind, position = "other", (rect[0], rect[1])
         header_x = position[0] if position is not None else None
         header_y = position[1] if position is not None else None
         return (reticle_score >= self.reticle.threshold, reticle_score, kind, rect, whisper_score, waypoint_score,
@@ -290,7 +353,7 @@ class MapHoverDetector:
                 from framework.contrib.text import ReadStatus
 
                 x, y, width, height = rect
-                title_y = header_y + (30 if kind == "whisper" else 31)
+                title_y = header_y + {"whisper": 30, "waypoint": 31, "other": 55}[kind]
                 regions = {
                     "title": (x + (width - 360) // 2, title_y, 360, 40),
                     "objective": (x + (width - 360) // 2, header_y + 85, 360, 75),
@@ -306,7 +369,7 @@ class MapHoverDetector:
                 names = tuple(regions)
                 offset = (frame_id // self.text_cadence) % len(names)
                 for name in names[offset:] + names[:offset]:
-                    if kind == "waypoint" and name != "title":
+                    if kind != "whisper" and name != "title":
                         continue
                     roi = regions[name]
                     cropped = self._crop(frame.frame, roi)

@@ -69,6 +69,10 @@ test run that appeared verified but was not. `bot_framework` has no venv of its
 own by design; its tests run from d4_bot's venv. Creating a venv inside
 `bot_framework` yields an environment missing every dependency.
 
+Tests: `python -m pytest` skips tests marked `slow` (recorded-frame replays
+over 3 s). Run everything with `python -m pytest -m "slow or not slow"`; only
+the slow ones with `python -m pytest -m slow`.
+
 ## The build loop (repeat until milestone)
 
 1. Open BUILD_PLAN.md → next unfinished phase. Read its FEATURE_SPECS sections yourself first (10 min — this is the review that matters most).

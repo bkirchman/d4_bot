@@ -11,7 +11,7 @@ import numpy as np
 
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, IconKind
-from d4_bot.detectors.map_pan import measure_scale
+from d4_bot.detectors.map_pan import ScaleMeasurement, measure_scale, measure_scale_stages
 from d4_bot.map_pan import map_pan_burst
 from d4_bot.map_pan_config import MapPanConfig
 from d4_bot.state import GameState
@@ -44,8 +44,35 @@ def _clear(mask: np.ndarray, rect: Rect, roi: Rect) -> None:
         mask[top:bottom, left:right] = 0
 
 
-def scale_crop(frame: StampedFrame, hover: MapHoverResult | None, config: MapPanConfig) -> ScaleCrop:
-    """Return the grayscale scale crop, its static mask, and hover-card rects to mask in a pair."""
+def _card_seen(hover: MapHoverResult) -> bool:
+    return hover.card_kind is not None or hover.ambiguous or hover.title is not None
+
+
+class CardBandDebounce:
+    """Confirm a hover card over consecutive distinct hover reads before the band fallback may apply."""
+
+    def __init__(self, reads: int) -> None:
+        self.reads = reads
+        self._last_id: int | None = None
+        self._streak = 0
+
+    def observe(self, hover: MapHoverResult | None) -> bool:
+        if hover is None:
+            return False
+        if hover.frame_id != self._last_id:
+            self._last_id = hover.frame_id
+            self._streak = self._streak + 1 if _card_seen(hover) else 0
+        return _card_seen(hover) and self._streak >= self.reads
+
+
+def scale_crop(
+    frame: StampedFrame, hover: MapHoverResult | None, config: MapPanConfig, *, band_confirmed: bool = False,
+) -> ScaleCrop:
+    """Return the grayscale scale crop, its static mask, and hover-card rects to mask in a pair.
+
+    A reported card rect is always masked; the band fallback for a card without a rect
+    applies only when the caller confirmed the card (see CardBandDebounce).
+    """
     x, y, w, h = config.scale_roi
     image = frame.frame
     if (not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3
@@ -60,9 +87,19 @@ def scale_crop(frame: StampedFrame, hover: MapHoverResult | None, config: MapPan
         rx, ry, rw, rh = hover.card_rect
         margin = config.card_mask_margin_px
         cards = ((rx - margin, ry - margin, rw + 2 * margin, rh + 2 * margin),)
-    elif hover is not None and (hover.card_kind is not None or hover.ambiguous or hover.title is not None):
+    elif hover is not None and band_confirmed and _card_seen(hover):
         cards = (tuple(config.card_mask_band),)
     return gray, mask, cards
+
+
+def masked_mad(before: np.ndarray, after: np.ndarray, mask: np.ndarray) -> float | None:
+    """Masked grayscale mean absolute difference, or None for an empty or flat crop."""
+    if not np.count_nonzero(mask):
+        return None
+    minimum, maximum, _, _ = cv2.minMaxLoc(before, mask=mask)
+    if maximum <= minimum:
+        return None
+    return float(cv2.mean(cv2.absdiff(before, after), mask=mask)[0])
 
 
 def pair_mask(before: ScaleCrop, after: ScaleCrop, config: MapPanConfig) -> np.ndarray:
@@ -76,14 +113,12 @@ def pair_mask(before: ScaleCrop, after: ScaleCrop, config: MapPanConfig) -> np.n
 def zoom_pair_stable(
     before: np.ndarray, after: np.ndarray, mask: np.ndarray, config: MapPanConfig,
 ) -> bool:
-    if np.count_nonzero(mask):
-        minimum, maximum, _, _ = cv2.minMaxLoc(before, mask=mask)
-        if maximum > minimum:
-            difference = cv2.mean(cv2.absdiff(before, after), mask=mask)[0]
-            if difference < config.zoom_stability_mad:
-                return True
-            if difference > config.zoom_unstable_mad:
-                return False
+    difference = masked_mad(before, after, mask)
+    if difference is not None:
+        if difference < config.zoom_stability_mad:
+            return True
+        if difference > config.zoom_unstable_mad:
+            return False
     ratio, _, valid = measure_scale(before, after, mask)
     return valid and abs(ratio - 1) <= config.zoom_stability_tolerance
 
@@ -137,6 +172,7 @@ class MapPanSkill:
         self._settle_retries = 0
         self._saturation_taps = 0
         self._saturated = False
+        self._card_band = CardBandDebounce(config.card_band_confirm_reads)
         self.level = "FAR"
         # Zoom level index counted in rig levels from the saturated (most zoomed-out) end.
         self.level_taps = 0
@@ -203,7 +239,8 @@ class MapPanSkill:
         return Action(frame.frame_id, frame.timestamp, payload)
 
     def _crop(self, frame: StampedFrame, state: GameState) -> ScaleCrop:
-        return scale_crop(frame, state.map_hover, self.config)
+        return scale_crop(frame, state.map_hover, self.config,
+                          band_confirmed=self._card_band.observe(state.map_hover))
 
     def _observe_stability(self, frame: StampedFrame, state: GameState) -> None:
         current = self._crop(frame, state)
@@ -235,6 +272,29 @@ class MapPanSkill:
                 best = (steps, error)
         return 0 if best is None else best[0]
 
+    def _saturation_movement(
+        self, measurement: ScaleMeasurement, valid: bool, mad: float | None,
+    ) -> tuple[str, float | None]:
+        """Classify a zoom-out tap as moved/noop/indeterminate; also return any reliable ratio estimate."""
+        config = self.config
+        ratio = measurement.ratio
+        stage1 = measurement.stage1_ratio
+        stage1_reliable = (measurement.stage1_inliers >= config.zoom_moved_stage1_inliers
+                           and math.isfinite(stage1) and stage1 > 0)
+        if (valid and abs(ratio - 1) < config.zoom_noop_tolerance) or (
+                mad is not None and mad < config.zoom_stability_mad):
+            return "noop", None
+        delta = config.zoom_moved_ratio_delta
+        if valid and abs(ratio - 1) > delta:
+            estimate: float | None = ratio
+        elif stage1_reliable and abs(stage1 - 1) > delta:
+            estimate = stage1
+        else:
+            estimate = None
+        if estimate is not None or (mad is not None and mad > config.zoom_unstable_mad):
+            return "moved", estimate
+        return "indeterminate", None
+
     def _zoom(self, frame: StampedFrame, state: GameState) -> Action | None:
         if self._stable_comparisons < self.config.zoom_settle_frames:
             if self._settle_deadline is None:
@@ -258,12 +318,27 @@ class MapPanSkill:
             return self._issue(frame, dict(self.commands.get(name)()), "zoom", zoom=True)
         before = self._zoom_pending
         after = self._crop(frame, state)
-        ratio, inliers, valid = measure_scale(before[0], after[0], pair_mask(before, after, self.config))
-        valid = bool(valid) and math.isfinite(ratio) and ratio > 0
+        mask = pair_mask(before, after, self.config)
+        measurement = measure_scale_stages(before[0], after[0], mask)
+        ratio, inliers = measurement.ratio, measurement.inliers
+        valid = bool(measurement.valid) and math.isfinite(ratio) and ratio > 0
         noop = valid and abs(ratio - 1) < self.config.zoom_noop_tolerance
+        extra: dict[str, Any] = {}
+        estimate: float | None = None
+        if saturating:
+            mad = masked_mad(before[0], after[0], mask)
+            movement, estimate = self._saturation_movement(measurement, valid, mad)
+            extra = {"scale_mad": mad, "stage1_ratio": measurement.stage1_ratio,
+                     "stage1_inliers": measurement.stage1_inliers, "saturation_tap": movement,
+                     "refined_valid": valid}
+            # Saturation only needs moved/no-op; the refined ratio need not be valid.
+            noop = movement == "noop"
+            valid = movement != "indeterminate"
+            if estimate is not None:
+                ratio = estimate
         steps = self._infer_steps(ratio) if valid and not noop and not saturating else 0
         self._log(frame, "decision", scale_ratio=ratio, scale_inliers=inliers, scale_valid=valid,
-                  level_steps=steps, level_index=self.level_taps)
+                  level_steps=steps, level_index=self.level_taps, **extra)
         if not valid:
             # Indeterminate: the tap may have zoomed. Re-measure the same before frame; never resend.
             self._zoom_retries += 1
@@ -288,7 +363,8 @@ class MapPanSkill:
                 return self._finish(frame, "zoom_failed")
             return None
         if saturating:
-            if ratio >= 1:
+            # A direction estimate of 1 or more means the out-tap zoomed in.
+            if estimate is not None and estimate >= 1:
                 return self._finish(frame, "zoom_failed")
             self._zoom_retries = 0
             self._saturation_taps += 1
@@ -369,12 +445,21 @@ class MapPanSkill:
         self._lost_reads = 0
         return candidate
 
+    def _card_kind(self) -> str:
+        return "whisper" if self.target_kind == "whisper_fight" else "waypoint"
+
+    def _wrong_card_snapped(self, state: GameState) -> bool:
+        """A fresh, unambiguous hover card of another kind ("other", or the wrong known kind)."""
+        hover = state.map_hover
+        return (hover is not None and hover.frame_id >= self._gate_until and not hover.ambiguous
+                and hover.card_rect is not None and hover.card_kind is not None
+                and hover.card_kind != self._card_kind())
+
     def _card_matches(self, state: GameState, candidates: tuple[Candidate, ...]) -> bool:
         hover = state.map_hover
         if hover is None or hover.frame_id < self._gate_until or hover.ambiguous or hover.card_rect is None:
             return False
-        card_kind = "whisper" if self.target_kind == "whisper_fight" else "waypoint"
-        if hover.card_kind != card_kind:
+        if hover.card_kind != self._card_kind():
             return False
         if self.expected_title is not None and (hover.title is None or hover.title.casefold() != self.expected_title.casefold()):
             return False
@@ -549,6 +634,13 @@ class MapPanSkill:
             self._end_push(frame, candidate)
         if self._no_progress >= self.config.max_no_progress and self.state != MapPanState.CONFIRM:
             return self._finish(frame, "no_progress")
+        if self.state != MapPanState.CONFIRM and self._wrong_card_snapped(state):
+            assert hover is not None
+            self._log(frame, "wrong_card", card_kind=hover.card_kind, card_rect=list(hover.card_rect or ()),
+                      wrong_pushes=self._wrong_pushes)
+            if self._wrong_pushes >= self.config.wrong_card_max_pushes:
+                return self._finish(frame, "wrong_card")
+            return self._start_push(frame, wrong_card=True)
         blind = np.linalg.norm(self._position - self.config.reticle_center) <= self.config.neighbours_radius_px
         if candidate is None and not blind:
             self._lost_reads += 1

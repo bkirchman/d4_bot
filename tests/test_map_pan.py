@@ -211,6 +211,7 @@ def test_cadence_validation(cadence: object) -> None:
         detector(cadence)
 
 
+@pytest.mark.slow
 def test_cadence_three_matches_single_frame_left_hold() -> None:
     detectors = (detector(1), detector(3))
     sums = [0.0, 0.0]
@@ -240,14 +241,19 @@ def test_real_card_transition_frames() -> None:
             if previous is not None and present != previous:
                 transitions.append(n)
                 assert not result.valid
-            if n in (345, 833):
+            if n in (345, 834):
                 assert result.valid
             previous = present
-    assert transitions == [344, 815, 817, 826, 827, 832]
+    # Header-word dropouts on the fading waypoint (815-816, 826, 832) keep a rect via the generic "other" card.
+    assert transitions == [342, 833]
 
 
-@pytest.mark.parametrize(("first", "last"), [(750, 870), (990, 1020)])
-@pytest.mark.parametrize("cadence", [1, 3])
+@pytest.mark.parametrize(("cadence", "first", "last"), [
+    pytest.param(1, 750, 870, id="1-750-870", marks=pytest.mark.slow),
+    pytest.param(1, 990, 1020, id="1-990-1020"),
+    pytest.param(3, 750, 870, id="3-750-870"),
+    pytest.param(3, 990, 1020, id="3-990-1020"),
+])
 def test_real_zoom_frames_invalid(first: int, last: int, cadence: int) -> None:
     d = detector(cadence)
     results = []
@@ -258,6 +264,7 @@ def test_real_zoom_frames_invalid(first: int, last: int, cadence: int) -> None:
     assert results and not any(result.valid for result in results)
 
 
+@pytest.mark.slow
 def test_real_w1_taps() -> None:
     left = replay(W1, 1580, 1630)
     right = replay(W1, 2420, 2480)
@@ -267,6 +274,7 @@ def test_real_w1_taps() -> None:
     assert 80 <= sums[1] <= 100
 
 
+@pytest.mark.slow
 def test_real_w1_holds() -> None:
     left = replay(W1, 2989, 3127)
     right = replay(W1, 3251, 3389)

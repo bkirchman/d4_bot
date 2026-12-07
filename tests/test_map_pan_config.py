@@ -62,6 +62,9 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
     ("zoom_stability_mad", -1), ("zoom_stability_mad", 256), ("zoom_stability_mad", float("nan")),
     ("zoom_unstable_mad", 0.5), ("zoom_unstable_mad", 256), ("zoom_unstable_mad", float("nan")),
     ("card_mask_margin_px", -1), ("card_mask_margin_px", True),
+    ("zoom_moved_ratio_delta", 0.04), ("zoom_moved_ratio_delta", 1), ("zoom_moved_ratio_delta", float("nan")),
+    ("zoom_moved_stage1_inliers", 0), ("zoom_moved_stage1_inliers", True), ("zoom_moved_stage1_inliers", 2.5),
+    ("card_band_confirm_reads", 0), ("card_band_confirm_reads", True),
     ("card_mask_band", [695, 55, 0, 605]), ("card_mask_band", [695, 55, 710]),
     ("scale_roi", [0, 0, 0, 500]), ("scale_roi", [0, 0, 960]),
     ("reticle_center", [918, True]), ("reticle_mask", [0, 0, 100, -1]),
@@ -128,6 +131,8 @@ def test_skill_config_fields_and_zoom_commands() -> None:
     assert config.zoom_in_ratio_tolerance_fraction == 0.15 and config.zoom_stability_mad == 1.0
     assert config.zoom_unstable_mad == 4.0 and config.card_mask_margin_px == 24
     assert tuple(config.card_mask_band) == (695, 55, 710, 605)
+    assert config.zoom_moved_ratio_delta == 0.1 and config.zoom_moved_stage1_inliers == 20
+    assert config.card_band_confirm_reads == 2
     assert config.pan_settle_frames == 15 and config.max_compare_px == 80
     commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
     config.validate_commands(commands)
@@ -151,7 +156,8 @@ def test_new_fields_have_defaults_for_existing_configs(tmp_path: Path) -> None:
     values = yaml.safe_load((ROOT / "configs" / "map_pan.yaml").read_text())
     for key in ("zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band",
-                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"):
+                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance", "zoom_moved_ratio_delta",
+                "zoom_moved_stage1_inliers", "card_band_confirm_reads"):
         del values["map_pan"][key]
     (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
     config = load_map_pan_config(tmp_path, "s09")
@@ -159,3 +165,5 @@ def test_new_fields_have_defaults_for_existing_configs(tmp_path: Path) -> None:
     assert config.zoom_stability_mad == 1.0
     assert config.zoom_unstable_mad == 4.0 and config.card_mask_margin_px == 24
     assert config.card_mask_band == (695, 55, 710, 605)
+    assert config.zoom_moved_ratio_delta == 0.1 and config.zoom_moved_stage1_inliers == 20
+    assert config.card_band_confirm_reads == 2

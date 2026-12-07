@@ -88,8 +88,11 @@ class MapPanConfig:
     zoom_in_ratio_tolerance_fraction: float = 0.15
     zoom_stability_mad: float = 1.0
     zoom_unstable_mad: float = 4.0
+    zoom_moved_ratio_delta: float = 0.1
+    zoom_moved_stage1_inliers: int = 20
     card_mask_margin_px: int = 24
     card_mask_band: tuple[int, int, int, int] = (695, 55, 710, 605)
+    card_band_confirm_reads: int = 2
 
     def __post_init__(self) -> None:
         for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
@@ -144,6 +147,11 @@ class MapPanConfig:
                 or self.zoom_unstable_mad < self.zoom_stability_mad):
             raise ValueError("zoom_unstable_mad must be at least zoom_stability_mad and at most 255")
         _integer(self.card_mask_margin_px, "card_mask_margin_px", minimum=0)
+        _integer(self.card_band_confirm_reads, "card_band_confirm_reads")
+        _integer(self.zoom_moved_stage1_inliers, "zoom_moved_stage1_inliers")
+        if _number(self.zoom_moved_ratio_delta, "zoom_moved_ratio_delta") <= self.zoom_noop_tolerance or \
+                self.zoom_moved_ratio_delta >= 1:
+            raise ValueError("zoom_moved_ratio_delta must exceed zoom_noop_tolerance and be less than 1")
         if not isinstance(self.scale_hud_masks, (tuple, list)):
             raise ValueError("scale_hud_masks must contain rectangles")
         for name, length in (("scale_roi", 4), ("reticle_mask", 4), ("reticle_center", 2), ("card_mask_band", 4)):
@@ -200,7 +208,8 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
                 raise ValueError(f"map pan config level '{level}' missing required key '{key}'")
         return PanSpeed(**{key: data[key] for key in speed_keys})
     optional = {"zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
-                "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band",
+                "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band", "card_band_confirm_reads",
+                "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers",
                 "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:

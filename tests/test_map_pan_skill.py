@@ -5,12 +5,17 @@ import json
 import math
 import sys
 
+from pathlib import Path
+
+import cv2
 import numpy as np
 import pytest
 
+from framework.interfaces import StampedFrame
 from map_sim import MapSimulator, SimIcon
+from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import IconKind
-from d4_bot.detectors.map_pan import MapPanResult
+from d4_bot.detectors.map_pan import MapPanResult, ScaleMeasurement
 import d4_bot.processors.map_pan as pan_module
 from d4_bot.processors.map_pan import MapPanState
 
@@ -72,6 +77,35 @@ def test_same_kind_neighbour_with_title() -> None:
     assert sim.lock == "target"
 
 
+@pytest.mark.parametrize("kind", ["whisper_fight", "waypoint"])
+@pytest.mark.parametrize("decoy_kind", ["other", "wrong_known"])
+def test_snapped_decoy_card_is_wrong_card_and_skill_continues(kind: IconKind, decoy_kind: str) -> None:
+    # The decoy sits where the cursor rests after the first COARSE push, so it grabs the cursor.
+    other_kind: IconKind = "waypoint" if kind == "whisper_fight" else "whisper_fight"
+    sim = MapSimulator((600, 0), kind=kind)
+    sim.icons.append(SimIcon("decoy", kind if decoy_kind == "other" else other_kind, 243, 15))
+    if decoy_kind == "other":
+        sim.decoys.add("decoy")
+    assert sim.run() == "on_target" and sim.lock == "target"
+    assert ("decoy" in (lock for _, lock in sim.lock_history))
+    wrong = [e for e in sim.skill.logs if e["event"] == "wrong_card"]
+    assert wrong and wrong[0]["phase"] == "coarse"
+    assert wrong[0]["card_kind"] == ("other" if decoy_kind == "other" else
+                                     "waypoint" if kind == "whisper_fight" else "whisper")
+    pushes = [e for e in sim.skill.logs if e["event"] == "push" and e["frame_id"] == wrong[0]["frame_id"]]
+    assert pushes and sim.skill._wrong_pushes >= 1
+
+
+def test_sticky_decoy_ends_wrong_card_never_on_target() -> None:
+    sim = MapSimulator((600, 0), kind="waypoint")
+    sim.icons.append(SimIcon("decoy", "waypoint", 595, 0))
+    sim.decoys.add("decoy")
+    sim.skill.config = replace(sim.config, wrong_card_max_pushes=1)
+    assert sim.run() == "wrong_card"
+    assert sim.lock == "decoy" or "decoy" in (lock for _, lock in sim.lock_history)
+    assert sim.skill._wrong_pushes == 1
+
+
 def test_blind_zone_card_is_proof() -> None:
     sim = MapSimulator((10, 0))
     assert sim.run() == "on_target" and sim.lock == "target"
@@ -116,14 +150,26 @@ def test_nonuniform_saturation_and_far_measurements() -> None:
     assert len([e for e in sim.skill.logs if e["event"] == "zoom" and e["phase"] == "zoom_far"]) == 6
 
 
+def _scale_result(ratio: float, inliers: int, valid: bool) -> ScaleMeasurement:
+    return ScaleMeasurement(ratio, inliers, valid, ratio if valid else 1.0, inliers if valid else 0)
+
+
+def _patch_zoom_scale(monkeypatch, measure) -> None:
+    monkeypatch.setattr(pan_module, "measure_scale_stages", lambda *args: _scale_result(*measure(*args)))
+
+
+def _crop_at_level(sim: MapSimulator, frame, state, level: int):
+    return sim.skill._crop(replace(frame, frame=sim.frames[level]), state)
+
+
 @pytest.mark.parametrize("ratio", [0.3008, 0.4169, 0.5334, 0.6165])
 def test_saturation_accepts_each_outward_ratio(monkeypatch, ratio) -> None:
     sim = MapSimulator()
     skill = sim.skill
     frame, state = sim._outputs()
     skill._stable_comparisons = skill.config.zoom_settle_frames
-    skill._zoom_pending = skill._crop(frame, state)
-    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (ratio, 50, True))
+    skill._zoom_pending = _crop_at_level(sim, frame, state, sim.zoom_level - 1)
+    _patch_zoom_scale(monkeypatch, lambda *args: (ratio, 50, True))
     skill._zoom(frame, state)
     assert skill._saturation_taps == 1
     assert skill._zoom_retries == 0 and skill.outcome is None and skill._zoom_direction == "out"
@@ -134,10 +180,10 @@ def test_saturation_moving_tap_bound(monkeypatch) -> None:
     skill = sim.skill
     skill.config = replace(skill.config, max_zoom_taps=2)
     frame, state = sim._outputs()
-    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (0.3, 50, True))
+    _patch_zoom_scale(monkeypatch, lambda *args: (0.3, 50, True))
     for _ in range(2):
         skill._stable_comparisons = skill.config.zoom_settle_frames
-        skill._zoom_pending = skill._crop(frame, state)
+        skill._zoom_pending = _crop_at_level(sim, frame, state, sim.zoom_level - 1)
         skill._zoom(frame, state)
     assert skill.outcome == "zoom_failed" and skill._saturation_taps == 2
 
@@ -158,7 +204,7 @@ def test_level_specific_zoom_confirmation(monkeypatch, state, level, direction, 
     skill._saturated = True
     skill._stable_comparisons = skill.config.zoom_settle_frames
     skill._zoom_pending = skill._crop(frame, game_state)
-    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (ratio, 50, True))
+    _patch_zoom_scale(monkeypatch, lambda *args: (ratio, 50, True))
     skill._zoom(frame, game_state)
     assert (skill.outcome is None) is accepted
     assert skill.level_taps == level + ((1 if direction == "in" else -1) if accepted else 0)
@@ -497,14 +543,14 @@ def _near_entries(sim: MapSimulator) -> tuple[list[dict], list[dict]]:
 
 
 def _intercept_near_measurements(monkeypatch, sim: MapSimulator, results: list[tuple[float, int, bool]]) -> None:
-    real = pan_module.measure_scale
+    real = pan_module.measure_scale_stages
 
     def measure(*args):
         if sys._getframe(1).f_code.co_name == "_zoom" and sim.skill.state == MapPanState.ZOOM_NEAR and results:
-            return results.pop(0)
+            return _scale_result(*results.pop(0))
         return real(*args)
 
-    monkeypatch.setattr(pan_module, "measure_scale", measure)
+    monkeypatch.setattr(pan_module, "measure_scale_stages", measure)
 
 
 def test_map_pan_03_invalid_near_measurement_never_resends(monkeypatch) -> None:
@@ -617,7 +663,7 @@ def test_card_rect_and_margin_masked_in_both_images() -> None:
         x, y = config.scale_roi[:2]
         assert not mask[276 - y:524 - y, 1076 - x:1324 - x].any()
         assert mask[275 - y, 1200 - x] and mask[400 - y, 1324 - x]
-    band = pan_module.scale_crop(frame, replace(hover, card_rect=None), config)
+    band = pan_module.scale_crop(frame, replace(hover, card_rect=None), config, band_confirmed=True)
     assert band[2] == (tuple(config.card_mask_band),)
     mask = pan_module.pair_mask(without, band, config)
     bx, by, bw, bh = config.card_mask_band
@@ -644,3 +690,140 @@ def test_card_without_rect_uses_band_and_never_resends() -> None:
     assert len(measurements) == 1 + sim.config.max_zoom_retries
     assert not any(e["scale_valid"] for e in measurements)
     assert [e["remeasure"] for e in back if "remeasure" in e] == list(range(1, sim.config.max_zoom_retries + 1))
+
+
+def test_map_pan_03_dungeon_card_rect_gives_valid_near_tap_ratio() -> None:
+    # Replay of the live 514->553 NEAR tap: the detector's "other" card rect is masked in both images.
+    from pathlib import Path
+
+    import cv2
+    import yaml
+
+    from d4_bot.detectors import load_rois
+    from d4_bot.detectors.map_hover import MapHoverDetector
+    from d4_bot.detectors.map_pan import measure_scale
+    from framework.interfaces import StampedFrame
+
+    root = Path(__file__).resolve().parents[1]
+    folder = root / "frames" / "map_pan_03" / "frames"
+    paths = [folder / f"frame_{number:08}.jpg" for number in (514, 553)]
+    if not all(path.exists() for path in paths):
+        pytest.skip("map_pan_03 frames not available")
+    settings = yaml.safe_load((root / "configs" / "detectors" / "map_hover.yaml").read_text(encoding="utf-8"))
+    settings["cadence"] = 1
+    hover = MapHoverDetector(settings, load_rois(root / "configs" / "rois.yaml"), root)
+    config = MapSimulator().config
+    crops = []
+    for number, path in zip((514, 553), paths):
+        frame = StampedFrame(number, number / 60, cv2.imread(str(path)))
+        result = hover.update(frame)
+        assert result is not None and result.card_kind == "other" and result.card_rect is not None
+        crops.append(pan_module.scale_crop(frame, result, config))
+    ratio, _, valid = measure_scale(crops[0][0], crops[1][0], pan_module.pair_mask(crops[0], crops[1], config))
+    assert valid and ratio == pytest.approx(1.875, rel=0.01)
+
+
+PAN04_FRAMES = Path(__file__).resolve().parents[1] / "frames" / "map_pan_04" / "frames"
+
+
+def _pan04(number: int) -> np.ndarray:
+    path = PAN04_FRAMES / f"frame_{number:08}.jpg"
+    if not path.exists():
+        pytest.skip("map_pan_04 frames not available")
+    image = cv2.imread(str(path))
+    assert image is not None
+    return image
+
+
+# Live map_pan_04 log for the tap sent on frame 222: refinement kept 43 inliers and reported invalid.
+LIVE_PAN04 = (0.3008431591090126, 43, False)
+
+
+@pytest.mark.parametrize("patched", [None, (1.0, 0), (0.3007, 82)])
+def test_map_pan_04_first_saturation_tap_counts_as_moving(monkeypatch, patched) -> None:
+    sim = MapSimulator()
+    skill = sim.skill
+    _, state = sim._outputs()
+    state = replace(state, map_hover=None)
+    before = StampedFrame(222, 222 / 60, _pan04(222))
+    after = StampedFrame(266, 266 / 60, _pan04(266))
+    if patched is not None:
+        # Replay the live indeterminate refinement, with and without a stage-1 estimate.
+        monkeypatch.setattr(pan_module, "measure_scale_stages",
+                            lambda *args: ScaleMeasurement(*LIVE_PAN04, *patched))
+    skill._stable_comparisons = skill.config.zoom_settle_frames
+    skill._zoom_pending = skill._crop(before, state)
+    assert skill._zoom_pending[2] == ()
+    skill._zoom(after, state)
+    entry = [e for e in skill.logs if "scale_ratio" in e][-1]
+    assert entry["saturation_tap"] == "moved" and entry["scale_mad"] > sim.config.zoom_unstable_mad
+    assert skill._saturation_taps == 1 and skill._zoom_retries == 0
+    assert skill.outcome is None and skill._zoom_pending is None and not skill._saturated
+    if patched != (1.0, 0):
+        assert entry["scale_ratio"] == pytest.approx(0.3008, rel=0.01)
+
+
+@pytest.mark.parametrize(("measurement", "mad", "expected"), [
+    ((1.01, 50, True, 1.01, 50), 10.0, ("noop", None)),
+    ((1.0, 0, False, 1.0, 0), 0.5, ("noop", None)),
+    ((1.0, 0, False, 1.0, 0), 10.0, ("moved", None)),
+    ((0.43, 43, False, 0.42, 25), 2.0, ("moved", 0.42)),
+    ((0.6, 50, True, 0.6, 50), 2.0, ("moved", 0.6)),
+    ((0.43, 43, False, 0.42, 10), 2.0, ("indeterminate", None)),
+    ((0.95, 50, True, 0.95, 50), 2.0, ("indeterminate", None)),
+    ((1.0, 0, False, 1.0, 0), None, ("indeterminate", None)),
+    ((1.05, 30, False, 1.05, 30), 2.0, ("indeterminate", None)),
+])
+def test_saturation_movement_classification(measurement, mad, expected) -> None:
+    sim = MapSimulator()
+    scale = ScaleMeasurement(*measurement)
+    valid = scale.valid and math.isfinite(scale.ratio) and scale.ratio > 0
+    assert sim.skill._saturation_movement(scale, valid, mad) == expected
+
+
+def test_saturation_needs_no_refined_ratio(monkeypatch) -> None:
+    sim = MapSimulator((600, 0))
+    real = pan_module.measure_scale_stages
+
+    def measure(*args):
+        result = real(*args)
+        if sim.skill.state == MapPanState.ZOOM_FAR and not sim.skill._saturated:
+            return result._replace(valid=False)
+        return result
+
+    monkeypatch.setattr(pan_module, "measure_scale_stages", measure)
+    assert sim.run() == "on_target"
+    saturation = [e["saturation_tap"] for e in sim.skill.logs if "saturation_tap" in e]
+    assert saturation == ["moved"] * 4 + ["noop"]
+    assert not any("remeasure" in e for e in sim.skill.logs)
+
+
+def _hover(frame_id: int, kind=None, rect=None):
+    return MapHoverResult(True, 1.0, kind, rect, 0.0, 0.0, 0.0, None, False, None, None, None, frame_id)
+
+
+def test_spurious_single_other_read_never_masks_band() -> None:
+    sim = MapSimulator()
+    frame, state = sim._outputs()
+    skill = sim.skill
+    reads = [_hover(3), _hover(6, "other"), _hover(6, "other"), _hover(9), _hover(12)]
+    for hover in reads:
+        crop = skill._crop(frame, replace(state, map_hover=hover))
+        assert crop[2] == ()
+    # A spurious read with a rect masks only that rect (plus margin), never the band.
+    crop = skill._crop(frame, replace(state, map_hover=_hover(15, "other", (900, 300, 100, 100))))
+    assert crop[2] == ((876, 276, 148, 148),)
+
+
+def test_band_needs_card_on_two_consecutive_reads() -> None:
+    sim = MapSimulator()
+    frame, state = sim._outputs()
+    skill = sim.skill
+    band = (tuple(sim.config.card_mask_band),)
+    results = [skill._crop(frame, replace(state, map_hover=hover))[2] for hover in (
+        _hover(3, "other"), _hover(3, "other"), _hover(6, "waypoint"), _hover(9), _hover(12, "other"),
+    )]
+    assert results == [(), (), band, (), ()]
+    debounce = pan_module.CardBandDebounce(2)
+    assert not debounce.observe(None)
+    assert [debounce.observe(_hover(i, "whisper")) for i in (1, 2, 3)] == [False, True, True]

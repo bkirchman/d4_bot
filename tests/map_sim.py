@@ -83,6 +83,8 @@ class MapSimulator:
         self.icons = [SimIcon("target", kind, *target)]
         if neighbour is not None:
             self.icons.append(neighbour)
+        # Decoy icons grab the cursor and show an "other" card but are not map_icons candidates.
+        self.decoys: set[str] = set()
         self.lock: str | None = None
         self.lock_history: list[tuple[int, str | None]] = []
         self.icon_sizes: dict[str, float] = {}
@@ -214,6 +216,8 @@ class MapSimulator:
             for icon in self.icons:
                 position = positions[icon.name]
                 self.icon_sizes[icon.name] = 28 * (1.35 if icon.name == self.lock else 1)
+                if icon.name in self.decoys:
+                    continue
                 blind = icon.kind == "whisper_fight" and np.linalg.norm(
                     position - self.config.reticle_center,
                 ) < self.config.neighbours_radius_px and (icon.name != self.lock or self.omit_blind_selected)
@@ -227,7 +231,10 @@ class MapSimulator:
                 ))
             self.latest_icons = MapIconsResult(tuple(candidates), self.now)
             locked_icon = next((icon for icon in self.icons if icon.name == card), None)
-            card_kind = None if locked_icon is None else ("whisper" if locked_icon.kind == "whisper_fight" else "waypoint")
+            card_kind = None if locked_icon is None else (
+                "other" if locked_icon.name in self.decoys
+                else "whisper" if locked_icon.kind == "whisper_fight" else "waypoint"
+            )
             self.latest_hover = MapHoverResult(
                 self.open and not self.reticle_missing, 1.0 if self.open else 0.0, card_kind,
                 (1100, 100, 400, 500) if card is not None and not self.card_rect_unknown else None,
