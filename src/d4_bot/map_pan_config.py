@@ -87,6 +87,9 @@ class MapPanConfig:
     zoom_in_expected_ratios: tuple[float, ...] = (1.622, 1.875, 2.398, 3.324)
     zoom_in_ratio_tolerance_fraction: float = 0.15
     zoom_stability_mad: float = 1.0
+    zoom_unstable_mad: float = 4.0
+    card_mask_margin_px: int = 24
+    card_mask_band: tuple[int, int, int, int] = (695, 55, 710, 605)
 
     def __post_init__(self) -> None:
         for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
@@ -137,9 +140,13 @@ class MapPanConfig:
             raise ValueError("zoom_in_ratio_tolerance_fraction must be less than 1")
         if _number(self.zoom_stability_mad, "zoom_stability_mad", inclusive=True) > 255:
             raise ValueError("zoom_stability_mad must be at most 255")
+        if (_number(self.zoom_unstable_mad, "zoom_unstable_mad") > 255
+                or self.zoom_unstable_mad < self.zoom_stability_mad):
+            raise ValueError("zoom_unstable_mad must be at least zoom_stability_mad and at most 255")
+        _integer(self.card_mask_margin_px, "card_mask_margin_px", minimum=0)
         if not isinstance(self.scale_hud_masks, (tuple, list)):
             raise ValueError("scale_hud_masks must contain rectangles")
-        for name, length in (("scale_roi", 4), ("reticle_mask", 4), ("reticle_center", 2)):
+        for name, length in (("scale_roi", 4), ("reticle_mask", 4), ("reticle_center", 2), ("card_mask_band", 4)):
             value = getattr(self, name)
             if not isinstance(value, (tuple, list)) or len(value) != length:
                 raise ValueError(f"{name} must contain {length} integers")
@@ -147,6 +154,7 @@ class MapPanConfig:
                 _integer(item, name, minimum=0)
             if length == 4 and min(value[2:]) <= 0:
                 raise ValueError(f"{name} must have positive dimensions")
+        object.__setattr__(self, "card_mask_band", tuple(self.card_mask_band))
         for rectangle in self.scale_hud_masks:
             if not isinstance(rectangle, (tuple, list)) or len(rectangle) != 4:
                 raise ValueError("scale_hud_masks must contain rectangles")
@@ -192,6 +200,7 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
                 raise ValueError(f"map pan config level '{level}' missing required key '{key}'")
         return PanSpeed(**{key: data[key] for key in speed_keys})
     optional = {"zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
+                "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band",
                 "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:

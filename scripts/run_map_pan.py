@@ -14,8 +14,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence, TextIO
 
-import cv2
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -33,7 +31,7 @@ from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
 from d4_bot.detectors.map_pan import measure_scale
 from d4_bot.health import load_health_config
 from d4_bot.map_pan_config import MapPanConfig, load_map_pan_config
-from d4_bot.processors.map_pan import MapPanSkill, zoom_pair_stable
+from d4_bot.processors.map_pan import MapPanSkill, ScaleCrop, pair_mask, scale_crop, zoom_pair_stable
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex
 
@@ -168,39 +166,23 @@ class NeutralWatchdog:
             raise RuntimeError("deadline neutralization failed") from self.error
 
 
-def _crop(frame: StampedFrame, state: GameState, config: MapPanConfig) -> tuple[np.ndarray, np.ndarray]:
-    x, y, w, h = config.scale_roi
-    image = frame.frame
-    if not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3 or x + w > image.shape[1] or y + h > image.shape[0]:
-        raise ValueError("scale_roi must fit the BGR decision frame")
-    gray = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
-    mask = np.ones(gray.shape, dtype=np.uint8)
-    rects = [config.reticle_mask, *config.scale_hud_masks]
-    if state.map_hover is not None and state.map_hover.card_rect is not None:
-        rects.append(state.map_hover.card_rect)
-    for rx, ry, rw, rh in rects:
-        left, top = max(0, rx - x), max(0, ry - y)
-        right, bottom = min(w, rx + rw - x), min(h, ry + rh - y)
-        if right > left and bottom > top:
-            mask[top:bottom, left:right] = 0
-    return gray, mask
+def _crop(frame: StampedFrame, state: GameState, config: MapPanConfig) -> ScaleCrop:
+    return scale_crop(frame, state.map_hover, config)
 
 
 class Stability:
     def __init__(self, config: MapPanConfig) -> None:
         self.config = config
-        self.previous: tuple[np.ndarray, np.ndarray] | None = None
+        self.previous: ScaleCrop | None = None
         self.frame_id: int | None = None
         self.count = 0
 
-    def observe(self, frame: StampedFrame, state: GameState) -> tuple[np.ndarray, np.ndarray]:
+    def observe(self, frame: StampedFrame, state: GameState) -> ScaleCrop:
         current = _crop(frame, state, self.config)
         stable = False
         if self.previous is not None and self.frame_id == frame.frame_id - 1:
-            before, mask_before = self.previous
-            after, mask_after = current
-            mask = mask_before & mask_after
-            stable = zoom_pair_stable(before, after, mask, self.config)
+            mask = pair_mask(self.previous, current, self.config)
+            stable = zoom_pair_stable(self.previous[0], current[0], mask, self.config)
         self.count = self.count + 1 if stable else 0
         self.previous, self.frame_id = current, frame.frame_id
         return current
@@ -225,7 +207,7 @@ class RunnerProcessor(FrameProcessor):
         self.reads = self.good_reads = 0
         self.last_hover_id: int | None = None
         self.stability = Stability(config)
-        self.before: tuple[np.ndarray, np.ndarray] | None = None
+        self.before: ScaleCrop | None = None
         self.before_id = self.send_id = self.gate = 0
         self.next_tap = 0.0
         self.taps: list[dict[str, Any]] = []
@@ -310,7 +292,7 @@ class RunnerProcessor(FrameProcessor):
         if self.stability.count < 30:
             return None
         if self.before is not None:
-            ratio, inliers, valid = measure_scale(self.before[0], current[0], self.before[1] & current[1])
+            ratio, inliers, valid = measure_scale(self.before[0], current[0], pair_mask(self.before, current, self.config))
             if not valid or not math.isfinite(ratio) or ratio <= 0:
                 raise ValueError(f"invalid zoom scale measurement: ratio={ratio}, inliers={inliers}")
             entry = {"tap": len(self.taps) + 1, "send_frame_id": self.send_id,

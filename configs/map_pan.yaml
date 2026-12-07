@@ -47,6 +47,12 @@ map_pan:
   zoom_stability_tolerance: 0.02
   # Masked grayscale mean absolute difference below this value skips SIFT.
   zoom_stability_mad: 1.0
+  # Above this value the pair is unstable without SIFT; SIFT only runs in between.
+  zoom_unstable_mad: 4.0
+  # The hover card appears/disappears on zoom: mask its rect (plus margin) from
+  # either endpoint in both scale images, or this band when no rect is known.
+  card_mask_margin_px: 24
+  card_mask_band: [695, 55, 710, 605]
   # 2026-12-07: first IN ratio measured; remaining ratios are reciprocals of OUT.
   # Ordered from the saturated end.
   zoom_in_expected_ratios: [1.622, 1.875, 2.398, 3.324]

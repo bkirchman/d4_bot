@@ -9,6 +9,7 @@ from typing import Any, Callable, Mapping, TextIO
 import cv2
 import numpy as np
 
+from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, IconKind
 from d4_bot.detectors.map_pan import measure_scale
 from d4_bot.map_pan import map_pan_burst
@@ -31,6 +32,45 @@ class MapPanState(str, Enum):
 
 
 Selector = Callable[[tuple[Candidate, ...]], Candidate | None]
+Rect = tuple[int, int, int, int]
+ScaleCrop = tuple[np.ndarray, np.ndarray, tuple[Rect, ...]]
+
+
+def _clear(mask: np.ndarray, rect: Rect, roi: Rect) -> None:
+    x, y, w, h = roi
+    rx, ry, rw, rh = rect
+    left, top, right, bottom = max(0, rx - x), max(0, ry - y), min(w, rx + rw - x), min(h, ry + rh - y)
+    if right > left and bottom > top:
+        mask[top:bottom, left:right] = 0
+
+
+def scale_crop(frame: StampedFrame, hover: MapHoverResult | None, config: MapPanConfig) -> ScaleCrop:
+    """Return the grayscale scale crop, its static mask, and hover-card rects to mask in a pair."""
+    x, y, w, h = config.scale_roi
+    image = frame.frame
+    if (not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3
+            or x + w > image.shape[1] or y + h > image.shape[0]):
+        raise ValueError("scale_roi must fit the BGR decision frame")
+    gray = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+    mask = np.ones(gray.shape, dtype=np.uint8)
+    for rect in (config.reticle_mask, *config.scale_hud_masks):
+        _clear(mask, tuple(rect), config.scale_roi)
+    cards: tuple[Rect, ...] = ()
+    if hover is not None and hover.card_rect is not None:
+        rx, ry, rw, rh = hover.card_rect
+        margin = config.card_mask_margin_px
+        cards = ((rx - margin, ry - margin, rw + 2 * margin, rh + 2 * margin),)
+    elif hover is not None and (hover.card_kind is not None or hover.ambiguous or hover.title is not None):
+        cards = (tuple(config.card_mask_band),)
+    return gray, mask, cards
+
+
+def pair_mask(before: ScaleCrop, after: ScaleCrop, config: MapPanConfig) -> np.ndarray:
+    """Mask static regions plus a hover card seen in either endpoint, in both images."""
+    mask = before[1] & after[1]
+    for rect in (*before[2], *after[2]):
+        _clear(mask, rect, config.scale_roi)
+    return mask
 
 
 def zoom_pair_stable(
@@ -38,8 +78,12 @@ def zoom_pair_stable(
 ) -> bool:
     if np.count_nonzero(mask):
         minimum, maximum, _, _ = cv2.minMaxLoc(before, mask=mask)
-        if maximum > minimum and cv2.mean(cv2.absdiff(before, after), mask=mask)[0] < config.zoom_stability_mad:
-            return True
+        if maximum > minimum:
+            difference = cv2.mean(cv2.absdiff(before, after), mask=mask)[0]
+            if difference < config.zoom_stability_mad:
+                return True
+            if difference > config.zoom_unstable_mad:
+                return False
     ratio, _, valid = measure_scale(before, after, mask)
     return valid and abs(ratio - 1) <= config.zoom_stability_tolerance
 
@@ -84,16 +128,17 @@ class MapPanSkill:
         self.last_input_frame_id: int | None = None
         self._gate_until = -1
         self._zoom_direction = "out"
-        self._zoom_pending: tuple[np.ndarray, np.ndarray] | None = None
+        self._zoom_pending: ScaleCrop | None = None
         self._zoom_retries = 0
-        self._stable_previous: tuple[np.ndarray, np.ndarray] | None = None
+        self._stable_previous: ScaleCrop | None = None
         self._stable_frame_id: int | None = None
         self._stable_comparisons = 0
         self._settle_deadline: int | None = None
         self._settle_retries = 0
         self._saturation_taps = 0
-        self._near_remaining = 0
+        self._saturated = False
         self.level = "FAR"
+        # Zoom level index counted in rig levels from the saturated (most zoomed-out) end.
         self.level_taps = 0
         self._position: np.ndarray | None = None
         self._last_icons_id: int | None = None
@@ -157,34 +202,38 @@ class MapPanSkill:
         self._log(frame, event, payload)
         return Action(frame.frame_id, frame.timestamp, payload)
 
-    def _crop(self, frame: StampedFrame, state: GameState) -> tuple[np.ndarray, np.ndarray]:
-        x, y, w, h = self.config.scale_roi
-        image = frame.frame
-        if (not isinstance(image, np.ndarray) or image.ndim != 3 or image.shape[2] != 3
-                or x + w > image.shape[1] or y + h > image.shape[0]):
-            raise ValueError("scale_roi must fit the BGR decision frame")
-        gray = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
-        mask = np.ones(gray.shape, dtype=np.uint8)
-        rectangles = [self.config.reticle_mask, *self.config.scale_hud_masks]
-        if state.map_hover is not None and state.map_hover.card_rect is not None:
-            rectangles.append(state.map_hover.card_rect)
-        for rx, ry, rw, rh in rectangles:
-            left, top, right, bottom = max(0, rx - x), max(0, ry - y), min(w, rx + rw - x), min(h, ry + rh - y)
-            if right > left and bottom > top:
-                mask[top:bottom, left:right] = 0
-        return gray, mask
+    def _crop(self, frame: StampedFrame, state: GameState) -> ScaleCrop:
+        return scale_crop(frame, state.map_hover, self.config)
 
     def _observe_stability(self, frame: StampedFrame, state: GameState) -> None:
         current = self._crop(frame, state)
         stable = False
         if self._stable_previous is not None and self._stable_frame_id == frame.frame_id - 1:
-            before, before_mask = self._stable_previous
-            after, after_mask = current
-            mask = before_mask & after_mask
-            stable = zoom_pair_stable(before, after, mask, self.config)
+            mask = pair_mask(self._stable_previous, current, self.config)
+            stable = zoom_pair_stable(self._stable_previous[0], current[0], mask, self.config)
         self._stable_comparisons = self._stable_comparisons + 1 if stable else 0
         self._stable_previous = current
         self._stable_frame_id = frame.frame_id
+
+    def _zoom_target(self) -> int:
+        far = self.config.far_zoom_taps
+        return far + self.config.near_zoom_taps if self.state == MapPanState.ZOOM_NEAR else far
+
+    def _infer_steps(self, ratio: float) -> int:
+        """Return the rig level steps (1-3) whose expected product matches ratio, or 0."""
+        expected_ratios = self.config.zoom_in_expected_ratios
+        inward = self._zoom_direction == "in"
+        directed = ratio if inward else 1 / ratio
+        best: tuple[int, float] | None = None
+        for steps in (1, 2, 3):
+            start = self.level_taps if inward else self.level_taps - steps
+            if start < 0 or start + steps > len(expected_ratios):
+                break
+            expected = math.prod(expected_ratios[start:start + steps])
+            error = abs(directed - expected) / expected
+            if error <= self.config.zoom_in_ratio_tolerance_fraction and (best is None or error < best[1]):
+                best = (steps, error)
+        return 0 if best is None else best[0]
 
     def _zoom(self, frame: StampedFrame, state: GameState) -> Action | None:
         if self._stable_comparisons < self.config.zoom_settle_frames:
@@ -200,60 +249,75 @@ class MapPanSkill:
             return None
         self._settle_deadline = None
         self._settle_retries = 0
+        saturating = self.state == MapPanState.ZOOM_FAR and not self._saturated
         if self._zoom_pending is None:
+            if not saturating:
+                self._zoom_direction = "in" if self.level_taps < self._zoom_target() else "out"
             self._zoom_pending = self._crop(frame, state)
             name = self.config.zoom_in_command if self._zoom_direction == "in" else self.config.zoom_out_command
             return self._issue(frame, dict(self.commands.get(name)()), "zoom", zoom=True)
-        before, before_mask = self._zoom_pending
-        after, after_mask = self._crop(frame, state)
-        ratio, inliers, valid = measure_scale(before, after, before_mask & after_mask)
+        before = self._zoom_pending
+        after = self._crop(frame, state)
+        ratio, inliers, valid = measure_scale(before[0], after[0], pair_mask(before, after, self.config))
+        valid = bool(valid) and math.isfinite(ratio) and ratio > 0
         noop = valid and abs(ratio - 1) < self.config.zoom_noop_tolerance
-        saturating = self.state == MapPanState.ZOOM_FAR and self._zoom_direction == "out"
-        if saturating:
-            changed = valid and 0 < ratio < 1 - self.config.zoom_noop_tolerance
-        else:
-            index = self.level_taps if self._zoom_direction == "in" else self.level_taps - 1
-            if not 0 <= index < len(self.config.zoom_in_expected_ratios):
-                raise ValueError("zoom level is outside configured expected ratios")
-            expected = self.config.zoom_in_expected_ratios[index]
-            directed_ratio = ratio if self._zoom_direction == "in" else (1 / ratio if ratio > 0 else 0)
-            changed = (valid and not noop and math.isfinite(directed_ratio)
-                       and abs(directed_ratio - expected) <= self.config.zoom_in_ratio_tolerance_fraction * expected)
-        self._log(frame, "decision", scale_ratio=ratio, scale_inliers=inliers, scale_valid=bool(valid))
-        self._zoom_pending = None
-        if saturating and noop:
-            self._zoom_direction = "in"
-            self._zoom_retries = 0
-            self.level_taps = 0
+        steps = self._infer_steps(ratio) if valid and not noop and not saturating else 0
+        self._log(frame, "decision", scale_ratio=ratio, scale_inliers=inliers, scale_valid=valid,
+                  level_steps=steps, level_index=self.level_taps)
+        if not valid:
+            # Indeterminate: the tap may have zoomed. Re-measure the same before frame; never resend.
+            self._zoom_retries += 1
+            if self._zoom_retries > self.config.max_zoom_retries:
+                return self._finish(frame, "zoom_failed")
+            self._gate_until = frame.frame_id + self.config.loop_margin_frames + self.config.zoom_settle_frames
+            self._stable_comparisons = 0
+            self._stable_previous = None
+            self._log(frame, "decision", remeasure=self._zoom_retries)
             return None
-        if not changed:
+        self._zoom_pending = None
+        if noop:
+            if saturating:
+                self._saturated = True
+                self._zoom_direction = "in"
+                self._zoom_retries = 0
+                self.level_taps = 0
+                return None
+            # Only a valid no-op proves the tap was dropped and justifies resending it.
             self._zoom_retries += 1
             if self._zoom_retries > self.config.max_zoom_retries:
                 return self._finish(frame, "zoom_failed")
             return None
-        self._zoom_retries = 0
         if saturating:
+            if ratio >= 1:
+                return self._finish(frame, "zoom_failed")
+            self._zoom_retries = 0
             self._saturation_taps += 1
             if self._saturation_taps >= self.config.max_zoom_taps:
                 return self._finish(frame, "zoom_failed")
-        elif self.state == MapPanState.ZOOM_FAR:
-            self.level_taps = 1
+            return None
+        if not steps:
+            return self._finish(frame, "zoom_failed")
+        self._zoom_retries = 0
+        self.level_taps += steps if self._zoom_direction == "in" else -steps
+        # Scale the prediction about the fixed reticle, not about the ROI centre.
+        if self._position is not None:
+            center = np.array(self.config.reticle_center)
+            self._position = center + (self._position - center) * ratio
+        target = self._zoom_target()
+        if self.level_taps != target:
+            if (self.level_taps > target) == (self._zoom_direction == "in"):
+                self._log(frame, "decision", zoom_overshoot=abs(self.level_taps - target),
+                          level_index=self.level_taps, target_level=target)
+            return None
+        if self.state == MapPanState.ZOOM_FAR:
             self.level = "FAR"
             self._state = MapPanState.SELECT
+        elif self.state == MapPanState.ZOOM_NEAR:
+            self.level = "NEAR"
+            self._state = MapPanState.FINE
         else:
-            self.level_taps += 1 if self._zoom_direction == "in" else -1
-            self._near_remaining -= 1
-            # Scale the prediction about the fixed reticle, not about the ROI centre.
-            if self._position is not None:
-                center = np.array(self.config.reticle_center)
-                self._position = center + (self._position - center) * ratio
-            if not self._near_remaining:
-                if self.state == MapPanState.ZOOM_NEAR:
-                    self.level = "NEAR"
-                    self._state = MapPanState.FINE
-                else:
-                    self.level = "FAR"
-                    self._state = MapPanState.CONFIRM
+            self.level = "FAR"
+            self._state = MapPanState.CONFIRM
         return None
 
     def _integrate(self, state: GameState) -> None:
@@ -512,8 +576,7 @@ class MapPanSkill:
         if self.state == MapPanState.COARSE and distance <= self.config.coarse_radius_px:
             self._state = MapPanState.ZOOM_NEAR
             self._zoom_direction = "in"
-            self._near_remaining = self.config.near_zoom_taps
-            if not self._near_remaining:
+            if not self.config.near_zoom_taps:
                 self.level = "NEAR"
                 self._state = MapPanState.FINE
             self._log(frame, "decision")
@@ -523,8 +586,7 @@ class MapPanSkill:
         ):
             self._state = MapPanState.ZOOM_BACK
             self._zoom_direction = "out"
-            self._near_remaining = self.config.near_zoom_taps
-            if not self._near_remaining:
+            if self.level_taps == self._zoom_target():
                 self.level = "FAR"
                 self._state = MapPanState.CONFIRM
             self._log(frame, "decision")

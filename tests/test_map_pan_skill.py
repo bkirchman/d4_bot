@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -154,12 +155,12 @@ def test_level_specific_zoom_confirmation(monkeypatch, state, level, direction, 
     skill = sim.skill
     frame, game_state = sim._outputs()
     skill._state, skill.level_taps, skill._zoom_direction = state, level, direction
-    skill._near_remaining = 1
+    skill._saturated = True
     skill._stable_comparisons = skill.config.zoom_settle_frames
     skill._zoom_pending = skill._crop(frame, game_state)
     monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (ratio, 50, True))
     skill._zoom(frame, game_state)
-    assert (skill._zoom_retries == 0) is accepted
+    assert (skill.outcome is None) is accepted
     assert skill.level_taps == level + ((1 if direction == "in" else -1) if accepted else 0)
 
 
@@ -189,13 +190,27 @@ def test_stability_mad_uses_mask_and_falls_back_to_scale(monkeypatch) -> None:
     small_change[180, 520] = 255 - small_change[180, 520]
     skill._observe_stability(replace(frame, frame_id=1, frame=small_change), state)
     assert skill._stable_comparisons == 1 and not calls
+    # Mean absolute difference 2 is between zoom_stability_mad and zoom_unstable_mad: SIFT decides.
     changed = small_change.copy()
-    changed[180:680, 520:1480] = 255 - changed[180:680, 520:1480]
+    changed[180:680, 520:1480] = np.clip(changed[180:680, 520:1480].astype(np.int16) + 2, 0, 255).astype(np.uint8)
     skill._observe_stability(replace(frame, frame_id=2, frame=changed), state)
     assert skill._stable_comparisons == 2 and len(calls) == 1
     monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (1.1, 30, True))
     skill._observe_stability(replace(frame, frame_id=3, frame=small_change), state)
     assert skill._stable_comparisons == 0
+
+
+def test_stability_above_unstable_mad_skips_sift(monkeypatch) -> None:
+    sim = MapSimulator()
+    before = np.arange(400, dtype=np.uint16).reshape(20, 20).astype(np.uint8)
+    mask = np.ones_like(before)
+    calls = []
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (calls.append(True) or (1.0, 50, True)))
+    assert not pan_module.zoom_pair_stable(before, 255 - before, mask, sim.config)
+    assert not calls
+    shifted = (before.astype(np.int16) + 2).clip(0, 255).astype(np.uint8)
+    assert pan_module.zoom_pair_stable(before, shifted, mask, sim.config)
+    assert len(calls) == 1
 
 
 def test_stability_rejects_textureless_and_empty_mask(monkeypatch) -> None:
@@ -471,3 +486,161 @@ def test_stability_gap_cannot_count_unobserved_frames() -> None:
     assert skill._stable_comparisons == 4
     skill._observe_stability(replace(frame, frame_id=10), state)
     assert skill._stable_comparisons == 0
+
+
+FIRST_NEAR_TAP = 7  # four moving saturation taps, one no-op, one FAR tap.
+
+
+def _near_entries(sim: MapSimulator) -> tuple[list[dict], list[dict]]:
+    near = [e for e in sim.skill.logs if e["phase"] == "zoom_near"]
+    return [e for e in near if e["event"] == "zoom"], [e for e in near if "scale_ratio" in e]
+
+
+def _intercept_near_measurements(monkeypatch, sim: MapSimulator, results: list[tuple[float, int, bool]]) -> None:
+    real = pan_module.measure_scale
+
+    def measure(*args):
+        if sys._getframe(1).f_code.co_name == "_zoom" and sim.skill.state == MapPanState.ZOOM_NEAR and results:
+            return results.pop(0)
+        return real(*args)
+
+    monkeypatch.setattr(pan_module, "measure_scale", measure)
+
+
+def test_map_pan_03_invalid_near_measurement_never_resends(monkeypatch) -> None:
+    # Live map_pan_03: the first NEAR tap really zoomed (hover card made it read invalid),
+    # and the following real steps were 2.399 then 3.325. Plan the full three NEAR levels.
+    sim = MapSimulator((200, 0))
+    sim.skill.config = replace(sim.config, near_zoom_taps=3)
+    _intercept_near_measurements(monkeypatch, sim, [(1.0000235199830987, 174, False)])
+    assert sim.run() == "on_target"
+    taps, measurements = _near_entries(sim)
+    assert len(taps) == 3
+    assert [e["scale_valid"] for e in measurements] == [False, True, True, True]
+    assert [e["scale_ratio"] for e in measurements[1:]] == pytest.approx([1.875, 2.399, 3.325], rel=0.03)
+    assert [e["level_index"] for e in measurements] == [1, 1, 2, 3]
+    assert all(e["level_steps"] == 1 for e in measurements[1:])
+    # No tap between the invalid result and its re-measurement of the same before frame.
+    near = [e for e in sim.skill.logs if e["phase"] == "zoom_near"]
+    invalid = near.index(measurements[0])
+    assert near[invalid + 1].get("remeasure") == 1
+    assert near.index(measurements[1]) < near.index(taps[1])
+    assert not any(e.get("zoom_overshoot") for e in sim.skill.logs)
+    back = [e for e in sim.skill.logs if e["phase"] == "zoom_back" and e["event"] == "zoom"]
+    assert len(back) == 3 and sim.zoom_level == 1
+
+
+def test_live_config_invalid_near_measurement_single_tap(monkeypatch) -> None:
+    sim = MapSimulator((200, 0))
+    _intercept_near_measurements(monkeypatch, sim, [(1.0000235199830987, 174, False)])
+    assert sim.run() == "on_target"
+    taps, measurements = _near_entries(sim)
+    assert len(taps) == 1
+    assert [e["scale_valid"] for e in measurements] == [False, True]
+    assert measurements[1]["scale_ratio"] == pytest.approx(1.875, rel=0.03)
+    assert sim.zoom_level == 1
+
+
+def test_indeterminate_near_measurement_fails_without_resend(monkeypatch) -> None:
+    sim = MapSimulator((200, 0))
+    _intercept_near_measurements(monkeypatch, sim, [(1.0, 174, False)] * 10)
+    assert sim.run() == "zoom_failed"
+    taps, measurements = _near_entries(sim)
+    assert len(taps) == 1
+    assert len(measurements) == 1 + sim.config.max_zoom_retries
+    assert not any(e["scale_valid"] for e in measurements)
+
+
+def test_dropped_near_tap_is_resent_after_valid_noop() -> None:
+    sim = MapSimulator((200, 0))
+    sim.dropped_zoom_taps = {FIRST_NEAR_TAP}
+    assert sim.run() == "on_target"
+    taps, measurements = _near_entries(sim)
+    assert len(taps) == 2
+    assert [e["scale_ratio"] for e in measurements] == pytest.approx([1, 1.875], abs=0.04)
+
+
+@pytest.mark.parametrize(("level", "direction", "ratio", "steps"), [
+    (1, "in", 1.875 * 2.398, 2),
+    (1, "in", 1.875 * 2.398 * 3.324, 3),
+    (2, "in", 2.399, 1),
+    (3, "in", 3.325, 1),
+    (3, "out", 1 / (1.875 * 2.398), 2),
+    (1, "in", 2.399, 0),
+    (3, "in", 3.324 * 2, 0),
+])
+def test_ratio_based_level_inference(level, direction, ratio, steps) -> None:
+    skill = MapSimulator().skill
+    skill.level_taps, skill._zoom_direction = level, direction
+    assert skill._infer_steps(ratio) == steps
+
+
+def test_two_level_near_tap_counts_as_two() -> None:
+    sim = MapSimulator((200, 0))
+    sim.skill.config = replace(sim.config, near_zoom_taps=2)
+    sim.double_zoom_taps = {FIRST_NEAR_TAP}
+    assert sim.run() == "on_target"
+    taps, measurements = _near_entries(sim)
+    assert len(taps) == 1
+    assert measurements[0]["scale_ratio"] == pytest.approx(1.875 * 2.398, rel=0.03)
+    assert measurements[0]["level_steps"] == 2
+    assert sim.zoom_level == 1
+
+
+def test_near_overshoot_zooms_back_before_fine() -> None:
+    sim = MapSimulator((200, 0))
+    sim.double_zoom_taps = {FIRST_NEAR_TAP}
+    seen = []
+    while sim.skill.outcome is None and sim.now < 6000:
+        sim.tick()
+        if sim.skill.state == MapPanState.FINE and not seen:
+            seen.append((sim.skill.level_taps, sim.zoom_level))
+    assert sim.skill.outcome == "on_target"
+    assert seen == [(2, 2)]
+    taps, measurements = _near_entries(sim)
+    assert [e["push"]["aim_y"] for e in taps] == [-100, 100]
+    assert [e["level_steps"] for e in measurements] == [2, 1]
+    assert measurements[1]["scale_ratio"] == pytest.approx(1 / 2.398, rel=0.03)
+    overshoot = [e for e in sim.skill.logs if e.get("zoom_overshoot")]
+    assert len(overshoot) == 1 and overshoot[0]["level_index"] == 3 and overshoot[0]["target_level"] == 2
+
+
+def test_card_rect_and_margin_masked_in_both_images() -> None:
+    sim = MapSimulator()
+    frame, state = sim._outputs()
+    config = sim.config
+    hover = replace(state.map_hover, card_rect=(1100, 300, 200, 200), card_kind="waypoint", title="t")
+    with_card = pan_module.scale_crop(frame, hover, config)
+    without = pan_module.scale_crop(frame, replace(hover, card_rect=None, card_kind=None, title=None), config)
+    assert with_card[2] == ((1076, 276, 248, 248),) and without[2] == ()
+    for mask in (pan_module.pair_mask(with_card, without, config), pan_module.pair_mask(without, with_card, config)):
+        x, y = config.scale_roi[:2]
+        assert not mask[276 - y:524 - y, 1076 - x:1324 - x].any()
+        assert mask[275 - y, 1200 - x] and mask[400 - y, 1324 - x]
+    band = pan_module.scale_crop(frame, replace(hover, card_rect=None), config)
+    assert band[2] == (tuple(config.card_mask_band),)
+    mask = pan_module.pair_mask(without, band, config)
+    bx, by, bw, bh = config.card_mask_band
+    x, y, w, h = config.scale_roi
+    assert not mask[max(0, by - y):by + bh - y, bx - x:bx + bw - x].any()
+    assert mask[h - 1, w - 1]
+
+
+def test_reported_card_is_masked_and_measurements_stay_valid() -> None:
+    sim = MapSimulator((200, 0))
+    sim.card_artifact = True
+    assert sim.run() == "on_target"
+    assert all(e["scale_valid"] for e in sim.skill.logs if "scale_ratio" in e)
+
+
+def test_card_without_rect_uses_band_and_never_resends() -> None:
+    # The band covers the zoom centre, so a card that stays visible without a rect is indeterminate.
+    sim = MapSimulator((200, 0))
+    sim.card_artifact = sim.card_rect_unknown = True
+    assert sim.run() == "zoom_failed"
+    back = [e for e in sim.skill.logs if e["phase"] == "zoom_back"]
+    assert len([e for e in back if e["event"] == "zoom"]) == 1
+    measurements = [e for e in back if "scale_ratio" in e]
+    assert len(measurements) == 1 + sim.config.max_zoom_retries
+    assert not any(e["scale_valid"] for e in measurements)
+    assert [e["remeasure"] for e in back if "remeasure" in e] == list(range(1, sim.config.max_zoom_retries + 1))

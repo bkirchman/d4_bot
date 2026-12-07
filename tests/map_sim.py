@@ -63,6 +63,13 @@ class MapSimulator:
             self.level_scales.append(self.level_scales[-1] * ratio)
         self.zoom_broken = zoom_broken
         self.broken_zoom_direction: int | None = None
+        # 1-based zoom taps received by the game: dropped taps do nothing, double taps move two levels.
+        self.zoom_taps = 0
+        self.dropped_zoom_taps: set[int] = set()
+        self.double_zoom_taps: set[int] = set()
+        # Paint a static hover card into the scale crop; optionally report it without a rect.
+        self.card_artifact = False
+        self.card_rect_unknown = False
         self.zoom_level = 4
         self.max_level = 4
         self.grab_radius = 20.0
@@ -107,6 +114,8 @@ class MapSimulator:
         rng = np.random.default_rng(seed)
         base = rng.integers(0, 256, (500, 960), dtype=np.uint8)
         self.texture = cv2.GaussianBlur(base, (3, 3), 0)
+        card = cv2.GaussianBlur(rng.integers(0, 256, (420, 300), dtype=np.uint8), (3, 3), 0)
+        self.card_patch = cv2.cvtColor(card, cv2.COLOR_GRAY2BGR)
         self.frames: dict[int, np.ndarray] = {}
         for level in range(self.max_level + 1):
             scale = self.level_scales[level] / self.level_scales[1]
@@ -139,8 +148,12 @@ class MapSimulator:
             incoming = self.commands.get(self.config.zoom_in_command)()
             direction = 1 if payload == incoming else -1
             old = self.zoom_level
+            self.zoom_taps += 1
+            if self.zoom_taps in self.dropped_zoom_taps:
+                return
+            steps = 2 if self.zoom_taps in self.double_zoom_taps else 1
             if not self.zoom_broken and direction != self.broken_zoom_direction:
-                self.zoom_level = min(self.max_level, max(0, self.zoom_level + direction))
+                self.zoom_level = min(self.max_level, max(0, self.zoom_level + direction * steps))
             if self.zoom_level != old:
                 ratio = self.level_scales[self.zoom_level] / self.level_scales[old]
                 self.map_offset *= ratio
@@ -217,7 +230,7 @@ class MapSimulator:
             card_kind = None if locked_icon is None else ("whisper" if locked_icon.kind == "whisper_fight" else "waypoint")
             self.latest_hover = MapHoverResult(
                 self.open and not self.reticle_missing, 1.0 if self.open else 0.0, card_kind,
-                (1100, 100, 400, 500) if card is not None else None,
+                (1100, 100, 400, 500) if card is not None and not self.card_rect_unknown else None,
                 1.0 if card_kind == "whisper" else 0.0, 1.0 if card_kind == "waypoint" else 0.0,
                 1.0, 1200 if card is not None else None, False, card, None, None, self.now,
             )
@@ -241,6 +254,10 @@ class MapSimulator:
             map_icons=self.latest_icons, map_icons_frame_id=self.latest_icons.frame_id if self.latest_icons else None,
         )
         image = self.frames[self.zoom_level]
+        if self.card_artifact and self.latest_hover is not None and self.latest_hover.title is not None:
+            image = image.copy()
+            # Shadow/frame overhangs the reported card rect by 20 px left and below.
+            image[200:620, 1080:1380] = self.card_patch
         if self.now <= self.unstable_until and self.now % 2:
             image = image.copy()
             crop = image[180:680, 520:1480]
