@@ -110,6 +110,58 @@ def test_reticle_only_frames_have_no_other_card(folder: Path, number: int) -> No
     assert result.card_kind is None and result.card_rect is None
 
 
+PAN06_FRAMES = ROOT / "frames" / "map_pan_06" / "frames"
+
+
+def _assert_fools_quarry(result: MapHoverResult) -> None:
+    # "Waypoint / Fool's Quarry" with a SERVICES row; the header word sits about 68 px below the card top.
+    assert result.reticle_present and result.card_kind == "waypoint" and not result.ambiguous
+    assert result.card_rect is not None
+    x, y, w, h = result.card_rect
+    assert 696 <= x <= 704 and 138 <= y <= 141 and 437 <= w <= 445 and 364 <= h <= 368
+
+
+@pytest.mark.parametrize("number", [715, 730, 750, 770, 785, 790, 799, 800, 822])
+def test_recorded_services_waypoint_card(number: int) -> None:
+    _assert_fools_quarry(measure(recorded(number, PAN06_FRAMES)))
+
+
+@pytest.mark.slow
+def test_recorded_services_waypoint_card_every_frame() -> None:
+    config = settings()
+    config["cadence"] = 1
+    d = detector(config)
+    for number in range(715, 823):
+        result = d.update(StampedFrame(number, number / 60, recorded(number, PAN06_FRAMES)))
+        assert result is not None
+        _assert_fools_quarry(result)
+
+
+def test_services_waypoint_uses_header_word_on_generic_rect() -> None:
+    # f750: the layout-specific waypoint path rejects the card; the header word on the generic rect decides.
+    d = detector()
+    image = recorded(750, PAN06_FRAMES)
+    assert d._panel(image, "waypoint", (869, 207))[1] is None
+    rect, trimmed = d._find_other(image)
+    word = d._header_word(image, rect if rect is not None else trimmed)
+    assert word is not None and word[1] == (869, 207)
+    assert measure(image).header_x == 869
+
+
+def test_header_word_must_be_centred_on_the_panel() -> None:
+    image = np.full((1080, 1920, 3), (120, 140, 150), dtype=np.uint8)
+    cv2.rectangle(image, (740, 200), (1140, 500), (90, 95, 100), 8)
+    image[204:497, 744:1137] = 28
+    word = cv2.imread(str(ROOT / "configs" / "templates" / "map_hover" / "waypoint.png"))
+    shifted = image.copy()
+    image[150:176, 889:991] = word
+    result = measure(image)
+    assert result.card_kind == "waypoint" and result.header_x == 889
+    assert result.card_rect is not None and result.card_rect[1] == 150 - 68
+    shifted[150:176, 760:862] = word
+    assert measure(shifted).card_kind == "other"
+
+
 def test_known_kind_keeps_priority_over_other() -> None:
     result = measure(recorded(5815))
     assert result.card_kind == "whisper"
@@ -317,6 +369,8 @@ def test_uniform_bright_background_is_not_a_reticle(brightness: int) -> None:
     ("text", "cadence", 0),
     ("other", "search", [0, 0, 0, 10]), ("other", "width_min", 600), ("other", "edge_min", 0),
     ("other", "dark_fraction_min", 1.5), ("other", "min_edge_run", True),
+    ("other", "header_above", -1), ("other", "header_below", True), ("other", "header_margin_x", 1.5),
+    ("other", "header_center_tolerance", None),
 ])
 def test_invalid_config(key: str, field: str, value: object) -> None:
     config = deepcopy(settings())

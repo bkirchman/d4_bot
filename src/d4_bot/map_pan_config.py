@@ -29,12 +29,20 @@ class PanSpeed:
     hold_v0: float
     hold_cap: float
     hold_ramp_s: float
+    # Seed of the learned push speed; defaults to tap_speed_px_s.
+    learned_prior_px_s: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("tap_speed_px_s", "hold_v0", "hold_cap", "hold_ramp_s"):
             _number(getattr(self, name), name)
+        if self.learned_prior_px_s is not None:
+            _number(self.learned_prior_px_s, "learned_prior_px_s")
         if self.hold_cap < self.hold_v0:
             raise ValueError("map pan config hold_cap must be at least hold_v0")
+
+    @property
+    def speed_prior_px_s(self) -> float:
+        return self.tap_speed_px_s if self.learned_prior_px_s is None else self.learned_prior_px_s
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +101,11 @@ class MapPanConfig:
     card_mask_margin_px: int = 24
     card_mask_band: tuple[int, int, int, int] = (695, 55, 710, 605)
     card_band_confirm_reads: int = 2
+    target_identity_radius_px: float = 60.0
+    push_undershoot: float = 0.7
+    ramp_min_s: float = 0.3
+    # Association gate growth while odometry is invalid, as a fraction of the planned push distance.
+    dead_reckoning_error_fraction: float = 0.5
 
     def __post_init__(self) -> None:
         for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
@@ -146,6 +159,12 @@ class MapPanConfig:
         if (_number(self.zoom_unstable_mad, "zoom_unstable_mad") > 255
                 or self.zoom_unstable_mad < self.zoom_stability_mad):
             raise ValueError("zoom_unstable_mad must be at least zoom_stability_mad and at most 255")
+        _number(self.target_identity_radius_px, "target_identity_radius_px")
+        _number(self.ramp_min_s, "ramp_min_s")
+        if _number(self.dead_reckoning_error_fraction, "dead_reckoning_error_fraction", inclusive=True) > 2:
+            raise ValueError("dead_reckoning_error_fraction must be in [0, 2]")
+        if _number(self.push_undershoot, "push_undershoot") > 1:
+            raise ValueError("push_undershoot must be in (0, 1]")
         _integer(self.card_mask_margin_px, "card_mask_margin_px", minimum=0)
         _integer(self.card_band_confirm_reads, "card_band_confirm_reads")
         _integer(self.zoom_moved_stage1_inliers, "zoom_moved_stage1_inliers")
@@ -206,10 +225,12 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
         for key in speed_keys:
             if key not in data:
                 raise ValueError(f"map pan config level '{level}' missing required key '{key}'")
-        return PanSpeed(**{key: data[key] for key in speed_keys})
+        prior = {"learned_prior_px_s": data["learned_prior_px_s"]} if "learned_prior_px_s" in data else {}
+        return PanSpeed(**{key: data[key] for key in speed_keys}, **prior)
     optional = {"zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band", "card_band_confirm_reads",
-                "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers",
+                "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers", "target_identity_radius_px",
+                "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction",
                 "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:

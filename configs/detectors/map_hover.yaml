@@ -53,3 +53,9 @@ other:
   top_max: 300
   above_bottom_max: 520
   right_left_min: 958
+  # A waypoint header word (waypoint/waypoint_tall templates) centred near the rect
+  # top turns a generic rect into kind "waypoint" (e.g. cards with a SERVICES row).
+  header_above: 110
+  header_below: 80
+  header_margin_x: 30
+  header_center_tolerance: 40

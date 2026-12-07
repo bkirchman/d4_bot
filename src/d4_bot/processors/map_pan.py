@@ -13,7 +13,7 @@ from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, IconKind
 from d4_bot.detectors.map_pan import ScaleMeasurement, measure_scale, measure_scale_stages
 from d4_bot.map_pan import map_pan_burst
-from d4_bot.map_pan_config import MapPanConfig
+from d4_bot.map_pan_config import MapPanConfig, PanSpeed
 from d4_bot.state import GameState
 from d4_bot.survival import SurvivalReflex
 from framework.contrib.content_loops import CommandRegistry
@@ -90,6 +90,28 @@ def scale_crop(
     elif hover is not None and band_confirmed and _card_seen(hover):
         cards = (tuple(config.card_mask_band),)
     return gray, mask, cards
+
+
+def ramp_speed_px_s(speed: PanSpeed, seconds: float) -> float:
+    """Full-stick hold speed: hold_v0 rising linearly to hold_cap over hold_ramp_s."""
+    return speed.hold_v0 + (speed.hold_cap - speed.hold_v0) * min(1.0, seconds / speed.hold_ramp_s)
+
+
+def ramp_distance_px(speed: PanSpeed, seconds: float) -> float:
+    ramp = min(seconds, speed.hold_ramp_s)
+    rising = speed.hold_v0 * ramp + (speed.hold_cap - speed.hold_v0) * ramp * ramp / (2 * speed.hold_ramp_s)
+    return rising + speed.hold_cap * max(0.0, seconds - speed.hold_ramp_s)
+
+
+def ramp_duration_s(speed: PanSpeed, distance_px: float) -> float:
+    """Inverse of ramp_distance_px for full-stick distance."""
+    full = ramp_distance_px(speed, speed.hold_ramp_s)
+    if distance_px >= full:
+        return speed.hold_ramp_s + (distance_px - full) / speed.hold_cap
+    a = (speed.hold_cap - speed.hold_v0) / (2 * speed.hold_ramp_s)
+    if a == 0:
+        return distance_px / speed.hold_v0
+    return (-speed.hold_v0 + math.sqrt(speed.hold_v0 ** 2 + 4 * a * distance_px)) / (2 * a)
 
 
 def masked_mad(before: np.ndarray, after: np.ndarray, mask: np.ndarray) -> float | None:
@@ -186,12 +208,13 @@ class MapPanSkill:
         self._hold_used = False
         self._gains = np.array([config.gain, config.gain], dtype=np.float64)
         self._previous_offset: np.ndarray | None = None
-        self.speed_estimates = {"FAR": config.far.tap_speed_px_s, "NEAR": config.near.tap_speed_px_s}
+        self.speed_estimates = {"FAR": config.far.speed_prior_px_s, "NEAR": config.near.speed_prior_px_s}
         self._push: dict[str, Any] | None = None
         self._push_origin: np.ndarray | None = None
         self._push_motion = np.zeros(2)
         self._push_invalid = False
         self._push_snap = False
+        self._push_missing = 0
         self._fps: float | None = None
 
     @property
@@ -406,8 +429,10 @@ class MapPanSkill:
             return
         if previous_id is not None and result.frame_id - result.span_frames > previous_id:
             self._push_invalid = True
+            self._push_missing += self._moving_frames(previous_id, result.frame_id - result.span_frames)
         if not result.valid:
             self._push_invalid = True
+            self._push_missing += self._moving_frames(result.frame_id - result.span_frames, result.frame_id)
             return
         motion = np.array([result.dx, result.dy])
         assert self._fps is not None
@@ -418,6 +443,13 @@ class MapPanSkill:
         if self._position is not None:
             self._position += motion
 
+    def _moving_frames(self, first: int, last: int) -> int:
+        """Frames in (first, last] during which the current push can still move the map."""
+        assert self._push is not None
+        low = self._push["start_id"] + self.latency_frames
+        high = self._push["end_id"] + self.latency_frames
+        return max(0, min(last, high) - max(first, low))
+
     def _fresh_candidates(self, state: GameState) -> tuple[Candidate, ...] | None:
         read = state.map_icons
         if read is None or (self._last_icons_id is not None and read.frame_id <= self._last_icons_id):
@@ -427,17 +459,26 @@ class MapPanSkill:
             return None
         return read.candidates
 
-    def _associate(self, candidates: tuple[Candidate, ...]) -> Candidate | None:
+    def _associate(self, candidates: tuple[Candidate, ...], frame_id: int) -> Candidate | None:
         assert self._position is not None
         allowed = [c for c in candidates if c.kind == self.target_kind and not c.occluded]
         if not allowed:
             return None
+        # Target identity: only icons near the odometry-tracked target position; never the nearest icon.
         prediction = self._position
-        gate = self.config.association_radius_px
-        if self._push is not None and self._push_invalid and self._push_origin is not None:
-            direction = np.array([self._push["x"], self._push["y"]], dtype=np.float64) / 100
-            prediction = self._push_origin - direction * self.speed_estimates[self.level] * self._push["duration_ms"] / 1000
-            gate += self._push["upper_speed"] * self._push["duration_ms"] / 1000
+        gate = min(self.config.association_radius_px, self.config.target_identity_radius_px)
+        if self._push is not None and self._push_invalid:
+            # Dead-reckon only the frames without valid odometry, at the planned mean speed.
+            missing = self._push_missing
+            if self._last_pan_id is None or self._last_pan_id < frame_id - 3:
+                missing += self._moving_frames(self._last_pan_id or self._push["start_id"], frame_id)
+            assert self._fps is not None
+            seconds = self._push["duration_ms"] / 1000
+            estimate = self._push["distance_px"] / seconds * missing / self._fps
+            norm = math.hypot(self._push["x"], self._push["y"]) or 1.0
+            direction = np.array([self._push["x"], self._push["y"]], dtype=np.float64) / norm
+            prediction = self._position - direction * estimate
+            gate += self.config.dead_reckoning_error_fraction * estimate
         candidate = min(allowed, key=lambda c: math.hypot(c.cx - prediction[0], c.cy - prediction[1]))
         if math.hypot(candidate.cx - prediction[0], candidate.cy - prediction[1]) > gate:
             return None
@@ -449,11 +490,21 @@ class MapPanSkill:
         return "whisper" if self.target_kind == "whisper_fight" else "waypoint"
 
     def _wrong_card_snapped(self, state: GameState) -> bool:
-        """A fresh, unambiguous hover card of another kind ("other", or the wrong known kind)."""
+        """A fresh, unambiguous hover card that is not the tracked target.
+
+        Another kind ("other", or the wrong known kind) is never the target; a card of the
+        target kind is a decoy when the tracked target is farther than
+        target_identity_radius_px from the reticle.
+        """
         hover = state.map_hover
-        return (hover is not None and hover.frame_id >= self._gate_until and not hover.ambiguous
-                and hover.card_rect is not None and hover.card_kind is not None
-                and hover.card_kind != self._card_kind())
+        if (hover is None or hover.frame_id < self._gate_until or hover.ambiguous
+                or hover.card_rect is None or hover.card_kind is None):
+            return False
+        if hover.card_kind != self._card_kind():
+            return True
+        return self._position is not None and float(np.linalg.norm(
+            self._position - self.config.reticle_center,
+        )) > self.config.target_identity_radius_px
 
     def _card_matches(self, state: GameState, candidates: tuple[Candidate, ...]) -> bool:
         hover = state.map_hover
@@ -486,7 +537,8 @@ class MapPanSkill:
                 self._no_progress += 1
             else:
                 self._no_progress = 0
-        if motion_known and distance >= self.config.progress_min_px and not self._push_snap and not self._push["hold"]:
+        if (motion_known and distance >= self.config.progress_min_px and not self._push_snap
+                and not self._push["hold"] and not self._push["ramp"]):
             observed = distance / (duration * self._push["magnitude"] / 100)
             gain = self.config.speed_learning_gain
             self.speed_estimates[self.level] = (1 - gain) * self.speed_estimates[self.level] + gain * observed
@@ -519,29 +571,42 @@ class MapPanSkill:
             direction = np.array([1.0, 0.0])
             length = 1.0
         direction /= length
+        if self.state == MapPanState.COARSE:
+            length *= self.config.push_undershoot
+        speed = self.speed_estimates[self.level]
         # Preserve gain near the cursor instead of repeatedly overshooting with
         # a full-stick minimum-duration push.
         magnitude = min(magnitude, max(1, math.floor(
-            100000 * length / (self.speed_estimates[self.level] * self.config.min_push_ms),
+            100000 * length / (speed * self.config.min_push_ms),
         )))
-        duration = round(1000 * length / (self.speed_estimates[self.level] * magnitude / 100))
+        scale = magnitude / 100
+        duration = round(1000 * length / (speed * scale))
+        # Long pushes accelerate: plan them with the hold ramp, not the constant tap speed.
+        ramp = duration / 1000 > self.config.ramp_min_s
+        if ramp:
+            duration = round(1000 * ramp_duration_s(prior, length / scale))
         hold = not wrong_card and not self._hold_used and distance >= self.config.hold_threshold_px
         maximum = self.config.max_hold_ms if hold else self.config.max_push_ms
         if wrong_card:
             maximum = min(maximum, self.config.wrong_card_max_ms)
             self._wrong_pushes += 1
         duration = min(maximum, max(self.config.min_push_ms, duration))
+        ramp = ramp and duration / 1000 > self.config.ramp_min_s
+        seconds = duration / 1000
+        planned = scale * (ramp_distance_px(prior, seconds) if ramp else speed * seconds)
+        expected = upper if hold else ramp_speed_px_s(prior, seconds) if ramp else speed
         if hold:
             self._hold_used = True
         self._pushes += 1
         self._push_origin = self._position.copy()
         self._push_motion = np.zeros(2)
         self._push_invalid = self._push_snap = False
+        self._push_missing = 0
         self._push = {
             "start_id": frame.frame_id, "end_id": frame.frame_id + math.ceil(duration * self._fps / 1000),
-            "last_resend": frame.frame_id, "duration_ms": duration, "hold": hold,
-            "magnitude": magnitude, "upper_speed": upper * magnitude / 100,
-            "expected_speed": (upper if hold else self.speed_estimates[self.level]) * magnitude / 100,
+            "last_resend": frame.frame_id, "duration_ms": duration, "hold": hold, "ramp": ramp,
+            "magnitude": magnitude, "upper_speed": upper * magnitude / 100, "distance_px": planned,
+            "expected_speed": expected * magnitude / 100,
             "x": round(float(direction[0]) * magnitude), "y": round(float(direction[1]) * magnitude),
             "stopped": False,
         }
@@ -628,7 +693,7 @@ class MapPanSkill:
             self._position = np.array([chosen.cx, chosen.cy], dtype=np.float64)
             self._state = MapPanState.COARSE
             self._log(frame, "decision", selected_kind=chosen.kind)
-        candidate = self._associate(candidates)
+        candidate = self._associate(candidates, frame.frame_id)
         assert self._position is not None
         if self._push is not None:
             self._end_push(frame, candidate)
@@ -637,7 +702,8 @@ class MapPanSkill:
         if self.state != MapPanState.CONFIRM and self._wrong_card_snapped(state):
             assert hover is not None
             self._log(frame, "wrong_card", card_kind=hover.card_kind, card_rect=list(hover.card_rect or ()),
-                      wrong_pushes=self._wrong_pushes)
+                      wrong_pushes=self._wrong_pushes,
+                      target_distance=float(np.linalg.norm(self._position - self.config.reticle_center)))
             if self._wrong_pushes >= self.config.wrong_card_max_pushes:
                 return self._finish(frame, "wrong_card")
             return self._start_push(frame, wrong_card=True)

@@ -75,6 +75,10 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
     ("hold_threshold_px", float("nan")), ("burst_ms", 80), ("resend_ms", 150),
     ("stick_magnitude", 101), ("max_compare_px", 81), ("speed_learning_gain", 1.1),
     ("progress_min_px", 0), ("zoom_in_command", ""),
+    ("target_identity_radius_px", 0), ("target_identity_radius_px", float("nan")),
+    ("push_undershoot", 0), ("push_undershoot", 1.1), ("push_undershoot", True),
+    ("ramp_min_s", -0.1), ("ramp_min_s", float("inf")),
+    ("dead_reckoning_error_fraction", -0.1), ("dead_reckoning_error_fraction", 2.1),
 ])
 def test_config_rejects_invalid_values(field: str, value: object) -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
@@ -84,6 +88,7 @@ def test_config_rejects_invalid_values(field: str, value: object) -> None:
 
 @pytest.mark.parametrize(("field", "value"), [
     ("tap_speed_px_s", 0), ("hold_v0", True), ("hold_cap", 449), ("hold_ramp_s", float("nan")),
+    ("learned_prior_px_s", 0), ("learned_prior_px_s", True), ("learned_prior_px_s", float("nan")),
 ])
 def test_speed_rejects_invalid_values(field: str, value: object) -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
@@ -133,6 +138,11 @@ def test_skill_config_fields_and_zoom_commands() -> None:
     assert tuple(config.card_mask_band) == (695, 55, 710, 605)
     assert config.zoom_moved_ratio_delta == 0.1 and config.zoom_moved_stage1_inliers == 20
     assert config.card_band_confirm_reads == 2
+    assert config.far.tap_speed_px_s == 430 and config.far.learned_prior_px_s == 535
+    assert config.far.speed_prior_px_s == 535
+    assert config.near.speed_prior_px_s == config.near.tap_speed_px_s
+    assert config.target_identity_radius_px == 60 and config.push_undershoot == 0.7
+    assert config.ramp_min_s == 0.3 and config.dead_reckoning_error_fraction == 0.5
     assert config.pan_settle_frames == 15 and config.max_compare_px == 80
     commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
     config.validate_commands(commands)
@@ -157,8 +167,10 @@ def test_new_fields_have_defaults_for_existing_configs(tmp_path: Path) -> None:
     for key in ("zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band",
                 "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance", "zoom_moved_ratio_delta",
-                "zoom_moved_stage1_inliers", "card_band_confirm_reads"):
+                "zoom_moved_stage1_inliers", "card_band_confirm_reads", "target_identity_radius_px",
+                "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction"):
         del values["map_pan"][key]
+    del values["map_pan"]["levels"]["FAR"]["learned_prior_px_s"]
     (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
     config = load_map_pan_config(tmp_path, "s09")
     assert config.zoom_in_expected_ratios == (1.622, 1.875, 2.398, 3.324)
@@ -167,3 +179,6 @@ def test_new_fields_have_defaults_for_existing_configs(tmp_path: Path) -> None:
     assert config.card_mask_band == (695, 55, 710, 605)
     assert config.zoom_moved_ratio_delta == 0.1 and config.zoom_moved_stage1_inliers == 20
     assert config.card_band_confirm_reads == 2
+    assert config.far.learned_prior_px_s is None and config.far.speed_prior_px_s == 430
+    assert config.target_identity_radius_px == 60 and config.push_undershoot == 0.7
+    assert config.ramp_min_s == 0.3 and config.dead_reckoning_error_fraction == 0.5

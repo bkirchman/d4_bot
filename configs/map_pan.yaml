@@ -13,6 +13,8 @@ map_pan:
   levels:
     FAR:
       tap_speed_px_s: 430
+      # Learned-speed seed for taps: 535 px/s measured live 2026-12-07 (66-82 px grab jumps excluded).
+      learned_prior_px_s: 535
       hold_v0: 450
       hold_cap: 1250
       hold_ramp_s: 1.5
@@ -24,6 +26,10 @@ map_pan:
   min_push_ms: 50
   max_push_ms: 500
   max_hold_ms: 2500
+  # Pushes planned longer than ramp_min_s use the hold ramp (hold_v0 -> hold_cap over hold_ramp_s).
+  ramp_min_s: 0.3
+  # COARSE pushes aim at this fraction of the remaining distance.
+  push_undershoot: 0.7
   gain: 0.7
   coarse_radius_px: 200
   near_radius_px: 40
@@ -77,6 +83,11 @@ map_pan:
   map_lost_reads: 3
   confirm_reads: 2
   association_radius_px: 120
+  # Target identity: only icons within this distance (px at the current level) of the
+  # odometry-tracked target position are the target; a snap farther away is a decoy.
+  target_identity_radius_px: 60
+  # While odometry is invalid the gate grows by this fraction of the planned push distance.
+  dead_reckoning_error_fraction: 0.5
   wrong_card_max_pushes: 6
   wrong_card_max_ms: 400
   hold_threshold_px: 1000

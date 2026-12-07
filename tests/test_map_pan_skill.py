@@ -42,7 +42,8 @@ def test_targets_in_all_directions(distance: float, direction: tuple[int, int]) 
 @pytest.mark.parametrize("prior", [0.5, 2])
 def test_speed_learning_wrong_prior(prior: float) -> None:
     sim = MapSimulator((1500, 0), prior_factor=prior)
-    sim.skill.config = replace(sim.config, hold_threshold_px=2000)
+    # Taps only: ramp-planned pushes do not use (or teach) the tap speed.
+    sim.skill.config = replace(sim.config, hold_threshold_px=2000, ramp_min_s=10.0)
     assert sim.run() == "on_target"
     decisions = [e for e in sim.skill.logs if "measured_motion" in e and e["phase"] == "coarse" and not e["snap"]]
     assert len(decisions) >= 4
@@ -73,6 +74,8 @@ def test_neighbour_grabs_then_nudges_to_target() -> None:
 
 def test_same_kind_neighbour_with_title() -> None:
     sim = MapSimulator((200, 0), kind="city", neighbour=SimIcon("neighbour", "city", 175, 0), expected_title=True)
+    # The target identity is fixed at selection; pick the far icon so the near one is the impostor.
+    sim.skill.selector = lambda allowed: max(allowed, key=lambda c: c.cx)
     assert sim.run() == "on_target"
     assert sim.lock == "target"
 
@@ -96,9 +99,74 @@ def test_snapped_decoy_card_is_wrong_card_and_skill_continues(kind: IconKind, de
     assert pushes and sim.skill._wrong_pushes >= 1
 
 
-def test_sticky_decoy_ends_wrong_card_never_on_target() -> None:
+def test_nearer_same_kind_decoy_is_left_for_the_tracked_target() -> None:
+    # A waypoint decoy nearer the reticle grabs the cursor on the way; its card matches the kind,
+    # but it is far from the tracked target position, so the skill leaves it.
     sim = MapSimulator((600, 0), kind="waypoint")
-    sim.icons.append(SimIcon("decoy", "waypoint", 595, 0))
+    sim.icons.append(SimIcon("decoy", "waypoint", 243, 15))
+    sim.skill.selector = lambda allowed: max(allowed, key=lambda c: c.cx)
+    assert sim.run() == "on_target" and sim.lock == "target"
+    assert "decoy" in (lock for _, lock in sim.lock_history)
+    wrong = [e for e in sim.skill.logs if e["event"] == "wrong_card"]
+    assert wrong and all(e["card_kind"] == "waypoint" for e in wrong)
+    assert all(e["target_distance"] > sim.config.target_identity_radius_px for e in wrong)
+    selected = [e for e in sim.skill.logs if e.get("selected_kind")]
+    assert len(selected) == 1
+
+
+def test_association_never_jumps_beyond_identity_gate() -> None:
+    sim = MapSimulator((600, 0), kind="waypoint")
+    sim.icons.append(SimIcon("decoy", "waypoint", 243, 15))
+    sim.skill.selector = lambda allowed: max(allowed, key=lambda c: c.cx)
+    jumps = []
+    original = sim.skill._associate
+
+    def associate(candidates, frame_id):
+        before = None if sim.skill._position is None else sim.skill._position.copy()
+        chosen = original(candidates, frame_id)
+        if chosen is not None and before is not None and not sim.skill._push_invalid:
+            jumps.append(math.hypot(chosen.cx - before[0], chosen.cy - before[1]))
+        return chosen
+
+    sim.skill._associate = associate
+    assert sim.run() == "on_target"
+    assert jumps and max(jumps) <= sim.config.target_identity_radius_px
+
+
+def test_ramp_model_inverts_and_plans_long_pushes() -> None:
+    sim = MapSimulator((600, 0))
+    far = sim.config.far
+    for distance in (50.0, 300.0, 1000.0, 3000.0):
+        assert pan_module.ramp_distance_px(far, pan_module.ramp_duration_s(far, distance)) == pytest.approx(distance)
+    assert pan_module.ramp_speed_px_s(far, 0) == far.hold_v0
+    assert pan_module.ramp_speed_px_s(far, far.hold_ramp_s * 2) == far.hold_cap
+    config = replace(sim.config, push_undershoot=0.7, hold_threshold_px=5000, max_push_ms=2500)
+    skill = sim.skill
+    skill.config = config
+    skill._fps = 30.0
+    skill._position = np.array(config.reticle_center, dtype=np.float64) + [1000.0, 0.0]
+    skill._state = MapPanState.COARSE
+    skill._gains = np.array([1.0, 1.0])
+    frame = StampedFrame(1, 1 / 30, np.zeros((1080, 1920, 3), np.uint8))
+    skill._start_push(frame)
+    push = skill._push
+    assert push["ramp"] and not push["hold"]
+    scale = push["magnitude"] / 100
+    assert push["duration_ms"] / 1000 == pytest.approx(pan_module.ramp_duration_s(far, 700.0 / scale), abs=0.001)
+    assert push["distance_px"] == pytest.approx(700.0, abs=2)
+    # Short pushes stay on the learned tap speed.
+    skill._position = np.array(config.reticle_center, dtype=np.float64) + [100.0, 0.0]
+    skill._start_push(frame)
+    push = skill._push
+    assert not push["ramp"]
+    speed = skill.speed_estimates["FAR"] * push["magnitude"] / 100
+    assert push["duration_ms"] == pytest.approx(1000 * 70 / speed, abs=1)
+
+
+def test_sticky_decoy_ends_wrong_card_never_on_target() -> None:
+    # The decoy covers the target and wins every grab, so the cursor can never leave it.
+    sim = MapSimulator((600, 0), kind="waypoint")
+    sim.icons.insert(0, SimIcon("decoy", "waypoint", 600, 0))
     sim.decoys.add("decoy")
     sim.skill.config = replace(sim.config, wrong_card_max_pushes=1)
     assert sim.run() == "wrong_card"
@@ -470,7 +538,8 @@ def test_custom_selector_returns_only_eligible_candidate() -> None:
 
 
 def test_card_vanishing_during_near_zoom_is_expected() -> None:
-    sim = MapSimulator((100, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 0, 0))
+    # The target is within target_identity_radius_px, so the neighbour's card is not a decoy snap.
+    sim = MapSimulator((50, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 0, 0))
     reads = []
     for _ in range(3000):
         sim.tick()

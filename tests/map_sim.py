@@ -51,8 +51,10 @@ class MapSimulator:
         self.config = load_map_pan_config(ROOT / "configs", "s14")
         self.config = replace(
             self.config, loop_margin_frames=delay,
-            far=replace(self.config.far, tap_speed_px_s=430 * prior_factor),
-            near=replace(self.config.near, tap_speed_px_s=near_speed * prior_factor),
+            # Priors relative to the simulated true speeds (FAR 430, NEAR near_speed).
+            far=replace(self.config.far, tap_speed_px_s=430 * prior_factor, learned_prior_px_s=430 * prior_factor),
+            near=replace(self.config.near, tap_speed_px_s=near_speed * prior_factor,
+                         learned_prior_px_s=near_speed * prior_factor),
         )
         hardware = yaml.safe_load((ROOT / "configs" / "hardware.yaml").read_text(encoding="utf-8-sig"))
         self.fps = float(hardware["capture"]["fps"])

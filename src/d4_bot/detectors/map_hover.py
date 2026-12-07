@@ -232,13 +232,22 @@ class MapHoverDetector:
             "top_max": integer(spec, "top_max", 0, 1080),
             "above_bottom_max": integer(spec, "above_bottom_max", 0, 1080),
             "right_left_min": integer(spec, "right_left_min", 0, 1920),
+            "header_above": integer(spec, "header_above", 0, 1080),
+            "header_below": integer(spec, "header_below", 0, 1080),
+            "header_margin_x": integer(spec, "header_margin_x", 0, 1920),
+            "header_center_tolerance": integer(spec, "header_center_tolerance", 0, 1920),
         }
         if settings["width_min"] > settings["width_max"]:
             raise ValueError("other width_min must not exceed width_max")
         return settings
 
-    def _find_other(self, image: np.ndarray) -> Roi | None:
-        """Find an unrecognized hover card: a dark panel between two long straight vertical borders."""
+    def _find_other(self, image: np.ndarray) -> tuple[Roi | None, Roi | None]:
+        """Find an unrecognized hover card: a dark panel between two long straight vertical borders.
+
+        Returns (rect, trimmed). ``trimmed`` is the best border pair that only failed the dark
+        fraction because a light parchment header sits inside its top; its top is moved down to
+        where the panel is dark. It is only usable when a header word confirms the card.
+        """
         settings = self.other
         x0, y0, width, height = settings["search"]
         crop = self._crop(image, settings["search"])
@@ -254,6 +263,7 @@ class MapHoverDetector:
         borders = [(int(s[0]) + int(s[2]) // 2, int(s[1]), int(s[1]) + int(s[3])) for s in stats[1:count]]
         dark = (hsv[:, :, 2] <= settings["dark_value_max"]) & (hsv[:, :, 1] <= settings["dark_saturation_max"])
         best: tuple[float, Roi] | None = None
+        trimmed: tuple[float, Roi] | None = None
         for left, left_top, left_bottom in borders:
             for right, right_top, right_bottom in borders:
                 span = right - left
@@ -265,13 +275,40 @@ class MapHoverDetector:
                     rect[1] + rect[3] <= settings["above_bottom_max"] or rect[0] >= settings["right_left_min"]
                 ):
                     continue
-                fraction = float(dark[top:bottom, left + 8:right - 8].mean())
+                rows = dark[top:bottom, left + 8:right - 8].mean(axis=1)
+                fraction = float(rows.mean())
                 if fraction < settings["dark_fraction_min"]:
+                    # Suffix means: the first start row whose remainder is dark enough.
+                    suffix = np.cumsum(rows[::-1])[::-1] / np.arange(len(rows), 0, -1)
+                    starts = np.flatnonzero(suffix[:len(rows) - run + 1] >= settings["dark_fraction_min"])
+                    if len(starts) and y0 + top + int(starts[0]) <= settings["top_max"]:
+                        cut = int(starts[0])
+                        score = (bottom - top - cut) * float(suffix[cut])
+                        if trimmed is None or score > trimmed[0]:
+                            trimmed = (score, (rect[0], rect[1] + cut, span, rect[3] - cut))
                     continue
                 score = (bottom - top) * fraction
                 if best is None or score > best[0]:
                     best = (score, rect)
-        return None if best is None else best[1]
+        return (None if best is None else best[1]), (None if trimmed is None else trimmed[1])
+
+    def _header_word(self, image: np.ndarray, rect: Roi) -> tuple[float, tuple[int, int]] | None:
+        """Waypoint header word ("Waypoint", also used by city cards) centred near a card rect's top."""
+        settings = self.other
+        x, y, width, _ = rect
+        margin = settings["header_margin_x"]
+        left, right = max(0, x - margin), min(image.shape[1], x + width + margin)
+        top, bottom = max(0, y - settings["header_above"]), min(image.shape[0], y + settings["header_below"])
+        best: tuple[float, tuple[int, int]] | None = None
+        for template in (self.waypoint, self.waypoint_tall):
+            tw, th = template.crop[2], template.crop[3]
+            if right - left < tw or bottom - top < th:
+                continue
+            score, position = self._match(image, template, (left, top, right - left, bottom - top))
+            centred = abs(position[0] + tw / 2 - (x + width / 2)) <= settings["header_center_tolerance"]
+            if score >= template.threshold and centred and (best is None or score > best[0]):
+                best = (score, position)
+        return best
 
     def _measure(self, image: np.ndarray) -> tuple[Any, ...]:
         reticle_score = self._reticle_score(image)
@@ -328,8 +365,20 @@ class MapHoverDetector:
             waypoint_structure, _ = self._panel(image, "waypoint", waypoint_pos)
             structure, rect, position = max(whisper_structure, waypoint_structure), None, None
             if not ambiguous:
-                rect = self._find_other(image)
-                if rect is not None:
+                rect, trimmed = self._find_other(image)
+                word = None if rect is None else self._header_word(image, rect)
+                if word is None and trimmed is not None:
+                    word = self._header_word(image, trimmed)
+                    if word is not None:
+                        rect = trimmed
+                if word is not None and rect is not None:
+                    # Waypoint/city card the layout-specific path missed (e.g. a SERVICES row):
+                    # extend the panel rect to the header like the known waypoint path.
+                    wx, wy = word[1]
+                    top = min(rect[1], wy - 68)
+                    kind, position = "waypoint", (wx, wy)
+                    rect = (rect[0] - 25, top, rect[2] + 50, rect[1] + rect[3] - top)
+                elif rect is not None:
                     kind, position = "other", (rect[0], rect[1])
         header_x = position[0] if position is not None else None
         header_y = position[1] if position is not None else None
