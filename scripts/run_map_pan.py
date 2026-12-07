@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import math
 import sys
@@ -37,6 +36,7 @@ from d4_bot.processors.map_pan import (
 )
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex
+from map_runner_setup import hover_text_overrides, open_capture_and_record
 
 LIMIT_SECONDS = 90.0
 NEUTRAL = {"move_x": 0, "move_y": 0, "move_duration": 1,
@@ -75,6 +75,21 @@ def _bounded_int(low: int, high: int) -> Callable[[str], int]:
     return parse
 
 
+TARGET_KINDS = ("waypoint", "city", "whisper_fight")
+
+
+def _title(value: str) -> str:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("title must be non-empty")
+    return value.strip()
+
+
+def title_matches(expected: str | None, title: str | None) -> bool | None:
+    if expected is None:
+        return None
+    return title is not None and expected.casefold() in title.casefold()
+
+
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -93,9 +108,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--duration-ms", type=_bounded_int(20, 400))
     parser.add_argument("--taps", type=_bounded_int(1, 12))
     parser.add_argument("--gap-seconds", type=_seconds, default=3.0)
+    parser.add_argument("--target-kind", choices=TARGET_KINDS, default="waypoint")
+    parser.add_argument("--expect-title", type=_title,
+                        help="case-insensitive substring the final card title must contain")
     args = parser.parse_args(argv)
     if args.mode == "zoom-probe" and any(v is None for v in (args.aim_y, args.duration_ms, args.taps)):
         parser.error("zoom-probe requires --aim-y, --duration-ms and --taps")
+    if args.mode == "zoom-probe" and args.expect_title is not None:
+        parser.error("--expect-title applies to pan mode only")
     return args
 
 
@@ -365,6 +385,10 @@ def _summary(processor: RunnerProcessor, status: str, elapsed: float, stdout: Te
                 zooms[-1]["valid"] = entry.get("scale_valid")
         print(f"zoom_taps={json.dumps(zooms)}", file=stdout)
         print(f"card_title={processor.card_title!r}", file=stdout)
+        hover = processor.latest_state.map_hover if processor.latest_state is not None else None
+        print(f"target_kind={processor.args.target_kind} card_kind={hover.card_kind if hover is not None else None} "
+              f"card_title={processor.card_title!r} expect_title={processor.args.expect_title!r} "
+              f"title_matched={title_matches(processor.args.expect_title, processor.card_title)}", file=stdout)
     else:
         ratios = [entry["ratio"] for entry in processor.taps]
         print(f"ratios={ratios} saturation_taps={processor.saturation} product={math.prod(ratios)}", file=stdout)
@@ -411,39 +435,39 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 text_engine.warmup()
                 if deps.time() >= deadline:
                     raise DeadlineExceeded()
-                text_overrides = copy.deepcopy(overrides)
-                detector_overrides = text_overrides.setdefault("detectors", {})
-                hover_override = detector_overrides.setdefault("map_hover", {})
-                hover_override["cadence"] = 1
-                hover_override["text"] = {"enabled": True, "cadence": 1}
+                text_overrides = hover_text_overrides(overrides, cadence=1)
                 title_detector = deps.build_detectors(
                     config_dir / "detectors", rois, text_overrides, include=("map_hover",),
                     text_engine=text_engine, season=season,
                 )["map_hover"]
             gate = PhaseGate() if args.mode == "pan" and config.phase_gate else None
+            pan_overrides, extra = overrides, {}
+            if args.mode == "pan" and args.expect_title is not None:
+                # The skill confirms the title on every hover read, so the pan hover needs OCR.
+                pan_overrides = hover_text_overrides(overrides)
+                extra["text_engine"] = text_engine
+            if gate is not None:
+                extra["phase_gate"] = gate
             detectors = deps.build_detectors(
-                config_dir / "detectors", rois, overrides,
+                config_dir / "detectors", rois, pan_overrides,
                 include=("screen_mode", "map_hover", "map_icons", "map_pan")
                 if args.mode == "pan" else ("screen_mode", "map_hover"),
-                season=season, **({"phase_gate": gate} if gate is not None else {}),
+                season=season, **extra,
             )
             updater = GameStateUpdater(detectors, load_health_config(config_dir, season))
-            if deps.time() >= deadline:
-                raise DeadlineExceeded()
-            capture, _ = deps.build_capture(config_dir)
-            stack.callback(capture.close)
-            if deps.time() >= deadline:
-                raise DeadlineExceeded()
-            record_dir.mkdir(parents=True, exist_ok=True)
-            log = stack.enter_context((record_dir / ("map_pan.jsonl" if args.mode == "pan" else "zoom_probe.jsonl")).open("x", encoding="utf-8"))
-            recorder = FrameRecorder(record_dir) if args.record else None
-            if recorder is not None:
-                stack.callback(recorder.close)
+            def check_deadline() -> None:
+                if deps.time() >= deadline:
+                    raise DeadlineExceeded()
+            capture, log, recorder = open_capture_and_record(
+                stack, deps, config_dir, record_dir,
+                "map_pan.jsonl" if args.mode == "pan" else "zoom_probe.jsonl",
+                args.record, FrameRecorder, check_deadline)
             skill = None
             if args.mode == "pan":
                 survival = SurvivalReflex(commands, None, 0, None)
-                skill = MapPanSkill(commands, config, survival, capture.latency_frames, "waypoint",
-                                    selector=nearest, log_stream=log, phase_gate=gate)
+                skill = MapPanSkill(commands, config, survival, capture.latency_frames, args.target_kind,
+                                    selector=nearest, log_stream=log, phase_gate=gate,
+                                    expected_title=args.expect_title)
             processor = RunnerProcessor(updater, detectors["map_hover"], config, skill, args, log,
                                         deps.stdout, deps.time, deadline, capture.latency_frames)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=1), clock=deps.time)

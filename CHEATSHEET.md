@@ -140,6 +140,17 @@ policy to CHEATSHEET". Docs-only, no code changes.
 4. **No threads.** Cadence, not concurrency. The one exception requires a new ADR (ADR-004).
 5. **Config:** YAML; coordinates only in `rois.yaml`; every tunable is a named config value.
 
+## Whisper selection
+
+With the world map already open, `python scripts\run_whisper_select.py` reads
+and evaluates fight whispers without pressing A or B. Use `--stop-after select`
+only for supervised selection: it can press A up to the configured retry limit,
+then presses B after confirmation and observes the minimap for five seconds.
+`--dry-run` prints actions rather than sending them; it does not simulate their
+effects. The selection criteria and retry budgets are in
+`configs\whisper_select.yaml`, with optional season overrides. Each run needs
+a new or empty recording directory; `--record` also saves frames.
+
 ## Recurring rituals
 
 - **New season (~12 weeks):** prompt C-6 → `capture_icons.py` → `sNN/overrides.yaml` → flip `active_season` → tuner verification. Never touch base configs or Python.

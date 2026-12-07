@@ -91,6 +91,7 @@ class MapSimulator:
         # Decoy icons grab the cursor and show an "other" card but are not map_icons candidates.
         self.decoys: set[str] = set()
         self.lock: str | None = None
+        self.card_text: dict[str, tuple[str, str, str]] = {}
         self.lock_history: list[tuple[int, str | None]] = []
         self.icon_sizes: dict[str, float] = {}
         self.reticle_missing = False
@@ -252,11 +253,12 @@ class MapSimulator:
                 "other" if locked_icon.name in self.decoys
                 else "whisper" if locked_icon.kind == "whisper_fight" else "waypoint"
             )
+            title, objective, expiry = self.card_text.get(card, (card, None, None)) if card is not None else (None, None, None)
             self.latest_hover = MapHoverResult(
                 self.open and not self.reticle_missing, 1.0 if self.open else 0.0, card_kind,
                 (1100, 100, 400, 500) if card is not None and not self.card_rect_unknown else None,
                 1.0 if card_kind == "whisper" else 0.0, 1.0 if card_kind == "waypoint" else 0.0,
-                1.0, 1200 if card is not None else None, False, card, None, None, self.now,
+                1.0, 1200 if card is not None else None, False, title, objective, expiry, self.now,
             )
             delta = self.map_offset - self.last_sample_offset
             span = 0 if self.last_sample_id is None else self.now - self.last_sample_id

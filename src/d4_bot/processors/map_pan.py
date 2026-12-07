@@ -553,7 +553,7 @@ class MapPanSkill:
             return False
         if hover.card_kind != self._card_kind():
             return False
-        if self.expected_title is not None and (hover.title is None or hover.title.casefold() != self.expected_title.casefold()):
+        if self.expected_title is not None and (hover.title is None or self.expected_title.casefold() not in hover.title.casefold()):
             return False
         selected = [c for c in candidates if c.state == "selected"]
         if selected:

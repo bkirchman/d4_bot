@@ -76,10 +76,14 @@ def setup(tmp_path, monkeypatch, *, present=lambda frame: True):
     return args, deps, capture, output, stdout, closed, now
 
 
-def fake_skill(monkeypatch, outcome="on_target", payload=None):
+def fake_skill(monkeypatch, outcome="on_target", payload=None, created=None):
     class Skill:
-        def __init__(self, commands, config, survival, latency, kind, selector, *, log_stream, phase_gate=None):
-            assert kind == "waypoint"
+        def __init__(self, commands, config, survival, latency, kind, selector, *, log_stream, phase_gate=None,
+                     expected_title=None):
+            if created is not None:
+                created.append({"kind": kind, "expected_title": expected_title})
+            else:
+                assert kind == "waypoint" and expected_title is None
             self.phase = "evaluating"
             candidates = (SimpleNamespace(cx=1000, cy=540), SimpleNamespace(cx=919, cy=540))
             assert selector(candidates) is candidates[1]
@@ -406,7 +410,92 @@ def test_real_skill_zoom_actions_are_guarded_and_logged(tmp_path, monkeypatch):
     ["--mode", "zoom-probe", "--aim-y", "0", "--duration-ms", "19", "--taps", "1"],
     ["--mode", "zoom-probe", "--aim-y", "0", "--duration-ms", "20", "--taps", "13"],
     ["--gap-seconds", "nan"], ["--start-delay", "-1"],
+    ["--target-kind", "dungeon"], ["--target-kind", "whisper"], ["--expect-title", "  "],
+    ["--mode", "zoom-probe", "--aim-y", "0", "--duration-ms", "20", "--taps", "1", "--expect-title", "x"],
 ])
 def test_invalid_arguments(args):
     with pytest.raises(SystemExit):
         runner.parse_args(args)
+
+
+def test_target_options_parse_with_defaults():
+    args = runner.parse_args([])
+    assert args.target_kind == "waypoint" and args.expect_title is None
+    for kind in ("waypoint", "city", "whisper_fight"):
+        assert runner.parse_args(["--target-kind", kind]).target_kind == kind
+    assert runner.parse_args(["--expect-title", " Fool's Quarry "]).expect_title == "Fool's Quarry"
+
+
+@pytest.mark.parametrize(("expected", "title", "matched"), [
+    (None, "Kyovashad", None), ("kyova", "Kyovashad", True), ("QUARRY", "Fool's Quarry", True),
+    ("Kyovashad", "Fool's Quarry", False), ("Kyovashad", None, False),
+])
+def test_title_matches_is_case_insensitive_substring(expected, title, matched):
+    assert runner.title_matches(expected, title) is matched
+
+
+def _title_detectors(deps, output, title, seen):
+    old_build = deps.build_detectors
+
+    def detectors(path, rois, overrides, *, include, **kwargs):
+        found = old_build(path, rois, overrides, include=include, **kwargs)
+        seen.append((include, overrides.get("detectors", {}).get("map_hover", {}).get("text"),
+                     "text_engine" in kwargs))
+        if include == ("map_hover",):
+            found["map_hover"] = FakeDetector(
+                lambda frame: replace(hover(frame), card_rect=(1, 1, 10, 10), card_kind="waypoint", title=title))
+        else:
+            found["map_hover"] = FakeDetector(
+                lambda frame: replace(hover(frame), card_rect=(1, 1, 10, 10), card_kind="waypoint"))
+        return found
+
+    return replace(deps, build_detectors=detectors)
+
+
+@pytest.mark.parametrize(("expect", "matched"), [("fool's", True), ("Kyovashad", False)])
+def test_kind_and_title_plumbing_and_summary(tmp_path, monkeypatch, expect, matched):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    created, seen = [], []
+    fake_skill(monkeypatch, payload={"move_x": 10, "move_y": 0, "move_duration": 50}, created=created)
+    deps = _title_detectors(deps, output, "Fool's Quarry", seen)
+    assert runner.main(args + ["--target-kind", "city", "--expect-title", expect], deps=deps) == 0
+    assert created == [{"kind": "city", "expected_title": expect}]
+    pan_build = next(s for s in seen if "map_pan" in s[0])
+    assert pan_build[1] == {"enabled": True, "cadence": 1} and pan_build[2]
+    line = next(l for l in stdout.getvalue().splitlines() if l.startswith("target_kind="))
+    assert line.startswith("target_kind=city card_kind=waypoint card_title=\"Fool's Quarry\"")
+    assert f"title_matched={matched}" in line
+    assert [a.payload for a in output.actions] == [
+        {"move_x": 10, "move_y": 0, "move_duration": 50}, runner.NEUTRAL]
+
+
+def test_default_target_keeps_pan_hover_without_ocr(tmp_path, monkeypatch):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    created, seen = [], []
+    fake_skill(monkeypatch, created=created)
+    deps = _title_detectors(deps, output, "Kyovashad", seen)
+    assert runner.main(args, deps=deps) == 0
+    assert created == [{"kind": "waypoint", "expected_title": None}]
+    pan_build = next(s for s in seen if "map_pan" in s[0])
+    assert pan_build[1] is None and not pan_build[2]
+    assert "target_kind=waypoint" in stdout.getvalue() and "title_matched=None" in stdout.getvalue()
+
+
+@pytest.mark.parametrize("bad", [
+    {"button_1": 1, "button_1_duration": 80}, {"button_2": 1, "button_2_duration": 80},
+    {"hat_y": -1, "hat_duration": 80}, {"aim_x": 1, "aim_y": 100, "aim_duration": 80},
+])
+def test_target_options_keep_safety_list(tmp_path, monkeypatch, bad):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    fake_skill(monkeypatch, payload=bad, created=[])
+    with pytest.raises(ValueError, match="unsafe"):
+        runner.main(args + ["--target-kind", "whisper_fight", "--expect-title", "x"], deps=deps)
+    assert [a.payload for a in output.actions] == [runner.NEUTRAL]
+
+
+def test_target_options_still_refuse_closed_map(tmp_path, monkeypatch):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch, present=lambda frame: False)
+    fake_skill(monkeypatch, payload={"move_x": 10, "move_y": 0, "move_duration": 50}, created=[])
+    assert runner.main(args + ["--target-kind", "city", "--expect-title", "x"], deps=deps) == 4
+    assert [a.payload for a in output.actions] == [runner.NEUTRAL]
+

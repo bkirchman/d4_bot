@@ -986,3 +986,10 @@ def test_decoy_and_grab_outcomes_unchanged_by_gate(gate: bool) -> None:
         for sim in (grab, decoy, other):
             assert all(phase == "evaluating" for _, _, phase in sim.heavy_calls)
 
+
+@pytest.mark.parametrize(("expected", "outcome"), [("TARG", "on_target"), ("target", "on_target")])
+def test_expected_title_is_case_insensitive_substring(expected: str, outcome: str) -> None:
+    sim = MapSimulator((10, 0), expected_title=True)
+    sim.skill.expected_title = expected
+    assert sim.run() == outcome
+

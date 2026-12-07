@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+from enum import Enum
+from typing import Any, Mapping, TextIO
+
+from framework.contrib.content_loops import CommandRegistry
+from framework.interfaces import Action, StampedFrame
+
+from d4_bot.detectors.map_hover import MapHoverResult
+from d4_bot.detectors.map_icons import Candidate, MapIconsResult
+from d4_bot.detectors.phase_gate import PhaseGate
+from d4_bot.map_pan_config import MapPanConfig
+from d4_bot.processors.map_pan import MapPanSkill
+from d4_bot.state import GameState
+from d4_bot.survival import SurvivalReflex
+from d4_bot.whisper_select_config import WhisperSelectConfig
+
+
+def normalize(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def decide(title: str | None, objective: str | None, expiry: str | None,
+           config: WhisperSelectConfig) -> tuple[bool, str, float | None]:
+    minutes = None
+    if expiry:
+        match = re.search(r"(\d+(?:\.\d+)?)\s*(seconds?|minutes?|hours?)\b", normalize(expiry))
+        if match:
+            number = float(match.group(1))
+            unit = match.group(2)
+            minutes = number / 60 if unit.startswith("second") else number * 60 if unit.startswith("hour") else number
+    if not title or not normalize(title).startswith(normalize(config.title_prefix)):
+        return False, "title", minutes
+    if not objective or re.search(config.objective_pattern, normalize(objective)) is None:
+        return False, "objective", minutes
+    if minutes is None:
+        return (False, "expiry_unread", None) if config.require_expiry else (True, "accepted", None)
+    if minutes < config.min_expiry_minutes:
+        return False, "expiry_short", minutes
+    return True, "accepted", minutes
+
+
+class WhisperSelectState(str, Enum):
+    VISIT = "visit"
+    READ = "read"
+    DECIDE = "decide"
+    SELECT = "select"
+    VERIFY = "verify"
+    TERMINAL = "terminal"
+
+
+class WhisperSelectSkill:
+    def __init__(self, commands: CommandRegistry, config: WhisperSelectConfig, map_pan_config: MapPanConfig,
+                 survival: SurvivalReflex, latency_frames: int, *, allow_select: bool,
+                 phase_gate: PhaseGate | None = None, log_stream: TextIO | None = None) -> None:
+        if not isinstance(allow_select, bool):
+            raise ValueError("allow_select must be a boolean")
+        if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
+            raise ValueError("latency_frames must be a non-negative integer")
+        payload = dict(commands.get(config.select_command)())
+        if set(payload) != {"button_1", "button_1_duration"} or payload["button_1"] != 1 or (
+                type(payload["button_1_duration"]) is not int or payload["button_1_duration"] <= 0):
+            raise ValueError("select_command must be a bounded A button press")
+        self.commands, self.config, self.map_pan_config = commands, config, map_pan_config
+        self.survival, self.latency_frames = survival, latency_frames
+        self.allow_select, self.phase_gate, self.log_stream = allow_select, phase_gate, log_stream
+        self.state = WhisperSelectState.VISIT
+        self.outcome: str | None = None
+        self.record: dict[str, Any] | None = None
+        self.visits = 0
+        self.reject_positions: list[tuple[int, int]] = []
+        self.rejects: list[dict[str, Any]] = []
+        self.candidates: list[dict[str, Any]] = []
+        self.logs: list[dict[str, Any]] = []
+        self.child: MapPanSkill | None = None
+        self._selection_state: GameState | None = None
+        self._chosen: tuple[int, int] | None = None
+        self._cost: float | None = None
+        self._fresh_from = -1
+        self._select_fresh_from = -1
+        self._last_hover_id = -1
+        self._last_hover: MapHoverResult | None = None
+        self._last_icons: MapIconsResult | None = None
+        self._last_screen_id: int | None = None
+        self._map_bad_reads = 0
+        self._fields: dict[str, dict[str, tuple[int, str]]] = {}
+        self._agreed: dict[str, str] = {}
+        self._read_started = 0.0
+        self._verify_started = 0.0
+        self._verify_count = 0
+        self._presses = 0
+        self._guard_read_again = False
+        self._absence_until: float | None = None
+        self._accepted_title = ""
+
+    @property
+    def phase(self) -> str:
+        return self.child.phase if self.state == WhisperSelectState.VISIT and self.child is not None else "evaluating"
+
+    def _log(self, frame: StampedFrame, event: str, **extra: Any) -> None:
+        entry = {"frame_id": frame.frame_id, "phase": self.state.value, "event": event, **extra}
+        self.logs.append(entry)
+        line = json.dumps(entry, sort_keys=True, allow_nan=False)
+        if self.log_stream is None:
+            logging.getLogger(__name__).info(line)
+        else:
+            self.log_stream.write(line + "\n")
+            self.log_stream.flush()
+
+    def _finish(self, frame: StampedFrame, outcome: str) -> None:
+        self.outcome = outcome
+        self.state = WhisperSelectState.TERMINAL
+        self.survival.clear_expected_absence()
+        if self.phase_gate is not None:
+            self.phase_gate.active = True
+        self._log(frame, "outcome", outcome=outcome)
+
+    def _rank(self, candidates: tuple[Candidate, ...]) -> Candidate | None:
+        state = self._selection_state
+        icons = state.map_icons if state is not None else None
+        if icons is None or state.map_icons_frame_id != icons.frame_id:
+            return None
+        travel = [c for c in icons.candidates if c.kind in ("waypoint", "city") and not c.occluded]
+        def cost(candidate: Candidate) -> float:
+            return min((math.hypot(candidate.cx - c.cx, candidate.cy - c.cy) for c in travel),
+                       default=math.inf)
+        chosen = min(candidates, key=cost, default=None)
+        if chosen is not None:
+            self._chosen = (chosen.cx, chosen.cy)
+            value = cost(chosen)
+            self._cost = value if math.isfinite(value) else None
+        return chosen
+
+    def _start_read(self, frame: StampedFrame) -> None:
+        self.state = WhisperSelectState.READ
+        self._read_started = frame.timestamp
+        self._fields = {name: {} for name in ("title", "objective", "expiry")}
+        self._agreed = {}
+        self._last_hover_id = -1
+        self._last_hover = None
+        if self.phase_gate is not None:
+            self.phase_gate.active = True
+
+    def _reject(self, frame: StampedFrame, reason: str, minutes: float | None = None) -> None:
+        item = {"position": self._chosen, "cost": self._cost, "title": self._agreed.get("title"),
+                "objective": self._agreed.get("objective"), "expiry": self._agreed.get("expiry"),
+                "expiry_minutes": minutes, "reason": reason}
+        self.rejects.append(item)
+        self.candidates.append(item)
+        self.reject_positions.append(tuple(self.map_pan_config.reticle_center))
+        if self.visits >= self.config.max_visits:
+            self._finish(frame, "no_whisper_found")
+        else:
+            self.child = None
+            self.state = WhisperSelectState.VISIT
+
+    def _travel(self) -> tuple[str | None, float | None]:
+        icons = self._last_icons
+        if icons is None or icons.frame_id < self._fresh_from:
+            return None, None
+        center = self.map_pan_config.reticle_center
+        travel = [c for c in icons.candidates if c.kind in ("waypoint", "city") and not c.occluded]
+        nearest = min(travel, key=lambda c: math.hypot(c.cx - center[0], c.cy - center[1]), default=None)
+        return (nearest.kind, math.hypot(nearest.cx - center[0], nearest.cy - center[1])) if nearest else (None, None)
+
+    def step(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
+        if self.outcome is not None:
+            return None
+        if self._absence_until is None:
+            self._absence_until = frame.timestamp + (
+                self.config.max_visits * (self.map_pan_config.max_seconds + self.config.read_timeout_seconds * 2)
+                + (self.config.select_retries + 1) * self.config.select_confirm_seconds)
+        self.survival.expect_absence_until(self._absence_until)
+        if self.state == WhisperSelectState.VISIT:
+            if self.child is None:
+                self.visits += 1
+                self._chosen = None
+                self._cost = None
+                self.child = MapPanSkill(
+                    self.commands, self.map_pan_config, self.survival, self.latency_frames, "whisper_fight",
+                    selector=self._rank, expected_title=self.config.title_prefix,
+                    reject_positions=tuple(self.reject_positions), phase_gate=self.phase_gate, log_stream=self.log_stream)
+                self._log(frame, "visit_start", visit=self.visits, rejects=self.reject_positions)
+            self._selection_state = state
+            action = self.child.step(frame, state, services)
+            self.survival.expect_absence_until(self._absence_until)
+            if self.child.outcome is not None:
+                self._log(frame, "child_outcome", outcome=self.child.outcome)
+                if self.child.outcome != "on_target" or self._chosen is None:
+                    self._finish(frame, "pan_failed")
+                else:
+                    cx, cy = self.map_pan_config.reticle_center
+                    dx, dy = cx - self._chosen[0], cy - self._chosen[1]
+                    self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
+                    self._fresh_from = self.child._fresh_from()
+                    self._select_fresh_from = self._fresh_from
+                    self._start_read(frame)
+            return action
+
+        screen_id = state.screen_mode_frame_id
+        if screen_id is not None and screen_id >= self._fresh_from and screen_id != self._last_screen_id:
+            self._last_screen_id = screen_id
+            self._map_bad_reads = self._map_bad_reads + 1 if state.screen_mode != "MAP" else 0
+        if self._map_bad_reads >= self.map_pan_config.map_lost_reads:
+            self._finish(frame, "map_lost")
+            return None
+        if state.screen_mode != "MAP":
+            return None
+
+        if (state.map_icons is not None and state.map_icons.frame_id >= self._fresh_from
+                and state.map_icons_frame_id == state.map_icons.frame_id
+                and (self._last_icons is None or state.map_icons.frame_id > self._last_icons.frame_id)):
+            self._last_icons = state.map_icons
+        hover = state.map_hover
+        fresh = hover is not None and hover.frame_id >= self._fresh_from and hover.frame_id > self._last_hover_id
+        if fresh and hover is not None:
+            self._last_hover_id = hover.frame_id
+            self._last_hover = hover
+
+        if self.state == WhisperSelectState.READ:
+            if fresh and hover is not None:
+                if hover.card_kind != "whisper":
+                    self._log(frame, "decide", accepted=False, reason="card_changed")
+                    if self._guard_read_again:
+                        self._finish(frame, "select_not_confirmed")
+                    else:
+                        self._reject(frame, "card_changed")
+                    return None
+                for name in self._fields:
+                    value = getattr(hover, name)
+                    if value:
+                        key = normalize(value)
+                        count, _ = self._fields[name].get(key, (0, value))
+                        self._fields[name][key] = (count + 1, value)
+                        if count + 1 >= self.config.field_agree_reads:
+                            self._agreed[name] = value
+                        self._log(frame, "field_read", field=name, value=value, count=count + 1,
+                                  hover_frame_id=hover.frame_id)
+            required = ("title", "objective", "expiry") if self.config.require_expiry else ("title", "objective")
+            if all(name in self._agreed for name in required) or frame.timestamp - self._read_started >= self.config.read_timeout_seconds:
+                self.state = WhisperSelectState.DECIDE
+            else:
+                return None
+        if self.state == WhisperSelectState.DECIDE:
+            accepted, reason, minutes = decide(self._agreed.get("title"), self._agreed.get("objective"),
+                                                self._agreed.get("expiry"), self.config)
+            self._log(frame, "decide", accepted=accepted, reason=reason, expiry_minutes=minutes)
+            if not accepted:
+                if self._guard_read_again:
+                    self._finish(frame, "select_not_confirmed")
+                else:
+                    self._reject(frame, reason, minutes)
+                return None
+            title = self._agreed["title"]
+            if self._guard_read_again and normalize(title) != normalize(self._accepted_title):
+                self._finish(frame, "select_not_confirmed")
+                return None
+            kind, distance = self._travel()
+            item = {"position": self._chosen, "cost": self._cost, "title": title,
+                    "objective": self._agreed.get("objective"), "expiry": self._agreed.get("expiry"),
+                    "expiry_minutes": minutes, "reason": reason}
+            if not self._guard_read_again:
+                self.candidates.append(item)
+            self.record = {**item, "visits": self.visits,
+                           "rejects": list(self.rejects), "chosen_position": self._chosen,
+                           "nearest_travel_kind": kind, "nearest_travel_distance": distance}
+            self._accepted_title = title
+            if not self.allow_select:
+                self._finish(frame, "accepted_dry")
+                return None
+            self.state = WhisperSelectState.SELECT
+            return None
+        if self.state == WhisperSelectState.SELECT:
+            latest = self._last_hover
+            if (latest is None or latest.frame_id < self._select_fresh_from or latest.card_kind != "whisper"
+                    or latest.ambiguous or not latest.title
+                    or normalize(latest.title) != normalize(self._accepted_title)):
+                if self._guard_read_again:
+                    self._finish(frame, "select_not_confirmed")
+                else:
+                    self._guard_read_again = True
+                    self._start_read(frame)
+                return None
+            self._presses += 1
+            self._fresh_from = frame.frame_id + self.latency_frames + self.map_pan_config.loop_margin_frames
+            self._select_fresh_from = self._fresh_from + self.map_pan_config.pan_settle_frames
+            self._verify_started = frame.timestamp
+            self._verify_count = 0
+            self.state = WhisperSelectState.VERIFY
+            self._log(frame, "a_press", count=self._presses)
+            return Action(frame.frame_id, frame.timestamp, dict(self.commands.get(self.config.select_command)()))
+        if self.state == WhisperSelectState.VERIFY:
+            if fresh and hover is not None:
+                self._verify_count = self._verify_count + 1 if hover.card_kind != "whisper" and not hover.ambiguous else 0
+                self._log(frame, "verify", hover_frame_id=hover.frame_id, gone_reads=self._verify_count)
+                if self._verify_count >= 2:
+                    self._finish(frame, "selected")
+                    return None
+            if frame.timestamp - self._verify_started >= self.config.select_confirm_seconds and frame.frame_id >= self._fresh_from:
+                self._log(frame, "verify", result="timeout", presses=self._presses)
+                if self._presses <= self.config.select_retries:
+                    self.state = WhisperSelectState.SELECT
+                else:
+                    self._finish(frame, "select_not_confirmed")
+        return None
