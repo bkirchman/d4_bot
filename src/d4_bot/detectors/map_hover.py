@@ -11,6 +11,7 @@ from framework.contrib.text import TextEngine
 from framework.interfaces import StampedFrame
 
 from .cadence import CadencedDetector
+from .phase_gate import PhaseGate
 from .reward_dialog import RewardDialogDetector, Roi
 
 
@@ -45,7 +46,7 @@ class _Template:
 class MapHoverDetector:
     def __init__(
         self, config: dict[str, Any], rois: dict[str, Roi], root: Path, *,
-        text_engine: TextEngine | None = None, season: str | None = None,
+        text_engine: TextEngine | None = None, season: str | None = None, gate: PhaseGate | None = None,
     ) -> None:
         self.reticle = self._template(config, "reticle", rois, root, alpha=True)
         self.reticle_edge_min = RewardDialogDetector._integer(config["reticle"], "edge_min", 1, 1443)
@@ -91,7 +92,7 @@ class MapHoverDetector:
             self._text_reader = TextReader(text_engine, regions, text_config.policy)
             vocabulary = load_vocabulary(root / "configs" / "vocab" / "waypoints.yaml")
             self._waypoint_vocabulary = VocabularyMatcher(vocabulary, text_config.vocabulary_match_threshold)
-        self._cadenced = CadencedDetector(self._measure, RewardDialogDetector._integer(config, "cadence", 1))
+        self._cadenced = CadencedDetector(self._measure, RewardDialogDetector._integer(config, "cadence", 1), gate)
 
     @staticmethod
     def _template(

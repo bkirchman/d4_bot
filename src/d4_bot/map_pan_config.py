@@ -106,8 +106,12 @@ class MapPanConfig:
     ramp_min_s: float = 0.3
     # Association gate growth while odometry is invalid, as a fraction of the planned push distance.
     dead_reckoning_error_fraction: float = 0.5
+    # Opt-in: pause map_hover/map_icons/screen_mode while the map moves (stop-and-look).
+    phase_gate: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.phase_gate, bool):
+            raise ValueError("phase_gate must be a boolean")
         for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
                      "max_zoom_retries", "near_zoom_taps"):
             _integer(getattr(self, name), name, minimum=0)
@@ -230,7 +234,7 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
     optional = {"zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band", "card_band_confirm_reads",
                 "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers", "target_identity_radius_px",
-                "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction",
+                "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction", "phase_gate",
                 "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:

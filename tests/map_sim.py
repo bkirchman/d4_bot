@@ -11,9 +11,11 @@ import numpy as np
 import yaml
 
 from d4_bot.commands import build_command_registry, load_buttons_config
+from d4_bot.detectors.cadence import CadencedDetector
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, IconKind, MapIconsResult
 from d4_bot.detectors.map_pan import MapPanResult
+from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.processors.map_pan import MapPanSkill
 from d4_bot.state import GameState
@@ -46,6 +48,7 @@ class MapSimulator:
         neighbour: SimIcon | None = None, hidden: bool = False, map_edge: float = 10000,
         zoom_broken: bool = False, expected_title: bool = False, release_tail_s: float = 0,
         near_speed: float = 600, reject_positions: tuple[tuple[int, int], ...] = (),
+        phase_gate: bool | None = None,
     ) -> None:
         cv2.setNumThreads(2)
         self.config = load_map_pan_config(ROOT / "configs", "s14")
@@ -130,9 +133,21 @@ class MapSimulator:
             self.frames[level] = frame
         self.commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
         self.survival = SurvivalReflex(self.commands, None, 0, 1)
+        # The heavy detectors run at processing time through real gated CadencedDetectors;
+        # map_pan odometry is never gated. None follows the config key.
+        enabled = self.config.phase_gate if phase_gate is None else phase_gate
+        self.phase_gate = PhaseGate() if enabled else None
+        self.heavy_calls: list[tuple[int, str, str]] = []
+        self.phases: dict[int, str] = {}
+        self._processing: tuple[StampedFrame, GameState] | None = None
+        self._gated = {
+            name: CadencedDetector(lambda _image, name=name: self._heavy(name), cadence, self.phase_gate)
+            for name, cadence in (("map_hover", 3), ("map_icons", 3), ("screen_mode", 2))
+        }
         self.skill = MapPanSkill(
             self.commands, self.config, self.survival, self.lag, kind,
             expected_title="target" if expected_title else None, reject_positions=reject_positions,
+            phase_gate=self.phase_gate,
         )
 
     def positions(self) -> dict[str, np.ndarray]:
@@ -275,6 +290,26 @@ class MapSimulator:
             )
         return StampedFrame(self.now, self.now / self.fps, image), state
 
+    def _heavy(self, name: str) -> Any:
+        assert self._processing is not None
+        frame, state = self._processing
+        self.heavy_calls.append((frame.frame_id, name, self.skill.phase))
+        return {"map_hover": state.map_hover, "map_icons": state.map_icons, "screen_mode": state.screen_mode}[name]
+
+    def _gate(self, frame: StampedFrame, state: GameState) -> GameState:
+        self._processing = (frame, state)
+        hover = self._gated["map_hover"].update(frame)
+        icons = self._gated["map_icons"].update(frame)
+        screen = self._gated["screen_mode"].update(frame)
+        self._processing = None
+        return replace(
+            state, map_hover=hover, map_hover_frame_id=hover.frame_id if hover is not None else None,
+            map_icons=icons, map_icons_frame_id=icons.frame_id if icons is not None else None,
+            # The runner's pre-start map check precedes the skill, so screen_mode has a read already.
+            screen_mode=screen if screen is not None else state.screen_mode,
+            screen_mode_frame_id=self._gated["screen_mode"].last_inference_frame_id,
+        )
+
     def tick(self) -> None:
         self.now += 1
         previous_lock = self.lock
@@ -292,6 +327,9 @@ class MapSimulator:
         if source < 1:
             return
         frame, state = self.outputs.pop(source)
+        if self.phase_gate is not None:
+            state = self._gate(frame, state)
+        self.phases[frame.frame_id] = self.skill.phase
         action = self.skill.step(frame, state, {"capture": SimpleNamespace(fps=self.fps)})
         if action is not None:
             self.actions.append((self.now, action))

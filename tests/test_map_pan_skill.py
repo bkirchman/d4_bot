@@ -896,3 +896,93 @@ def test_band_needs_card_on_two_consecutive_reads() -> None:
     debounce = pan_module.CardBandDebounce(2)
     assert not debounce.observe(None)
     assert [debounce.observe(_hover(i, "whisper")) for i in (1, 2, 3)] == [False, True, True]
+
+
+def _watch(sim: MapSimulator) -> tuple[list[dict], list[tuple[int, int | None, int]]]:
+    pushes: list[dict] = []
+    decisions: list[tuple[int, int | None, int]] = []
+    start, step = sim.skill._start_push, sim.skill.step
+
+    def start_push(frame, **kwargs):
+        action = start(frame, **kwargs)
+        pushes.append(dict(sim.skill._push))
+        return action
+
+    def watched(frame, state, services):
+        fresh, count = sim.skill._evaluate_from, len(sim.skill.logs)
+        action = step(frame, state, services)
+        if any(e["event"] in ("push", "zoom") for e in sim.skill.logs[count:]):
+            decisions.append((frame.frame_id, state.map_hover.frame_id if state.map_hover else None, fresh))
+        return action
+
+    sim.skill._start_push, sim.skill.step = start_push, watched
+    return pushes, decisions
+
+
+def test_phase_gate_stop_and_look_600px() -> None:
+    sim = MapSimulator((600, 0), phase_gate=True)
+    pushes, decisions = _watch(sim)
+    assert sim.run() == "on_target" and sim.lock == "target"
+    phases = set(sim.phases.values())
+    assert phases == {"moving", "evaluating"}
+    # (a) heavy detectors never run on a frame the skill processed while moving.
+    assert sim.heavy_calls
+    assert all(sim.phases[frame_id] == "evaluating" for frame_id, _, _ in sim.heavy_calls)
+    assert all(phase == "evaluating" for _, _, phase in sim.heavy_calls)
+    # Every push/zoom decision uses a hover read taken after the settle gate.
+    assert decisions and all(hover_id is not None and hover_id >= fresh for _, hover_id, fresh in decisions)
+    # Pushes never extend: resends stay inside the planned window and the release lands on end_id.
+    logs = sim.skill.logs
+    for push in pushes:
+        window = [e for e in logs if e["event"] in ("resend", "release") and e["frame_id"] > push["start_id"]]
+        resends = [e for e in window if e["event"] == "resend"]
+        following = next((e for e in window if e["event"] == "release"), None)
+        own = [e for e in resends if following is None or e["frame_id"] < following["frame_id"]]
+        assert all(e["frame_id"] < push["end_id"] for e in own)
+        if push["tap"]:
+            assert not own and push["duration_ms"] <= sim.config.burst_ms
+    assert all(not p["tap"] or p["distance_px"] <= sim.config.near_radius_px + 1e-6 for p in pushes)
+
+
+def test_phase_gate_off_keeps_detectors_ungated() -> None:
+    sim = MapSimulator((600, 0), phase_gate=False)
+    assert sim.run() == "on_target"
+    assert sim.phase_gate is None and sim.heavy_calls == []
+
+
+def test_near_radius_uses_single_tap_and_evaluates_after_it() -> None:
+    sim = MapSimulator((600, 0), phase_gate=True)
+    pushes, decisions = _watch(sim)
+    sim.skill.config = replace(sim.config, near_radius_px=80)
+    assert sim.run() == "on_target"
+    taps = [p for p in pushes if p["tap"]]
+    assert taps
+    logs = sim.skill.logs
+    for tap in taps:
+        after = [e for e in logs if e["frame_id"] > tap["start_id"] and e["event"] in ("push", "resend", "release", "zoom")]
+        assert after and after[0]["event"] == "release"
+        # One evaluation after the tap: no heavy read until the settle gate, then a fresh hover read.
+        reads = [f for f, name, _ in sim.heavy_calls if name == "map_hover" and f > tap["start_id"]]
+        assert reads and min(reads) >= after[0]["gate_until"] - 1
+        later = [d for d in decisions if d[0] > tap["start_id"]]
+        assert all(hover_id >= after[0]["gate_until"] - 1 for _, hover_id, _ in later)
+
+
+@pytest.mark.parametrize("gate", [False, True])
+def test_decoy_and_grab_outcomes_unchanged_by_gate(gate: bool) -> None:
+    grab = MapSimulator((350, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 340, 0), phase_gate=gate)
+    assert grab.run() == "on_target" and grab.lock == "target"
+    decoy = MapSimulator((600, 0), kind="waypoint", phase_gate=gate)
+    decoy.icons.append(SimIcon("decoy", "waypoint", 243, 15))
+    decoy.skill.selector = lambda allowed: max(allowed, key=lambda c: c.cx)
+    assert decoy.run() == "on_target" and decoy.lock == "target"
+    assert "decoy" in (lock for _, lock in decoy.lock_history)
+    other = MapSimulator((600, 0), kind="waypoint", phase_gate=gate)
+    other.icons.append(SimIcon("decoy", "waypoint", 243, 15))
+    other.decoys.add("decoy")
+    assert other.run() == "on_target" and other.lock == "target"
+    assert any(e["event"] == "wrong_card" and e["card_kind"] == "other" for e in other.skill.logs)
+    if gate:
+        for sim in (grab, decoy, other):
+            assert all(phase == "evaluating" for _, _, phase in sim.heavy_calls)
+

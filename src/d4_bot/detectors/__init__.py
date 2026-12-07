@@ -32,6 +32,7 @@ from .interact_label import InteractLabelDetector
 from .map_hover import MapHoverDetector
 from .map_icons import MapIconsDetector
 from .map_pan import MapPanDetector
+from .phase_gate import PhaseGate
 
 if TYPE_CHECKING:
     from d4_bot.state import GameState
@@ -52,7 +53,13 @@ def build_detectors(
     *,
     text_engine: TextEngine | None = None,
     season: str | None = None,
+    phase_gate: PhaseGate | None = None,
 ) -> dict[str, object]:
+    """Build configured detectors.
+
+    ``phase_gate`` (opt-in, map-pan only) pauses map_hover, map_icons and screen_mode
+    while inactive; map_pan odometry and its internal detectors are never gated.
+    """
     detector_path = Path(detector_dir)
     if not detector_path.exists():
         raise FileNotFoundError(f"detector directory not found: {detector_path}")
@@ -89,7 +96,9 @@ def build_detectors(
             cadence_value = _require_key(cfg, "cadence", cfg_path)
             if not isinstance(cadence_value, int) or isinstance(cadence_value, bool):
                 raise ValueError(f"config '{cfg_path}' cadence must be an integer")
-            detectors[detector_name] = _build_screen_mode(cfg, rois, cfg_path, config_dir, cadence_value)
+            detectors[detector_name] = _build_screen_mode(
+                cfg, rois, cfg_path, config_dir, cadence_value, gate=phase_gate,
+            )
             continue
 
         if detector_type == "bordered_bar":
@@ -113,12 +122,12 @@ def build_detectors(
 
         if detector_type == "map_hover":
             detectors[detector_name] = MapHoverDetector(
-                cfg, rois, config_dir.parent, text_engine=text_engine, season=season,
+                cfg, rois, config_dir.parent, text_engine=text_engine, season=season, gate=phase_gate,
             )
             continue
 
         if detector_type == "map_icons":
-            detectors[detector_name] = MapIconsDetector(cfg, rois, config_dir.parent)
+            detectors[detector_name] = MapIconsDetector(cfg, rois, config_dir.parent, gate=phase_gate)
             continue
 
         if detector_type == "map_pan":
@@ -330,6 +339,8 @@ def _build_screen_mode(
     cfg_path: Path,
     config_dir: Path,
     cadence: int,
+    *,
+    gate: PhaseGate | None = None,
 ) -> CadencedScreenModeDetector:
     evidence_cfg = _require_key(cfg, "evidence", cfg_path)
     if not isinstance(evidence_cfg, dict) or not evidence_cfg:
@@ -395,7 +406,7 @@ def _build_screen_mode(
         enter_evaluations=_require_key(cfg, "enter_evaluations", cfg_path),
         unknown_mode=cfg.get("unknown_mode", "UNKNOWN"),
     )
-    return CadencedScreenModeDetector(classifier, cadence, tuple(mounted))
+    return CadencedScreenModeDetector(classifier, cadence, tuple(mounted), gate)
 
 
 def load_rois(path: str | Path) -> dict[str, tuple[int, int, int, int]]:

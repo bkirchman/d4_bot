@@ -28,6 +28,7 @@ from framework.temporal import FrameHistory
 from d4_bot.capture import build_capture, build_output, load_hardware_config
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
+from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.detectors.map_pan import measure_scale
 from d4_bot.health import load_health_config
 from d4_bot.map_pan_config import MapPanConfig, load_map_pan_config
@@ -223,6 +224,9 @@ class RunnerProcessor(FrameProcessor):
         self.last_timestamp: float | None = None
         self.ages: list[float] = []
         self.snaps: list[dict[str, Any]] = []
+        self.phase_seconds = {"moving": 0.0, "evaluating": 0.0}
+        self.phase_frames = {"moving": 0, "evaluating": 0}
+        self._phase_mark: tuple[str, float] | None = None
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Action | None:
         self.latest_frame = frame
@@ -272,6 +276,12 @@ class RunnerProcessor(FrameProcessor):
                                        "distance_before_px": math.hypot(
                                            position[0] - self.config.reticle_center[0],
                                            position[1] - self.config.reticle_center[1])})
+            phase = self.skill.phase
+            if self._phase_mark is not None:
+                previous, stamp = self._phase_mark
+                self.phase_seconds[previous] += max(0.0, frame.timestamp - stamp)
+            self.phase_frames[phase] += 1
+            self._phase_mark = (phase, frame.timestamp)
             log_count = len(self.skill.logs)
             action = self.skill.step(frame, state, services)
             if len(self.skill.logs) > log_count or action is not None:
@@ -333,6 +343,13 @@ def _summary(processor: RunnerProcessor, status: str, elapsed: float, stdout: Te
     fps = (processor.frames - 1) / span if span > 0 else None
     print(f"measured_fps={fps} decision_age_mean_s={sum(processor.ages) / len(processor.ages) if processor.ages else None} "
           f"decision_age_max_s={max(processor.ages) if processor.ages else None}", file=stdout)
+    if processor.skill is not None:
+        rates = {phase: (processor.phase_frames[phase] / seconds if seconds > 0 else None)
+                 for phase, seconds in processor.phase_seconds.items()}
+        print(f"moving_seconds={processor.phase_seconds['moving']:.3f} "
+              f"evaluating_seconds={processor.phase_seconds['evaluating']:.3f} "
+              f"moving_fps={rates['moving']} evaluating_fps={rates['evaluating']} "
+              f"total_seconds={elapsed:.3f}", file=stdout)
     if processor.skill is not None:
         logs = processor.skill.logs
         print(f"pushes={sum(e['event'] == 'push' for e in logs)} speed_estimates={processor.skill.speed_estimates}", file=stdout)
@@ -403,11 +420,12 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     config_dir / "detectors", rois, text_overrides, include=("map_hover",),
                     text_engine=text_engine, season=season,
                 )["map_hover"]
+            gate = PhaseGate() if args.mode == "pan" and config.phase_gate else None
             detectors = deps.build_detectors(
                 config_dir / "detectors", rois, overrides,
                 include=("screen_mode", "map_hover", "map_icons", "map_pan")
                 if args.mode == "pan" else ("screen_mode", "map_hover"),
-                season=season,
+                season=season, **({"phase_gate": gate} if gate is not None else {}),
             )
             updater = GameStateUpdater(detectors, load_health_config(config_dir, season))
             if deps.time() >= deadline:
@@ -425,7 +443,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if args.mode == "pan":
                 survival = SurvivalReflex(commands, None, 0, None)
                 skill = MapPanSkill(commands, config, survival, capture.latency_frames, "waypoint",
-                                    selector=nearest, log_stream=log)
+                                    selector=nearest, log_stream=log, phase_gate=gate)
             processor = RunnerProcessor(updater, detectors["map_hover"], config, skill, args, log,
                                         deps.stdout, deps.time, deadline, capture.latency_frames)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=1), clock=deps.time)

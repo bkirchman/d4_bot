@@ -30,6 +30,9 @@ map_pan:
   ramp_min_s: 0.3
   # COARSE pushes aim at this fraction of the remaining distance.
   push_undershoot: 0.7
+  # Stop-and-look: map_hover, map_icons and screen_mode pause from push start until
+  # release + settle (and during zoom settle); map_pan odometry always runs. Absent = off.
+  phase_gate: true
   gain: 0.7
   coarse_radius_px: 200
   near_radius_px: 40

@@ -12,6 +12,7 @@ import numpy as np
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, IconKind
 from d4_bot.detectors.map_pan import ScaleMeasurement, measure_scale, measure_scale_stages
+from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.map_pan import map_pan_burst
 from d4_bot.map_pan_config import MapPanConfig, PanSpeed
 from d4_bot.state import GameState
@@ -152,13 +153,18 @@ class MapPanSkill:
     Zoom payloads come from the configured command registry; confirmation uses
     settled image scale, never icon size. Burst refreshes continue the same push;
     only a new push/zoom decision is subject to the post-input settle gate.
+
+    Stop-and-look: ``phase`` is "moving" from the first frame of a push until
+    release + settle, and while a zoom settles (only the cheap stability check
+    runs); otherwise "evaluating". An optional PhaseGate mirrors it so the heavy
+    detectors pause while moving. Decisions need reads from the evaluating phase.
     """
 
     def __init__(
         self, commands: CommandRegistry, config: MapPanConfig, survival: SurvivalReflex,
         latency_frames: int, target_kind: IconKind, selector: Selector | None = None, *,
         reject_positions: tuple[tuple[int, int], ...] = (), expected_title: str | None = None,
-        log_stream: TextIO | None = None,
+        log_stream: TextIO | None = None, phase_gate: PhaseGate | None = None,
     ) -> None:
         config.validate_commands(commands)
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
@@ -176,6 +182,12 @@ class MapPanSkill:
         self.reject_positions = reject_positions
         self.expected_title = expected_title
         self.log_stream = log_stream
+        self.phase_gate = phase_gate
+        self.phase = "evaluating"
+        # First frame id of the current evaluating phase; decisions need reads from it onwards.
+        self._evaluate_from = -1
+        # Zoom settles pause the gated detectors only after a real MAP read has been seen.
+        self._map_seen = False
         self.logs: list[dict[str, Any]] = []
         self._state = MapPanState.ZOOM_FAR
         self._outcome: str | None = None
@@ -239,6 +251,33 @@ class MapPanSkill:
             self.log_stream.flush()
         else:
             logging.getLogger(__name__).info(line)
+
+    def _fresh_from(self) -> int:
+        return max(self._gate_until, self._evaluate_from)
+
+    def _reads_fresh(self, state: GameState) -> bool:
+        """True once the gated reads (hover, screen mode) come from the evaluating phase."""
+        if self.phase != "evaluating":
+            return False
+        fresh = self._fresh_from()
+        hover = state.map_hover
+        return ((hover is None or hover.frame_id >= fresh)
+                and (state.screen_mode_frame_id is None or state.screen_mode_frame_id >= fresh))
+
+    def _update_phase(self, frame: StampedFrame) -> None:
+        """Choose the phase for the next frame; the gate applies before the detectors run on it."""
+        zooming = self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK)
+        moving = self.outcome is None and (
+            (self._push is not None and not self._push["stopped"])
+            or frame.frame_id + 1 < self._gate_until
+            or (zooming and self._map_seen and self._stable_comparisons < self.config.zoom_settle_frames)
+        )
+        phase = "moving" if moving else "evaluating"
+        if phase == "evaluating" and self.phase == "moving":
+            self._evaluate_from = frame.frame_id + 1
+        self.phase = phase
+        if self.phase_gate is not None:
+            self.phase_gate.active = phase == "evaluating"
 
     def _finish(self, frame: StampedFrame, outcome: str) -> Action | None:
         was_pushing = self._push is not None
@@ -332,6 +371,8 @@ class MapPanSkill:
             return None
         self._settle_deadline = None
         self._settle_retries = 0
+        if not self._reads_fresh(state):
+            return None
         saturating = self.state == MapPanState.ZOOM_FAR and not self._saturated
         if self._zoom_pending is None:
             if not saturating:
@@ -455,7 +496,7 @@ class MapPanSkill:
         if read is None or (self._last_icons_id is not None and read.frame_id <= self._last_icons_id):
             return None
         self._last_icons_id = read.frame_id
-        if read.frame_id < self._gate_until:
+        if read.frame_id < self._fresh_from():
             return None
         return read.candidates
 
@@ -497,7 +538,7 @@ class MapPanSkill:
         target_identity_radius_px from the reticle.
         """
         hover = state.map_hover
-        if (hover is None or hover.frame_id < self._gate_until or hover.ambiguous
+        if (hover is None or hover.frame_id < self._fresh_from() or hover.ambiguous
                 or hover.card_rect is None or hover.card_kind is None):
             return False
         if hover.card_kind != self._card_kind():
@@ -508,7 +549,7 @@ class MapPanSkill:
 
     def _card_matches(self, state: GameState, candidates: tuple[Candidate, ...]) -> bool:
         hover = state.map_hover
-        if hover is None or hover.frame_id < self._gate_until or hover.ambiguous or hover.card_rect is None:
+        if hover is None or hover.frame_id < self._fresh_from() or hover.ambiguous or hover.card_rect is None:
             return False
         if hover.card_kind != self._card_kind():
             return False
@@ -587,6 +628,11 @@ class MapPanSkill:
             duration = round(1000 * ramp_duration_s(prior, length / scale))
         hold = not wrong_card and not self._hold_used and distance >= self.config.hold_threshold_px
         maximum = self.config.max_hold_ms if hold else self.config.max_push_ms
+        # Inside near_radius: single taps only, each followed by one evaluation.
+        tap = distance <= self.config.near_radius_px
+        if tap:
+            ramp = hold = False
+            maximum = min(maximum, self.config.burst_ms)
         if wrong_card:
             maximum = min(maximum, self.config.wrong_card_max_ms)
             self._wrong_pushes += 1
@@ -605,7 +651,7 @@ class MapPanSkill:
         self._push = {
             "start_id": frame.frame_id, "end_id": frame.frame_id + math.ceil(duration * self._fps / 1000),
             "last_resend": frame.frame_id, "duration_ms": duration, "hold": hold, "ramp": ramp,
-            "magnitude": magnitude, "upper_speed": upper * magnitude / 100, "distance_px": planned,
+            "magnitude": magnitude, "upper_speed": upper * magnitude / 100, "distance_px": planned, "tap": tap,
             "expected_speed": expected * magnitude / 100,
             "x": round(float(direction[0]) * magnitude), "y": round(float(direction[1]) * magnitude),
             "stopped": False,
@@ -616,6 +662,11 @@ class MapPanSkill:
     def step(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
         if self.outcome is not None:
             return None
+        action = self._decide(frame, state, services)
+        self._update_phase(frame)
+        return action
+
+    def _decide(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
         if self._last_frame_id is not None and frame.frame_id <= self._last_frame_id:
             raise ValueError("skill frame IDs must increase")
         if not math.isfinite(frame.timestamp) or (self._last_timestamp is not None and frame.timestamp < self._last_timestamp):
@@ -636,18 +687,23 @@ class MapPanSkill:
         if hover is not None and hover.frame_id != self._last_hover_id:
             self._last_hover_id = hover.frame_id
             self._map_bad_reads = self._map_bad_reads + 1 if state.screen_mode != "MAP" or not hover.reticle_present else 0
+            self._map_seen = self._map_seen or self._map_bad_reads == 0
         elif state.screen_mode != "MAP":
             self._map_bad_reads += 1
         if self._map_bad_reads >= self.config.map_lost_reads:
             return self._finish(frame, "map_lost")
-        if state.screen_mode == "MAP":
+        pushing = self._push is not None and not self._push["stopped"]
+        # The release resets stability, so comparing frames during a push is wasted work.
+        if state.screen_mode == "MAP" and not pushing:
             self._observe_stability(frame, state)
         self._integrate(state)
         if self._push is not None and not self._push["stopped"]:
             if frame.frame_id >= self._push["end_id"]:
                 self._push["stopped"] = True
                 return self._issue(frame, map_pan_burst(0, 0, 1), "release")
-            if frame.frame_id - self._push["last_resend"] >= math.ceil(self.config.resend_ms * self._fps / 1000):
+            # Bursts never extend past end_id; a tap is one burst covering its whole duration.
+            if not self._push["tap"] and frame.frame_id - self._push["last_resend"] >= math.ceil(
+                    self.config.resend_ms * self._fps / 1000):
                 self._push["last_resend"] = frame.frame_id
                 remaining = math.ceil((self._push["end_id"] - frame.frame_id) * 1000 / self._fps)
                 payload = map_pan_burst(self._push["x"], self._push["y"], min(remaining, self.config.burst_ms))
@@ -657,6 +713,8 @@ class MapPanSkill:
             return None
         if self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK):
             return self._zoom(frame, state)
+        if not self._reads_fresh(state):
+            return None
         candidates = self._fresh_candidates(state)
         if candidates is None:
             return None

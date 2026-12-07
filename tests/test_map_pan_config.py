@@ -41,6 +41,14 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
         load_map_pan_config(tmp_path, "s09")
 
 
+def test_phase_gate_defaults_off_and_yaml_enables_it(tmp_path: Path) -> None:
+    assert load_map_pan_config(ROOT / "configs", "s09").phase_gate is True
+    values = yaml.safe_load((ROOT / "configs" / "map_pan.yaml").read_text())
+    del values["map_pan"]["phase_gate"]
+    (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
+    assert load_map_pan_config(tmp_path, "s09").phase_gate is False
+
+
 @pytest.mark.parametrize(("field", "value"), [
     ("far_taps", -1), ("near_taps", True), ("max_zoom_taps", 0), ("near_taps", 11),
     ("pan_settle_frames", -1), ("zoom_settle_frames", 1.5),
@@ -79,6 +87,7 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
     ("push_undershoot", 0), ("push_undershoot", 1.1), ("push_undershoot", True),
     ("ramp_min_s", -0.1), ("ramp_min_s", float("inf")),
     ("dead_reckoning_error_fraction", -0.1), ("dead_reckoning_error_fraction", 2.1),
+    ("phase_gate", 1), ("phase_gate", "true"), ("phase_gate", None),
 ])
 def test_config_rejects_invalid_values(field: str, value: object) -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")

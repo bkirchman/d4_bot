@@ -10,6 +10,7 @@ import numpy as np
 from framework.interfaces import StampedFrame
 
 from .cadence import CadencedDetector
+from .phase_gate import PhaseGate
 from .reward_dialog import RewardDialogDetector, Roi
 
 
@@ -43,7 +44,9 @@ class _Icon:
 
 
 class MapIconsDetector:
-    def __init__(self, config: dict[str, Any], rois: dict[str, Roi], root: Path) -> None:
+    def __init__(
+        self, config: dict[str, Any], rois: dict[str, Roi], root: Path, *, gate: PhaseGate | None = None,
+    ) -> None:
         self.frame_size = self._pair(config, "frame_size")
         self.center = self._pair(config, "reticle_center")
         if not (0 <= self.center[0] < self.frame_size[0] and 0 <= self.center[1] < self.frame_size[1]):
@@ -71,7 +74,7 @@ class MapIconsDetector:
         self.min_area = RewardDialogDetector._integer(cyan, "min_area", 1)
         self.fight_proposal = RewardDialogDetector._fraction(config["whisper_fight"], "proposal_threshold")
         self.merge_distance = RewardDialogDetector._integer(config, "merge_distance", 1)
-        self._cadenced = CadencedDetector(self._measure, RewardDialogDetector._integer(config, "cadence", 1))
+        self._cadenced = CadencedDetector(self._measure, RewardDialogDetector._integer(config, "cadence", 1), gate)
 
     @staticmethod
     def _pair(config: dict[str, Any], key: str) -> tuple[int, int]:

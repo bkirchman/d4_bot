@@ -78,8 +78,9 @@ def setup(tmp_path, monkeypatch, *, present=lambda frame: True):
 
 def fake_skill(monkeypatch, outcome="on_target", payload=None):
     class Skill:
-        def __init__(self, commands, config, survival, latency, kind, selector, *, log_stream):
+        def __init__(self, commands, config, survival, latency, kind, selector, *, log_stream, phase_gate=None):
             assert kind == "waypoint"
+            self.phase = "evaluating"
             candidates = (SimpleNamespace(cx=1000, cy=540), SimpleNamespace(cx=919, cy=540))
             assert selector(candidates) is candidates[1]
             self.outcome = None
@@ -210,6 +211,7 @@ def test_pan_summary_reports_snap_zoom_push_and_frame_metrics(tmp_path, monkeypa
     class Skill:
         def __init__(self, *args, **kwargs):
             self.outcome = None
+            self.phase = "evaluating"
             self.speed_estimates = {"FAR": 420, "NEAR": 600}
             self._push = {"start_id": 0, "expected_speed": 100}
             self._position = np.array([1018, 540])
@@ -232,6 +234,61 @@ def test_pan_summary_reports_snap_zoom_push_and_frame_metrics(tmp_path, monkeypa
     assert "pushes=1" in result and "'FAR': 420" in result and "'NEAR': 600" in result
     assert '"jump_px": 200.0' in result and '"distance_before_px": 100.0' in result
     assert '"ratio": 1.3' in result and '"frame_id": 2' in result
+
+
+def test_phase_gate_is_wired_and_phase_metrics_reported(tmp_path, monkeypatch):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    original = deps.build_detectors
+    gates = []
+
+    def detectors(path, rois, overrides, *, include, **kwargs):
+        gates.append(kwargs.get("phase_gate"))
+        return original(path, rois, overrides, include=include, **kwargs)
+
+    class Skill:
+        def __init__(self, *args, phase_gate=None, **kwargs):
+            gates.append(phase_gate)
+            self.outcome = None
+            self.phase = "evaluating"
+            self.speed_estimates = {}
+            self._push = self._position = self._fps = self._last_pan_id = None
+            self.logs = []
+            self.calls = 0
+
+        def step(self, frame, state, services):
+            self.calls += 1
+            self.phase = "moving" if self.calls < 6 else "evaluating"
+            if self.calls == 9:
+                self.outcome = "on_target"
+            return None
+
+    monkeypatch.setattr(runner, "MapPanSkill", Skill)
+    deps = replace(deps, build_detectors=detectors)
+    assert runner.main(args, deps=deps) == 0
+    # title OCR detector (ungated), pan detectors and skill share one gate
+    assert gates[0] is None and isinstance(gates[1], runner.PhaseGate) and gates[2] is gates[1]
+    result = stdout.getvalue()
+    metrics = dict(item.split("=") for item in next(
+        line for line in result.splitlines() if line.startswith("moving_seconds=")).split())
+    assert float(metrics["moving_seconds"]) > 0 and float(metrics["evaluating_seconds"]) > 0
+    assert metrics["moving_fps"] != "None" and metrics["evaluating_fps"] != "None"
+    assert "total_seconds" in metrics
+
+
+def test_phase_gate_off_builds_ungated_detectors(tmp_path, monkeypatch):
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(runner, "load_map_pan_config",
+                        lambda *a: replace(load_map_pan_config(ROOT / "configs", "s14"), phase_gate=False))
+    original = deps.build_detectors
+    seen = []
+
+    def detectors(path, rois, overrides, *, include, **kwargs):
+        seen.append("phase_gate" in kwargs)
+        return original(path, rois, overrides, include=include, **kwargs)
+
+    fake_skill(monkeypatch)
+    assert runner.main(args, deps=replace(deps, build_detectors=detectors)) == 0
+    assert seen == [False, False]
 
 
 def test_missing_ocr_fails_explicitly_and_neutralizes(tmp_path, monkeypatch):
