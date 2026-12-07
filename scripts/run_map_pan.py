@@ -33,7 +33,7 @@ from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
 from d4_bot.detectors.map_pan import measure_scale
 from d4_bot.health import load_health_config
 from d4_bot.map_pan_config import MapPanConfig, load_map_pan_config
-from d4_bot.processors.map_pan import MapPanSkill
+from d4_bot.processors.map_pan import MapPanSkill, zoom_pair_stable
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex
 
@@ -200,11 +200,7 @@ class Stability:
             before, mask_before = self.previous
             after, mask_after = current
             mask = mask_before & mask_after
-            if np.array_equal(before, after) and np.count_nonzero(mask) and np.ptp(before[mask != 0]) > 0:
-                stable = True
-            else:
-                ratio, _, valid = measure_scale(before, after, mask)
-                stable = valid and abs(ratio - 1) <= self.config.zoom_stability_tolerance
+            stable = zoom_pair_stable(before, after, mask, self.config)
         self.count = self.count + 1 if stable else 0
         self.previous, self.frame_id = current, frame.frame_id
         return current

@@ -54,7 +54,12 @@ def test_loop_margin_is_required(tmp_path: Path) -> None:
     ("far_zoom_taps", 2), ("near_zoom_taps", -1), ("near_zoom_taps", 11),
     ("max_zoom_retries", True), ("zoom_noop_tolerance", 1),
     ("zoom_stability_tolerance", 0), ("zoom_stability_tolerance", 1),
-    ("zoom_tap_ratio_expected", 1), ("zoom_tap_ratio_tolerance", 1.3),
+    ("zoom_tap_ratio_expected", 1), ("zoom_tap_ratio_tolerance", 100),
+    ("zoom_in_expected_ratios", []), ("zoom_in_expected_ratios", [1.622]),
+    ("zoom_in_expected_ratios", [1.622, 1]), ("zoom_in_expected_ratios", [1.622, float("nan")]),
+    ("zoom_in_expected_ratios", "bad"), ("zoom_in_ratio_tolerance_fraction", 1),
+    ("zoom_in_ratio_tolerance_fraction", -0.1), ("zoom_in_ratio_tolerance_fraction", True),
+    ("zoom_stability_mad", -1), ("zoom_stability_mad", 256), ("zoom_stability_mad", float("nan")),
     ("scale_roi", [0, 0, 0, 500]), ("scale_roi", [0, 0, 960]),
     ("reticle_center", [918, True]), ("reticle_mask", [0, 0, 100, -1]),
     ("scale_hud_masks", "bad"), ("scale_hud_masks", [[0, 0, 0, 10]]),
@@ -90,8 +95,11 @@ def test_map_pan_burst_builds_variable_payload() -> None:
 def test_aim_duration_registry_and_real_zoom_commands() -> None:
     buttons = load_buttons_config(ROOT / "configs" / "buttons.yaml")
     registry = build_command_registry(buttons)
-    assert registry.get("map_zoom_in")() == {"aim_x": 0, "aim_y": 100, "aim_duration": 80}
-    assert registry.get("map_zoom_out")() == {"aim_x": 0, "aim_y": -100, "aim_duration": 80}
+    for name in ("map_zoom_in", "map_zoom_out"):
+        command = buttons[name]
+        assert registry.get(name)() == {
+            "aim_x": command["aim_x"], "aim_y": command["aim_y"], "aim_duration": command["duration_ms"],
+        }
     assert "map_pan_burst" not in registry
 
 
@@ -113,7 +121,8 @@ def test_skill_config_fields_and_zoom_commands() -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
     assert config.far_zoom_taps == config.near_zoom_taps == 1
     assert config.zoom_noop_tolerance == 0.04
-    assert config.zoom_tap_ratio_expected == 1.3 and config.zoom_tap_ratio_tolerance == 0.3
+    assert config.zoom_in_expected_ratios == (1.622, 1.875, 2.398, 3.324)
+    assert config.zoom_in_ratio_tolerance_fraction == 0.15 and config.zoom_stability_mad == 1.0
     assert config.pan_settle_frames == 15 and config.max_compare_px == 80
     commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
     config.validate_commands(commands)
@@ -131,3 +140,14 @@ def test_skill_config_fields_required(tmp_path: Path, missing: str) -> None:
     (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
     with pytest.raises(ValueError, match=f"missing required key '{missing}'"):
         load_map_pan_config(tmp_path, "s09")
+
+
+def test_new_fields_have_defaults_for_existing_configs(tmp_path: Path) -> None:
+    values = yaml.safe_load((ROOT / "configs" / "map_pan.yaml").read_text())
+    for key in ("zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
+                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"):
+        del values["map_pan"][key]
+    (tmp_path / "map_pan.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
+    config = load_map_pan_config(tmp_path, "s09")
+    assert config.zoom_in_expected_ratios == (1.622, 1.875, 2.398, 3.324)
+    assert config.zoom_stability_mad == 1.0

@@ -65,8 +65,6 @@ class MapPanConfig:
     max_zoom_retries: int
     zoom_noop_tolerance: float
     zoom_stability_tolerance: float
-    zoom_tap_ratio_expected: float
-    zoom_tap_ratio_tolerance: float
     scale_roi: tuple[int, int, int, int]
     reticle_center: tuple[int, int]
     reticle_mask: tuple[int, int, int, int]
@@ -84,6 +82,11 @@ class MapPanConfig:
     max_compare_px: float
     speed_learning_gain: float
     progress_min_px: float
+    zoom_tap_ratio_expected: float = 1.3
+    zoom_tap_ratio_tolerance: float = 0.3
+    zoom_in_expected_ratios: tuple[float, ...] = (1.622, 1.875, 2.398, 3.324)
+    zoom_in_ratio_tolerance_fraction: float = 0.15
+    zoom_stability_mad: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ("far_taps", "near_taps", "pan_settle_frames", "zoom_settle_frames", "loop_margin_frames",
@@ -121,6 +124,19 @@ class MapPanConfig:
                 or self.zoom_tap_ratio_tolerance >= self.zoom_tap_ratio_expected
                 or self.near_zoom_taps > self.max_zoom_taps):
             raise ValueError("invalid zoom, learning or comparison bound")
+        ratios = self.zoom_in_expected_ratios
+        if not isinstance(ratios, (tuple, list)) or not ratios:
+            raise ValueError("zoom_in_expected_ratios must be a non-empty list")
+        for ratio in ratios:
+            if _number(ratio, "zoom_in_expected_ratios") <= 1:
+                raise ValueError("zoom_in_expected_ratios must contain ratios greater than 1")
+        object.__setattr__(self, "zoom_in_expected_ratios", tuple(ratios))
+        if len(ratios) < self.far_zoom_taps + self.near_zoom_taps:
+            raise ValueError("zoom_in_expected_ratios must cover FAR and NEAR taps")
+        if _number(self.zoom_in_ratio_tolerance_fraction, "zoom_in_ratio_tolerance_fraction") >= 1:
+            raise ValueError("zoom_in_ratio_tolerance_fraction must be less than 1")
+        if _number(self.zoom_stability_mad, "zoom_stability_mad", inclusive=True) > 255:
+            raise ValueError("zoom_stability_mad must be at most 255")
         if not isinstance(self.scale_hud_masks, (tuple, list)):
             raise ValueError("scale_hud_masks must contain rectangles")
         for name, length in (("scale_roi", 4), ("reticle_mask", 4), ("reticle_center", 2)):
@@ -175,8 +191,12 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
             if key not in data:
                 raise ValueError(f"map pan config level '{level}' missing required key '{key}'")
         return PanSpeed(**{key: data[key] for key in speed_keys})
-    keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near"))
+    optional = {"zoom_in_expected_ratios", "zoom_in_ratio_tolerance_fraction", "zoom_stability_mad",
+                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
+    keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:
         if key not in values:
             raise ValueError(f"map pan config missing required key '{key}'")
-    return MapPanConfig(far=speed("FAR"), near=speed("NEAR"), **{key: values[key] for key in keys})
+    return MapPanConfig(far=speed("FAR"), near=speed("NEAR"),
+                        **{key: values[key] for key in keys},
+                        **{key: values[key] for key in optional if key in values})

@@ -54,15 +54,15 @@ move_nav_burst:
 map_zoom_in:
   type: aim_duration
   aim_x: 0
-  aim_y: 100
-  duration_ms: 80
+  aim_y: -100
+  duration_ms: 250
 
 # PLACEHOLDER: measure live; both sign and duration per tap need rig calibration.
 map_zoom_out:
   type: aim_duration
   aim_x: 0
-  aim_y: -100
-  duration_ms: 80
+  aim_y: 100
+  duration_ms: 250
 
 sustain_a:
   type: button_duration

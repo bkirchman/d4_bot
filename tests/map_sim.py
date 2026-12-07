@@ -42,7 +42,7 @@ class MapSimulator:
 
     def __init__(
         self, target: tuple[float, float] = (600, 0), *, kind: IconKind = "whisper_fight",
-        seed: int = 1, delay: int = 3, prior_factor: float = 1, zoom_tap_ratio: float = 1.3,
+        seed: int = 1, delay: int = 3, prior_factor: float = 1,
         neighbour: SimIcon | None = None, hidden: bool = False, map_edge: float = 10000,
         zoom_broken: bool = False, expected_title: bool = False, release_tail_s: float = 0,
         near_speed: float = 600, reject_positions: tuple[tuple[int, int], ...] = (),
@@ -58,10 +58,12 @@ class MapSimulator:
         self.fps = float(hardware["capture"]["fps"])
         self.lag = int(hardware["capture"]["latency_frames"])
         self.delay = delay
-        self.zoom_ratio = zoom_tap_ratio
+        self.level_scales = [1.0]
+        for ratio in (1 / 0.6165, 1 / 0.5334, 1 / 0.4169, 1 / 0.3008):
+            self.level_scales.append(self.level_scales[-1] * ratio)
         self.zoom_broken = zoom_broken
         self.broken_zoom_direction: int | None = None
-        self.zoom_level = 2
+        self.zoom_level = 4
         self.max_level = 4
         self.grab_radius = 20.0
         self.map_edge = map_edge
@@ -107,7 +109,7 @@ class MapSimulator:
         self.texture = cv2.GaussianBlur(base, (3, 3), 0)
         self.frames: dict[int, np.ndarray] = {}
         for level in range(self.max_level + 1):
-            scale = self.zoom_ratio ** (level - 1)
+            scale = self.level_scales[level] / self.level_scales[1]
             matrix = cv2.getRotationMatrix2D((398, 360), 0, scale)
             gray = cv2.warpAffine(self.texture, matrix, (960, 500))
             frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
@@ -121,7 +123,7 @@ class MapSimulator:
         )
 
     def positions(self) -> dict[str, np.ndarray]:
-        scale = self.zoom_ratio ** (self.zoom_level - 1)
+        scale = self.level_scales[self.zoom_level] / self.level_scales[1]
         center = np.array(self.config.reticle_center)
         return {icon.name: center + np.array([icon.x, icon.y]) * scale + self.map_offset for icon in self.icons}
 
@@ -140,7 +142,7 @@ class MapSimulator:
             if not self.zoom_broken and direction != self.broken_zoom_direction:
                 self.zoom_level = min(self.max_level, max(0, self.zoom_level + direction))
             if self.zoom_level != old:
-                ratio = self.zoom_ratio ** (self.zoom_level - old)
+                ratio = self.level_scales[self.zoom_level] / self.level_scales[old]
                 self.map_offset *= ratio
                 self.animation_until = self.now + 12
                 if direction > 0:

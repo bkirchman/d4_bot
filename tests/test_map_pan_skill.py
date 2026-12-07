@@ -10,6 +10,7 @@ import pytest
 from map_sim import MapSimulator, SimIcon
 from d4_bot.detectors.map_icons import IconKind
 from d4_bot.detectors.map_pan import MapPanResult
+import d4_bot.processors.map_pan as pan_module
 from d4_bot.processors.map_pan import MapPanState
 
 
@@ -57,7 +58,7 @@ def test_push_decisions_respect_gate(delay: int) -> None:
 
 
 def test_neighbour_grabs_then_nudges_to_target() -> None:
-    sim = MapSimulator((350, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 325, 0))
+    sim = MapSimulator((350, 0), kind="city", neighbour=SimIcon("neighbour", "waypoint", 340, 0))
     assert sim.run() == "on_target"
     assert sim.lock == "target"
     assert next(lock for _, lock in sim.lock_history if lock is not None) == "neighbour"
@@ -106,10 +107,122 @@ def test_zoom_noop_fails_after_configured_retries() -> None:
     assert not any(e["event"] == "push" for e in sim.skill.logs)
 
 
-@pytest.mark.parametrize("ratio", [1.2, 1.5])
-def test_zoom_ratio_variants(ratio: float) -> None:
-    sim = MapSimulator((600, 0), zoom_tap_ratio=ratio)
+def test_nonuniform_saturation_and_far_measurements() -> None:
+    sim = MapSimulator((600, 0))
     assert sim.run() == "on_target"
+    ratios = [e["scale_ratio"] for e in sim.skill.logs if "scale_ratio" in e]
+    assert ratios[:6] == pytest.approx([0.3008, 0.4169, 0.5334, 0.6165, 1, 1.622], rel=0.03)
+    assert len([e for e in sim.skill.logs if e["event"] == "zoom" and e["phase"] == "zoom_far"]) == 6
+
+
+@pytest.mark.parametrize("ratio", [0.3008, 0.4169, 0.5334, 0.6165])
+def test_saturation_accepts_each_outward_ratio(monkeypatch, ratio) -> None:
+    sim = MapSimulator()
+    skill = sim.skill
+    frame, state = sim._outputs()
+    skill._stable_comparisons = skill.config.zoom_settle_frames
+    skill._zoom_pending = skill._crop(frame, state)
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (ratio, 50, True))
+    skill._zoom(frame, state)
+    assert skill._saturation_taps == 1
+    assert skill._zoom_retries == 0 and skill.outcome is None and skill._zoom_direction == "out"
+
+
+def test_saturation_moving_tap_bound(monkeypatch) -> None:
+    sim = MapSimulator()
+    skill = sim.skill
+    skill.config = replace(skill.config, max_zoom_taps=2)
+    frame, state = sim._outputs()
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (0.3, 50, True))
+    for _ in range(2):
+        skill._stable_comparisons = skill.config.zoom_settle_frames
+        skill._zoom_pending = skill._crop(frame, state)
+        skill._zoom(frame, state)
+    assert skill.outcome == "zoom_failed" and skill._saturation_taps == 2
+
+
+@pytest.mark.parametrize(("state", "level", "direction", "ratio", "accepted"), [
+    (MapPanState.ZOOM_FAR, 0, "in", 1.622, True),
+    (MapPanState.ZOOM_FAR, 0, "in", 1.3, False),
+    (MapPanState.ZOOM_NEAR, 1, "in", 1.875, True),
+    (MapPanState.ZOOM_NEAR, 1, "in", 1.58, False),
+    (MapPanState.ZOOM_BACK, 2, "out", 1 / 1.875, True),
+    (MapPanState.ZOOM_BACK, 2, "out", 1 / 1.58, False),
+])
+def test_level_specific_zoom_confirmation(monkeypatch, state, level, direction, ratio, accepted) -> None:
+    sim = MapSimulator()
+    skill = sim.skill
+    frame, game_state = sim._outputs()
+    skill._state, skill.level_taps, skill._zoom_direction = state, level, direction
+    skill._near_remaining = 1
+    skill._stable_comparisons = skill.config.zoom_settle_frames
+    skill._zoom_pending = skill._crop(frame, game_state)
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (ratio, 50, True))
+    skill._zoom(frame, game_state)
+    assert (skill._zoom_retries == 0) is accepted
+    assert skill.level_taps == level + ((1 if direction == "in" else -1) if accepted else 0)
+
+
+def test_two_near_taps_use_successive_levels_and_reverse_them() -> None:
+    sim = MapSimulator((200, 0))
+    sim.skill.config = replace(sim.config, near_zoom_taps=2)
+    assert sim.run() == "on_target"
+    near = [e["scale_ratio"] for e in sim.skill.logs if e["phase"] == "zoom_near" and "scale_ratio" in e]
+    back = [e["scale_ratio"] for e in sim.skill.logs if e["phase"] == "zoom_back" and "scale_ratio" in e]
+    assert near == pytest.approx([1.875, 2.398], rel=0.03)
+    assert back == pytest.approx([1 / 2.398, 1 / 1.875], rel=0.03)
+
+
+def test_stability_mad_uses_mask_and_falls_back_to_scale(monkeypatch) -> None:
+    sim = MapSimulator()
+    frame, state = sim._outputs()
+    skill = sim.skill
+    calls = []
+
+    def measure(*args):
+        calls.append(True)
+        return 1.01, 30, True
+
+    monkeypatch.setattr(pan_module, "measure_scale", measure)
+    skill._observe_stability(frame, state)
+    small_change = frame.frame.copy()
+    small_change[180, 520] = 255 - small_change[180, 520]
+    skill._observe_stability(replace(frame, frame_id=1, frame=small_change), state)
+    assert skill._stable_comparisons == 1 and not calls
+    changed = small_change.copy()
+    changed[180:680, 520:1480] = 255 - changed[180:680, 520:1480]
+    skill._observe_stability(replace(frame, frame_id=2, frame=changed), state)
+    assert skill._stable_comparisons == 2 and len(calls) == 1
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (1.1, 30, True))
+    skill._observe_stability(replace(frame, frame_id=3, frame=small_change), state)
+    assert skill._stable_comparisons == 0
+
+
+def test_stability_rejects_textureless_and_empty_mask(monkeypatch) -> None:
+    sim = MapSimulator()
+    gray = np.zeros((20, 20), dtype=np.uint8)
+    mask = np.ones_like(gray)
+    calls = []
+    monkeypatch.setattr(pan_module, "measure_scale", lambda *args: (calls.append(True) or (1.0, 0, False)))
+    assert not pan_module.zoom_pair_stable(gray, gray, mask, sim.config)
+    assert not pan_module.zoom_pair_stable(gray, gray, np.zeros_like(mask), sim.config)
+    assert len(calls) == 2
+
+
+def test_stability_ignores_masked_changes(monkeypatch) -> None:
+    sim = MapSimulator()
+    before = np.arange(400, dtype=np.uint16).reshape(20, 20).astype(np.uint8)
+    after = before.copy()
+    after[:, :10] = 255 - after[:, :10]
+    mask = np.ones_like(before)
+    mask[:, :10] = 0
+
+    def forbidden(*args):
+        pytest.fail("masked or identical frames should not require SIFT")
+
+    monkeypatch.setattr(pan_module, "measure_scale", forbidden)
+    assert pan_module.zoom_pair_stable(before, before, mask, sim.config)
+    assert pan_module.zoom_pair_stable(before, after, mask, sim.config)
 
 
 def test_near_zoom_expected_lock_drop() -> None:

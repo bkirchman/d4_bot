@@ -33,6 +33,17 @@ class MapPanState(str, Enum):
 Selector = Callable[[tuple[Candidate, ...]], Candidate | None]
 
 
+def zoom_pair_stable(
+    before: np.ndarray, after: np.ndarray, mask: np.ndarray, config: MapPanConfig,
+) -> bool:
+    if np.count_nonzero(mask):
+        minimum, maximum, _, _ = cv2.minMaxLoc(before, mask=mask)
+        if maximum > minimum and cv2.mean(cv2.absdiff(before, after), mask=mask)[0] < config.zoom_stability_mad:
+            return True
+    ratio, _, valid = measure_scale(before, after, mask)
+    return valid and abs(ratio - 1) <= config.zoom_stability_tolerance
+
+
 class MapPanSkill:
     """Pan an open map without activating the target or closing the map.
 
@@ -170,11 +181,7 @@ class MapPanSkill:
             before, before_mask = self._stable_previous
             after, after_mask = current
             mask = before_mask & after_mask
-            if np.array_equal(before, after) and np.count_nonzero(mask) and np.ptp(before[mask != 0]) > 0:
-                stable = True
-            else:
-                ratio, _, valid = measure_scale(before, after, mask)
-                stable = valid and abs(ratio - 1) <= self.config.zoom_stability_tolerance
+            stable = zoom_pair_stable(before, after, mask, self.config)
         self._stable_comparisons = self._stable_comparisons + 1 if stable else 0
         self._stable_previous = current
         self._stable_frame_id = frame.frame_id
@@ -201,13 +208,19 @@ class MapPanSkill:
         after, after_mask = self._crop(frame, state)
         ratio, inliers, valid = measure_scale(before, after, before_mask & after_mask)
         noop = valid and abs(ratio - 1) < self.config.zoom_noop_tolerance
-        expected = self.config.zoom_tap_ratio_expected
-        tolerance = self.config.zoom_tap_ratio_tolerance
-        directed_ratio = ratio if self._zoom_direction == "in" else (1 / ratio if ratio > 0 else 0)
-        changed = valid and not noop and abs(directed_ratio - expected) <= tolerance
+        saturating = self.state == MapPanState.ZOOM_FAR and self._zoom_direction == "out"
+        if saturating:
+            changed = valid and 0 < ratio < 1 - self.config.zoom_noop_tolerance
+        else:
+            index = self.level_taps if self._zoom_direction == "in" else self.level_taps - 1
+            if not 0 <= index < len(self.config.zoom_in_expected_ratios):
+                raise ValueError("zoom level is outside configured expected ratios")
+            expected = self.config.zoom_in_expected_ratios[index]
+            directed_ratio = ratio if self._zoom_direction == "in" else (1 / ratio if ratio > 0 else 0)
+            changed = (valid and not noop and math.isfinite(directed_ratio)
+                       and abs(directed_ratio - expected) <= self.config.zoom_in_ratio_tolerance_fraction * expected)
         self._log(frame, "decision", scale_ratio=ratio, scale_inliers=inliers, scale_valid=bool(valid))
         self._zoom_pending = None
-        saturating = self.state == MapPanState.ZOOM_FAR and self._zoom_direction == "out"
         if saturating and noop:
             self._zoom_direction = "in"
             self._zoom_retries = 0

@@ -21,6 +21,7 @@ import run_map_pan as runner
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_pan import MapPanResult
 from d4_bot.map_pan_config import load_map_pan_config
+from d4_bot.commands import build_command_registry, load_buttons_config
 from framework.contrib.detection import ScreenModeResult
 from framework.interfaces import Action, StampedFrame
 from test_run_combat import FakeCapture, FakeDetector, FakeOutput
@@ -154,14 +155,16 @@ def test_interrupt_and_dry_run(tmp_path, monkeypatch):
 
 def test_dry_run_prints_skill_action_and_neutral_without_opening_device(tmp_path, monkeypatch):
     args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
-    fake_skill(monkeypatch, payload={"aim_x": 0, "aim_y": 100, "aim_duration": 80})
+    commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
+    zoom_in = commands.get("map_zoom_in")()
+    fake_skill(monkeypatch, payload=zoom_in)
     deps = replace(deps, build_output=lambda path: pytest.fail("dry-run opened device"))
     assert runner.main(args + ["--dry-run", "--record"], deps=deps) == 0
     assert not output.actions
     assert "DRY-RUN f=3" in stdout.getvalue()
     assert "DRY-RUN f=-1" in stdout.getvalue()
     entries = [json.loads(line) for line in (tmp_path / "run" / "actions.jsonl").read_text().splitlines()]
-    assert entries[3]["action"] == {"aim_x": 0, "aim_y": 100, "aim_duration": 80}
+    assert entries[3]["action"] == zoom_in
     assert (tmp_path / "run" / "map_pan.jsonl").exists()
 
 
@@ -335,10 +338,9 @@ def test_real_skill_zoom_actions_are_guarded_and_logged(tmp_path, monkeypatch):
     ratios = [entry["scale_ratio"] for entry in entries if "scale_ratio" in entry]
     assert zooms and ratios and all(ratio == pytest.approx(1, abs=0.01) for ratio in ratios)
     assert "outcome=zoom_failed" in stdout.getvalue()
-    assert all(action.payload in (
-        {"aim_x": 0, "aim_y": -100, "aim_duration": 80},
-        {"aim_x": 0, "aim_y": 100, "aim_duration": 80},
-    ) for action in output.actions[:-1])
+    commands = build_command_registry(load_buttons_config(ROOT / "configs" / "buttons.yaml"))
+    zooms = (commands.get("map_zoom_in")(), commands.get("map_zoom_out")())
+    assert all(action.payload in zooms for action in output.actions[:-1])
     assert output.actions[-1].payload == runner.NEUTRAL
 
 
