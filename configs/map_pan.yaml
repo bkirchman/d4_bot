@@ -35,7 +35,7 @@ map_pan:
   phase_gate: true
   gain: 0.7
   coarse_radius_px: 200
-  near_radius_px: 40
+  near_radius_px: 12
   snap_jump_factor: 3.0
   max_pushes: 40
   max_seconds: 90
@@ -47,6 +47,8 @@ map_pan:
   # Counted from observed saturation, never inferred from icon size.
   far_zoom_taps: 1
   near_zoom_taps: 1
+  # Absolute level counted from the zoomed-out end; null uses the innermost known level.
+  rescue_zoom_taps: null
   max_zoom_retries: 2
   zoom_noop_tolerance: 0.04
   # Require this adjacent-frame scale stability for zoom_settle_frames

@@ -56,7 +56,7 @@ def test_phase_gate_defaults_off_and_yaml_enables_it(tmp_path: Path) -> None:
     ("loop_margin_frames", 2147483648),
     ("min_push_ms", 0), ("min_push_ms", 501), ("max_push_ms", 2501),
     ("max_hold_ms", True), ("gain", 1.1), ("gain", float("nan")),
-    ("coarse_radius_px", 39), ("near_radius_px", 0),
+    ("coarse_radius_px", 11), ("near_radius_px", 0),
     ("snap_jump_factor", 1), ("max_pushes", 0), ("max_seconds", float("inf")),
     ("max_no_progress", 0), ("neighbours_radius_px", -1),
     ("far_zoom_taps", 2), ("near_zoom_taps", -1), ("near_zoom_taps", 11),
@@ -88,6 +88,7 @@ def test_phase_gate_defaults_off_and_yaml_enables_it(tmp_path: Path) -> None:
     ("ramp_min_s", -0.1), ("ramp_min_s", float("inf")),
     ("dead_reckoning_error_fraction", -0.1), ("dead_reckoning_error_fraction", 2.1),
     ("phase_gate", 1), ("phase_gate", "true"), ("phase_gate", None),
+    ("rescue_zoom_taps", 0), ("rescue_zoom_taps", 5), ("rescue_zoom_taps", True),
 ])
 def test_config_rejects_invalid_values(field: str, value: object) -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
@@ -140,6 +141,7 @@ def test_aim_duration_rejects_invalid_command(command: dict) -> None:
 def test_skill_config_fields_and_zoom_commands() -> None:
     config = load_map_pan_config(ROOT / "configs", "s09")
     assert config.far_zoom_taps == config.near_zoom_taps == 1
+    assert config.near_radius_px == 12 and config.rescue_zoom_taps is None
     assert config.zoom_noop_tolerance == 0.04
     assert config.zoom_in_expected_ratios == (1.622, 1.875, 2.398, 3.324)
     assert config.zoom_in_ratio_tolerance_fraction == 0.15 and config.zoom_stability_mad == 1.0

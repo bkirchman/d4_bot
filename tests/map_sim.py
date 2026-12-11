@@ -78,6 +78,7 @@ class MapSimulator:
         self.zoom_level = 4
         self.max_level = 4
         self.grab_radius = 20.0
+        self.far_decoy_priority = False
         self.map_edge = map_edge
         self.near_speed = near_speed
         self.release_tail_s = release_tail_s
@@ -217,6 +218,14 @@ class MapSimulator:
         if self.now <= self.animation_until or self.now <= self.lock_drop_frame:
             return
         positions = self.positions()
+        if self.far_decoy_priority and self.zoom_level == 1:
+            decoy = next((icon for icon in self.icons if icon.name in self.decoys
+                          and np.linalg.norm(positions[icon.name] - self.config.reticle_center) <= self.grab_radius),
+                         None)
+            if decoy is not None and self.lock != decoy.name:
+                self.lock = decoy.name
+                self.map_offset += np.array(self.config.reticle_center) - positions[decoy.name]
+                positions = self.positions()
         if self.lock is not None and np.linalg.norm(positions[self.lock] - self.config.reticle_center) > self.grab_radius:
             self.lock = None
         if self.lock is None:

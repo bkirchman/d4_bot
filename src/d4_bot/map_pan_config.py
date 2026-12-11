@@ -108,6 +108,7 @@ class MapPanConfig:
     dead_reckoning_error_fraction: float = 0.5
     # Opt-in: pause map_hover/map_icons/screen_mode while the map moves (stop-and-look).
     phase_gate: bool = False
+    rescue_zoom_taps: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.phase_gate, bool):
@@ -156,6 +157,10 @@ class MapPanConfig:
         object.__setattr__(self, "zoom_in_expected_ratios", tuple(ratios))
         if len(ratios) < self.far_zoom_taps + self.near_zoom_taps:
             raise ValueError("zoom_in_expected_ratios must cover FAR and NEAR taps")
+        if self.rescue_zoom_taps is not None:
+            _integer(self.rescue_zoom_taps, "rescue_zoom_taps")
+            if not self.far_zoom_taps <= self.rescue_zoom_taps <= len(ratios):
+                raise ValueError("rescue_zoom_taps must be between FAR and the innermost known level")
         if _number(self.zoom_in_ratio_tolerance_fraction, "zoom_in_ratio_tolerance_fraction") >= 1:
             raise ValueError("zoom_in_ratio_tolerance_fraction must be less than 1")
         if _number(self.zoom_stability_mad, "zoom_stability_mad", inclusive=True) > 255:
@@ -235,7 +240,7 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band", "card_band_confirm_reads",
                 "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers", "target_identity_radius_px",
                 "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction", "phase_gate",
-                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance"}
+                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance", "rescue_zoom_taps"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:
         if key not in values:

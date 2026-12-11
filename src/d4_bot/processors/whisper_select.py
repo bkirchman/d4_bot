@@ -94,6 +94,8 @@ class WhisperSelectSkill:
         self._guard_read_again = False
         self._absence_until: float | None = None
         self._accepted_title = ""
+        self._zoom_level_taps: int | None = None
+        self._rescued = False
 
     @property
     def phase(self) -> str:
@@ -175,7 +177,8 @@ class WhisperSelectSkill:
         self.survival.expect_absence_until(self._absence_until)
         if self.state == WhisperSelectState.VERIFY:
             if frame.frame_id >= self._fresh_from:
-                self._log(frame, "select_done", presses=self._presses)
+                self._log(frame, "select_done", presses=self._presses,
+                          zoom_level_taps=self._zoom_level_taps, rescued=self._rescued)
                 self._finish(frame, "selected")
             return None
         if self.state == WhisperSelectState.VISIT:
@@ -196,6 +199,8 @@ class WhisperSelectSkill:
                 if self.child.outcome != "on_target" or self._chosen is None:
                     self._finish(frame, "pan_failed")
                 else:
+                    self._zoom_level_taps = self.child.level_taps
+                    self._rescued = self.child.rescued
                     cx, cy = self.map_pan_config.reticle_center
                     dx, dy = cx - self._chosen[0], cy - self._chosen[1]
                     self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
@@ -270,7 +275,8 @@ class WhisperSelectSkill:
                 self.candidates.append(item)
             self.record = {**item, "visits": self.visits,
                            "rejects": list(self.rejects), "chosen_position": self._chosen,
-                           "nearest_travel_kind": kind, "nearest_travel_distance": distance}
+                           "nearest_travel_kind": kind, "nearest_travel_distance": distance,
+                           "zoom_level_taps": self._zoom_level_taps, "rescued": self._rescued}
             self._accepted_title = title
             if not self.allow_select:
                 self._finish(frame, "accepted_dry")
@@ -293,6 +299,7 @@ class WhisperSelectSkill:
             self.state = WhisperSelectState.VERIFY
             if self.phase_gate is not None:
                 self.phase_gate.active = False
-            self._log(frame, "a_press", count=self._presses)
+            self._log(frame, "a_press", count=self._presses,
+                      zoom_level_taps=self._zoom_level_taps, rescued=self._rescued)
             return Action(frame.frame_id, frame.timestamp, dict(self.commands.get(self.config.select_command)()))
         return None

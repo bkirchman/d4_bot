@@ -29,6 +29,8 @@ class MapPanState(str, Enum):
     FINE = "fine"
     ZOOM_BACK = "zoom_back"
     CONFIRM = "confirm"
+    RESCUE_ZOOM = "rescue_zoom"
+    RESCUE_FINE = "rescue_fine"
     TERMINAL = "terminal"
 
 
@@ -210,6 +212,8 @@ class MapPanSkill:
         self.level = "FAR"
         # Zoom level index counted in rig levels from the saturated (most zoomed-out) end.
         self.level_taps = 0
+        self.rescued = False
+        self._rescue_scale = 1.0
         self._position: np.ndarray | None = None
         self._last_icons_id: int | None = None
         self._last_pan_id: int | None = None
@@ -220,7 +224,8 @@ class MapPanSkill:
         self._hold_used = False
         self._gains = np.array([config.gain, config.gain], dtype=np.float64)
         self._previous_offset: np.ndarray | None = None
-        self.speed_estimates = {"FAR": config.far.speed_prior_px_s, "NEAR": config.near.speed_prior_px_s}
+        self.speed_estimates = {"FAR": config.far.speed_prior_px_s, "NEAR": config.near.speed_prior_px_s,
+                                "RESCUE": config.near.speed_prior_px_s}
         self._push: dict[str, Any] | None = None
         self._push_origin: np.ndarray | None = None
         self._push_motion = np.zeros(2)
@@ -266,7 +271,8 @@ class MapPanSkill:
 
     def _update_phase(self, frame: StampedFrame) -> None:
         """Choose the phase for the next frame; the gate applies before the detectors run on it."""
-        zooming = self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK)
+        zooming = self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK,
+                                 MapPanState.RESCUE_ZOOM)
         moving = self.outcome is None and (
             (self._push is not None and not self._push["stopped"])
             or frame.frame_id + 1 < self._gate_until
@@ -316,7 +322,25 @@ class MapPanSkill:
 
     def _zoom_target(self) -> int:
         far = self.config.far_zoom_taps
+        if self.state == MapPanState.RESCUE_ZOOM:
+            return self.config.rescue_zoom_taps or len(self.config.zoom_in_expected_ratios)
         return far + self.config.near_zoom_taps if self.state == MapPanState.ZOOM_NEAR else far
+
+    def _rescue_start(self, frame: StampedFrame, hover: MapHoverResult | None) -> Action | None:
+        if self.rescued:
+            return self._finish(frame, "wrong_card")
+        self.rescued = True
+        self._wrong_pushes = self._confirm_count = self._no_progress = 0
+        self._last_confirm_id = None
+        self._zoom_pending = None
+        self._zoom_retries = 0
+        self._state = MapPanState.RESCUE_ZOOM
+        self._log(frame, "rescue_start", level_taps=self.level_taps,
+                  card_title=hover.title if hover is not None else None)
+        if self.level_taps >= self._zoom_target():
+            self.level = "RESCUE"
+            self._state = MapPanState.RESCUE_FINE
+        return None
 
     def _infer_steps(self, ratio: float) -> int:
         """Return the rig level steps (1-3) whose expected product matches ratio, or 0."""
@@ -421,6 +445,11 @@ class MapPanSkill:
                 self._zoom_retries = 0
                 self.level_taps = 0
                 return None
+            if self.state == MapPanState.RESCUE_ZOOM and self._zoom_direction == "in":
+                self._zoom_retries = 0
+                self.level = "RESCUE"
+                self._state = MapPanState.RESCUE_FINE
+                return None
             # Only a valid no-op proves the tap was dropped and justifies resending it.
             self._zoom_retries += 1
             if self._zoom_retries > self.config.max_zoom_retries:
@@ -443,7 +472,13 @@ class MapPanSkill:
         if self._position is not None:
             center = np.array(self.config.reticle_center)
             self._position = center + (self._position - center) * ratio
+        if self.state == MapPanState.RESCUE_ZOOM:
+            self._rescue_scale *= ratio
         target = self._zoom_target()
+        if self.state == MapPanState.RESCUE_ZOOM and self.level_taps >= target:
+            self.level = "RESCUE"
+            self._state = MapPanState.RESCUE_FINE
+            return None
         if self.level_taps != target:
             if (self.level_taps > target) == (self._zoom_direction == "in"):
                 self._log(frame, "decision", zoom_overshoot=abs(self.level_taps - target),
@@ -508,6 +543,9 @@ class MapPanSkill:
         # Target identity: only icons near the odometry-tracked target position; never the nearest icon.
         prediction = self._position
         gate = min(self.config.association_radius_px, self.config.target_identity_radius_px)
+        if self.state == MapPanState.RESCUE_FINE:
+            # A hidden FAR icon's positional uncertainty grows with the zoom.
+            gate *= self._rescue_scale
         if self._push is not None and self._push_invalid:
             # Dead-reckon only the frames without valid odometry, at the planned mean speed.
             missing = self._push_missing
@@ -524,6 +562,7 @@ class MapPanSkill:
         if math.hypot(candidate.cx - prediction[0], candidate.cy - prediction[1]) > gate:
             return None
         self._position = np.array([candidate.cx, candidate.cy], dtype=np.float64)
+        self._rescue_scale = 1.0
         self._lost_reads = 0
         return candidate
 
@@ -711,7 +750,8 @@ class MapPanSkill:
             return None
         if frame.frame_id < self._gate_until or state.screen_mode != "MAP":
             return None
-        if self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK):
+        if self.state in (MapPanState.ZOOM_FAR, MapPanState.ZOOM_NEAR, MapPanState.ZOOM_BACK,
+                          MapPanState.RESCUE_ZOOM):
             return self._zoom(frame, state)
         if not self._reads_fresh(state):
             return None
@@ -755,6 +795,14 @@ class MapPanSkill:
         assert self._position is not None
         if self._push is not None:
             self._end_push(frame, candidate)
+        blind = np.linalg.norm(self._position - self.config.reticle_center) <= self.config.neighbours_radius_px
+        if (self._wrong_pushes >= self.config.wrong_card_max_pushes and
+                (self._wrong_card_snapped(state) or
+                 (self.state == MapPanState.RESCUE_FINE and hover is not None
+                  and hover.frame_id >= self._fresh_from() and not hover.ambiguous
+                  and hover.card_rect is not None and hover.card_kind is not None
+                  and not self._card_matches(state, candidates)))):
+            return self._rescue_start(frame, hover)
         if self._no_progress >= self.config.max_no_progress and self.state != MapPanState.CONFIRM:
             return self._finish(frame, "no_progress")
         if self.state != MapPanState.CONFIRM and self._wrong_card_snapped(state):
@@ -763,9 +811,8 @@ class MapPanSkill:
                       wrong_pushes=self._wrong_pushes,
                       target_distance=float(np.linalg.norm(self._position - self.config.reticle_center)))
             if self._wrong_pushes >= self.config.wrong_card_max_pushes:
-                return self._finish(frame, "wrong_card")
+                return self._rescue_start(frame, hover)
             return self._start_push(frame, wrong_card=True)
-        blind = np.linalg.norm(self._position - self.config.reticle_center) <= self.config.neighbours_radius_px
         if candidate is None and not blind:
             self._lost_reads += 1
             if self._lost_reads >= self.config.target_lost_reads:
@@ -785,10 +832,29 @@ class MapPanSkill:
                 return None
             self._confirm_count = 0
             self._last_confirm_id = None
+            if (hover is not None and hover.frame_id >= self._fresh_from() and not hover.ambiguous
+                    and hover.card_rect is not None and hover.card_kind is not None):
+                return self._rescue_start(frame, hover)
             if self._wrong_pushes >= self.config.wrong_card_max_pushes:
-                return self._finish(frame, "wrong_card")
+                return self._rescue_start(frame, hover)
             return self._start_push(frame, wrong_card=True)
         distance = float(np.linalg.norm(self._position - self.config.reticle_center))
+        if self.state == MapPanState.RESCUE_FINE:
+            if distance <= self.config.near_radius_px and matches and hover is not None:
+                if hover.frame_id != self._last_confirm_id:
+                    self._last_confirm_id = hover.frame_id
+                    self._confirm_count += 1
+                    self._log(frame, "decision", confirm_frame_id=hover.frame_id, confirm_count=self._confirm_count)
+                if self._confirm_count >= self.config.confirm_reads:
+                    return self._finish(frame, "on_target")
+                return None
+            self._confirm_count = 0
+            self._last_confirm_id = None
+            if (hover is not None and hover.frame_id >= self._fresh_from() and not hover.ambiguous
+                    and hover.card_rect is not None and hover.card_kind is not None and not matches):
+                if self._wrong_pushes >= self.config.wrong_card_max_pushes:
+                    return self._rescue_start(frame, hover)
+                return self._start_push(frame, wrong_card=True)
         if self.state == MapPanState.COARSE and distance <= self.config.coarse_radius_px:
             self._state = MapPanState.ZOOM_NEAR
             self._zoom_direction = "in"
@@ -798,7 +864,7 @@ class MapPanSkill:
             self._log(frame, "decision")
             return None
         if self.state == MapPanState.FINE and (
-            distance <= self.config.near_radius_px or (candidate is not None and candidate.state == "selected")
+            distance <= self.config.near_radius_px
         ):
             self._state = MapPanState.ZOOM_BACK
             self._zoom_direction = "out"

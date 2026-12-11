@@ -90,6 +90,8 @@ def test_visit_reject_shift_and_max_visits(monkeypatch, sim, config):
             passed.append(kwargs["reject_positions"])
             self.selector = selector
             self.outcome = None
+            self.level_taps = 4
+            self.rescued = True
         def step(self, frame, state, services):
             self.selector((chosen[len(passed) - 1],))
             self.outcome = "on_target"
@@ -108,6 +110,33 @@ def test_visit_reject_shift_and_max_visits(monkeypatch, sim, config):
     assert skill.outcome == "no_whisper_found"
     assert [r["reason"] for r in skill.rejects] == ["card_changed", "card_changed"]
     assert sim.survival.expected_absence_until is None
+
+
+def test_rescued_pan_level_is_in_record_and_select_log(monkeypatch, sim, config):
+    class Child:
+        outcome = None
+        level_taps = 4
+        rescued = True
+
+        def __init__(self, commands, cfg, survival, latency, kind, selector, **kwargs):
+            self.selector = selector
+
+        def step(self, frame, state, services):
+            self.selector((icon("whisper_fight", 900, 500),))
+            self.outcome = "on_target"
+
+        def _fresh_from(self):
+            return 1
+
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, config, True)
+    step(skill, 0)
+    step(skill, 1, h=hover(1))
+    step(skill, 2, h=hover(2))
+    assert skill.record["zoom_level_taps"] == 4 and skill.record["rescued"] is True
+    assert step(skill, 3, h=hover(3)).payload["button_1"] == 1
+    entry = next(entry for entry in skill.logs if entry["event"] == "a_press")
+    assert entry["zoom_level_taps"] == 4 and entry["rescued"] is True
 
 
 def test_agreement_and_timeout(sim, config):

@@ -69,7 +69,7 @@ def test_neighbour_grabs_then_nudges_to_target() -> None:
     assert sim.run() == "on_target"
     assert sim.lock == "target"
     assert next(lock for _, lock in sim.lock_history if lock is not None) == "neighbour"
-    assert any(e["phase"] == "confirm" and e["event"] == "push" for e in sim.skill.logs)
+    assert any(e["event"] == "rescue_start" for e in sim.skill.logs)
 
 
 def test_same_kind_neighbour_with_title() -> None:
@@ -172,6 +172,79 @@ def test_sticky_decoy_ends_wrong_card_never_on_target() -> None:
     assert sim.run() == "wrong_card"
     assert sim.lock == "decoy" or "decoy" in (lock for _, lock in sim.lock_history)
     assert sim.skill._wrong_pushes == 1
+
+
+def stacked_decoy(offset: float = -16) -> MapSimulator:
+    sim = MapSimulator((350, 0), expected_title=True, phase_gate=True)
+    sim.icons.append(SimIcon("decoy", "waypoint", 350 + offset, 0))
+    sim.decoys.add("decoy")
+    sim.far_decoy_priority = True
+    return sim
+
+
+def test_stacked_decoy_rescued_at_full_zoom() -> None:
+    sim = stacked_decoy()
+    _, decisions = _watch(sim)
+    assert sim.run() == "on_target"
+    assert sim.lock == "target" and sim.skill.level == "RESCUE" and sim.skill.level_taps == 4
+    starts = [e for e in sim.skill.logs if e["event"] == "rescue_start"]
+    assert len(starts) == 1 and starts[0]["level_taps"] == 1 and starts[0]["card_title"] == "decoy"
+    zooms = [e for e in sim.skill.logs if e["event"] == "zoom" and e["frame_id"] > starts[0]["frame_id"]]
+    assert zooms and all(e["push"] == sim.commands.get(sim.config.zoom_in_command)() for e in zooms)
+    assert all(hover_id is not None and hover_id >= fresh for _, hover_id, fresh in decisions)
+    assert sim.latest_hover.title == "target"
+
+
+def test_tighter_near_radius_without_decoy() -> None:
+    counts = []
+    for radius in (40, 12):
+        sim = MapSimulator((600, 0))
+        sim.grab_radius = 5
+        sim.skill.config = replace(sim.config, near_radius_px=radius)
+        assert sim.run() == "on_target" and not sim.skill.rescued
+        assert not any(e["event"] == "rescue_start" for e in sim.skill.logs)
+        exit_fine = next(e for e in sim.skill.logs if e["phase"] == "zoom_back" and e["event"] == "decision")
+        assert math.hypot(*exit_fine["offset"]) <= radius
+        counts.append(sum(e["event"] == "push" and e["phase"] == "fine" for e in sim.skill.logs))
+    assert counts == [2, 3]
+
+
+def test_rescue_attempted_once_when_decoy_remains_stacked() -> None:
+    sim = stacked_decoy(0)
+    sim.icons.insert(0, sim.icons.pop())
+    sim.skill.config = replace(sim.config, wrong_card_max_pushes=2, max_no_progress=10)
+    assert sim.run() == "wrong_card"
+    assert sum(e["event"] == "rescue_start" for e in sim.skill.logs) == 1
+    assert sim.skill.level_taps == 4
+
+
+def test_rescue_accepts_inner_end_noop() -> None:
+    sim = stacked_decoy()
+    while sim.skill.state != MapPanState.RESCUE_ZOOM:
+        sim.tick()
+        assert sim.skill.outcome is None
+    sim.max_level = 3
+    while sim.skill.level_taps < 3:
+        sim.tick()
+        assert sim.skill.outcome is None
+    dropped_tap = sim.zoom_taps + 1
+    sim.dropped_zoom_taps.add(dropped_tap)
+    while sim.skill.state != MapPanState.RESCUE_FINE:
+        sim.tick()
+        assert sim.skill.outcome is None
+    assert sim.zoom_taps == dropped_tap
+    assert sim.skill.level == "RESCUE" and sim.skill.level_taps == 3
+    assert any(e.get("scale_valid") and abs(e.get("scale_ratio", 0) - 1) < sim.config.zoom_noop_tolerance
+               for e in sim.skill.logs if e["phase"] == "rescue_zoom")
+
+
+def test_rescue_zoom_level_cap() -> None:
+    sim = stacked_decoy()
+    sim.skill.config = replace(sim.config, rescue_zoom_taps=3)
+    while sim.skill.state != MapPanState.RESCUE_FINE:
+        sim.tick()
+        assert sim.skill.outcome is None
+    assert sim.skill.level == "RESCUE" and sim.skill.level_taps == 3
 
 
 def test_blind_zone_card_is_proof() -> None:
@@ -414,6 +487,7 @@ def test_timeout_and_wrong_card_caps() -> None:
     assert sim.run() == "pan_timeout"
     wrong = MapSimulator((10, 0), expected_title=True)
     wrong.skill.expected_title = "other title"
+    wrong.skill.config = replace(wrong.config, wrong_card_max_pushes=1, max_no_progress=10)
     assert wrong.run() == "wrong_card"
 
 
@@ -992,4 +1066,3 @@ def test_expected_title_is_case_insensitive_substring(expected: str, outcome: st
     sim = MapSimulator((10, 0), expected_title=True)
     sim.skill.expected_title = expected
     assert sim.run() == outcome
-
