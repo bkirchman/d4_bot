@@ -144,10 +144,10 @@ policy to CHEATSHEET". Docs-only, no code changes.
 
 With the world map already open, `python scripts\run_whisper_select.py` reads
 and evaluates fight whispers without pressing A or B. Use `--stop-after select`
-only for supervised selection: it can press A up to the configured retry limit,
-then presses B after confirmation and observes the minimap for five seconds.
+only for supervised selection: it presses A once, waits for capture to catch up,
+then presses B and observes the minimap for five seconds.
 `--dry-run` prints actions rather than sending them; it does not simulate their
-effects. The selection criteria and retry budgets are in
+effects. The selection criteria are in
 `configs\whisper_select.yaml`, with optional season overrides. Each run needs
 a new or empty recording directory; `--record` also saves frames.
 

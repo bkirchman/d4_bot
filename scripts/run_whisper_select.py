@@ -48,14 +48,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 class SafeOutput(PanSafeOutput):
-    def __init__(self, output, zooms, clock, deadline, burst_ms, *, mode, select_payload, close_payload, retries):
+    def __init__(self, output, zooms, clock, deadline, burst_ms, *, mode, select_payload, close_payload):
         super().__init__(output, zooms, clock, deadline, burst_ms, True)
         if mode not in ("read", "select"):
             raise ValueError("invalid output mode")
         self.mode = mode
         self.select_payload = select_payload
         self.close_payload = close_payload
-        self.max_presses = 1 + retries
         self.a_presses = 0
         self.b_presses = 0
         self.authorized: tuple[int, str] | None = None
@@ -71,7 +70,7 @@ class SafeOutput(PanSafeOutput):
         if isinstance(payload, dict) and any(str(k).startswith("button_") for k in payload):
             kind = "select" if payload == self.select_payload else "close" if payload == self.close_payload else None
             if (self.mode != "select" or kind is None or self.authorized != (action.frame_id, kind)
-                    or (kind == "select" and self.a_presses >= self.max_presses)
+                    or (kind == "select" and self.a_presses >= 1)
                     or (kind == "close" and self.b_presses >= 1)):
                 raise ValueError(f"unsafe controller action: {payload!r}")
             self.authorized = None
@@ -179,8 +178,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         return 1
     started = deps.time()
     deadline = started + args.start_delay + config.max_visits * (
-        pan.max_seconds + config.read_timeout_seconds * 2) + (config.select_retries + 1) * (
-            config.select_confirm_seconds + config.read_timeout_seconds) + 15
+        pan.max_seconds + config.read_timeout_seconds * 2) + 1.0 + 15
     status = "interrupted"
     processor = None
     safe = None
@@ -189,7 +187,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             output = DryRunOutput(deps.stdout) if args.dry_run else deps.build_output(config_dir)
             stack.callback(output.close)
             safe = SafeOutput(output, zooms, deps.time, deadline, pan.burst_ms, mode=args.stop_after,
-                              select_payload=select_payload, close_payload=close_payload, retries=config.select_retries)
+                              select_payload=select_payload, close_payload=close_payload)
             def neutralize():
                 safe.execute(Action(-1, deps.time(), dict(NEUTRAL)))
             watchdog = NeutralWatchdog(safe, deps.time, deadline)

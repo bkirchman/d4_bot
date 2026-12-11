@@ -17,8 +17,6 @@ class WhisperSelectConfig:
     max_visits: int
     read_timeout_seconds: float
     field_agree_reads: int
-    select_confirm_seconds: float
-    select_retries: int
     select_command: str
 
     def __post_init__(self) -> None:
@@ -32,12 +30,11 @@ class WhisperSelectConfig:
             raise ValueError("invalid whisper select objective_pattern") from exc
         if not isinstance(self.require_expiry, bool):
             raise ValueError("require_expiry must be a boolean")
-        for name in ("max_visits", "field_agree_reads", "select_retries"):
+        for name in ("max_visits", "field_agree_reads"):
             value = getattr(self, name)
-            minimum = 0 if name == "select_retries" else 1
-            if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= 2147483647:
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2147483647:
                 raise ValueError(f"invalid whisper select config '{name}'")
-        for name in ("min_expiry_minutes", "read_timeout_seconds", "select_confirm_seconds"):
+        for name in ("min_expiry_minutes", "read_timeout_seconds"):
             value = getattr(self, name)
             if (isinstance(value, bool) or not isinstance(value, (float, int))
                     or not math.isfinite(value) or value < 0

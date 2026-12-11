@@ -7,6 +7,7 @@ import pytest
 from framework.interfaces import StampedFrame
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, MapIconsResult
+from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.processors import whisper_select as module
 from d4_bot.processors.whisper_select import WhisperSelectSkill, WhisperSelectState, decide
 from d4_bot.state import GameState
@@ -23,7 +24,7 @@ def sim():
 
 @pytest.fixture
 def config():
-    return replace(load_whisper_select_config(ROOT / "configs", "s14"), select_retries=1)
+    return load_whisper_select_config(ROOT / "configs", "s14")
 
 
 def icon(kind, x, y, occluded=False):
@@ -186,30 +187,28 @@ def test_select_guard(sim, config, bad):
     assert skill.state == WhisperSelectState.READ
 
 
-def test_verify_delayed_disappearance_and_retry_cap(sim, config):
+def test_verify_waits_for_capture_without_reading_changed_card(sim, config):
     skill = ready_select(sim, config)
+    skill.phase_gate = PhaseGate()
     action = step(skill, 6, h=hover(6))
     assert action.payload["button_1"] == 1
-    gate = skill._fresh_from
+    gate = 6 + sim.lag + sim.config.loop_margin_frames
+    assert skill._fresh_from == gate
+    assert not skill.phase_gate.active
+    old_hover = skill._last_hover
     for i in range(7, gate):
-        step(skill, i, h=hover(i))
+        assert step(skill, i, h=hover(i, title="Ritual: Atanos")) is None
+        assert skill.state == WhisperSelectState.VERIFY
+        assert skill.outcome is None
     assert skill._presses == 1
-    step(skill, gate, h=hover(gate, kind=None))
-    step(skill, gate + 1, h=hover(gate + 1, kind=None))
+    assert step(skill, gate, h=hover(gate, title="Ritual: Atanos"), screen="IN_WORLD") is None
     assert skill.outcome == "selected"
-
-    skill = ready_select(sim, replace(config, select_confirm_seconds=.1))
-    step(skill, 6, h=hover(6))
-    gate = skill._fresh_from
-    step(skill, gate, h=hover(gate), timestamp=2)
-    assert skill.state == WhisperSelectState.SELECT
-    fresh_id = skill._select_fresh_from
-    action = step(skill, fresh_id, h=hover(fresh_id), timestamp=2.1)
-    assert action.payload["button_1"] == 1
-    gate = skill._fresh_from
-    step(skill, gate, h=hover(gate), timestamp=3)
-    assert skill.outcome == "select_not_confirmed"
-    assert skill._presses == 2
+    assert skill._last_hover is old_hover
+    assert skill.phase_gate.active
+    assert [entry["presses"] for entry in skill.logs if entry["event"] == "select_done"] == [1]
+    for i in range(gate + 1, gate + 5):
+        assert step(skill, i, h=hover(i, title="Ritual: Atanos")) is None
+    assert skill._presses == 1
 
 
 def test_real_pan_child_simulation(config):

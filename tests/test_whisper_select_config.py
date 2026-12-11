@@ -21,11 +21,18 @@ def test_defaults_and_season_layer(tmp_path):
 
 @pytest.mark.parametrize(("field", "value"), [
     ("title_prefix", ""), ("objective_pattern", "["), ("require_expiry", 1),
-    ("max_visits", 0), ("field_agree_reads", True), ("select_retries", -1),
+    ("max_visits", 0), ("field_agree_reads", True),
     ("min_expiry_minutes", float("nan")), ("read_timeout_seconds", 0),
-    ("select_confirm_seconds", float("inf")), ("select_command", ""),
+    ("select_command", ""),
 ])
 def test_invalid_config(field, value):
     config = load_whisper_select_config(ROOT / "configs", "s14")
     with pytest.raises(ValueError):
         replace(config, **{field: value})
+
+
+def test_unknown_keys_are_ignored(tmp_path):
+    base = (ROOT / "configs" / "whisper_select.yaml").read_text(encoding="utf-8")
+    (tmp_path / "whisper_select.yaml").write_text(
+        base + "  select_retries: 99\n  select_confirm_seconds: 99\n  unknown: true\n", encoding="utf-8")
+    assert load_whisper_select_config(tmp_path, "test") == load_whisper_select_config(ROOT / "configs", "s14")

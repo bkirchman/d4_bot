@@ -6,6 +6,4 @@ whisper_select:
   max_visits: 4
   read_timeout_seconds: 5.0
   field_agree_reads: 2
-  select_confirm_seconds: 1.5
-  select_retries: 0
   select_command: press_a

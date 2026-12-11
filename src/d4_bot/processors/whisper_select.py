@@ -90,8 +90,6 @@ class WhisperSelectSkill:
         self._fields: dict[str, dict[str, tuple[int, str]]] = {}
         self._agreed: dict[str, str] = {}
         self._read_started = 0.0
-        self._verify_started = 0.0
-        self._verify_count = 0
         self._presses = 0
         self._guard_read_again = False
         self._absence_until: float | None = None
@@ -173,8 +171,13 @@ class WhisperSelectSkill:
         if self._absence_until is None:
             self._absence_until = frame.timestamp + (
                 self.config.max_visits * (self.map_pan_config.max_seconds + self.config.read_timeout_seconds * 2)
-                + (self.config.select_retries + 1) * self.config.select_confirm_seconds)
+                + 1.0)
         self.survival.expect_absence_until(self._absence_until)
+        if self.state == WhisperSelectState.VERIFY:
+            if frame.frame_id >= self._fresh_from:
+                self._log(frame, "select_done", presses=self._presses)
+                self._finish(frame, "selected")
+            return None
         if self.state == WhisperSelectState.VISIT:
             if self.child is None:
                 self.visits += 1
@@ -287,23 +290,9 @@ class WhisperSelectSkill:
                 return None
             self._presses += 1
             self._fresh_from = frame.frame_id + self.latency_frames + self.map_pan_config.loop_margin_frames
-            self._select_fresh_from = self._fresh_from + self.map_pan_config.pan_settle_frames
-            self._verify_started = frame.timestamp
-            self._verify_count = 0
             self.state = WhisperSelectState.VERIFY
+            if self.phase_gate is not None:
+                self.phase_gate.active = False
             self._log(frame, "a_press", count=self._presses)
             return Action(frame.frame_id, frame.timestamp, dict(self.commands.get(self.config.select_command)()))
-        if self.state == WhisperSelectState.VERIFY:
-            if fresh and hover is not None:
-                self._verify_count = self._verify_count + 1 if hover.card_kind != "whisper" and not hover.ambiguous else 0
-                self._log(frame, "verify", hover_frame_id=hover.frame_id, gone_reads=self._verify_count)
-                if self._verify_count >= 2:
-                    self._finish(frame, "selected")
-                    return None
-            if frame.timestamp - self._verify_started >= self.config.select_confirm_seconds and frame.frame_id >= self._fresh_from:
-                self._log(frame, "verify", result="timeout", presses=self._presses)
-                if self._presses <= self.config.select_retries:
-                    self.state = WhisperSelectState.SELECT
-                else:
-                    self._finish(frame, "select_not_confirmed")
         return None
