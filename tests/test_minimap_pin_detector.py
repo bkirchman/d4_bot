@@ -5,6 +5,7 @@ import sys
 
 import cv2
 import numpy as np
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src"
@@ -56,6 +57,7 @@ def test_minimap_pin_detector_sentinel_then_match(tmp_path: Path) -> None:
     assert match.confidence >= 0.7
 
 
+@pytest.mark.slow
 def test_build_detectors_includes_minimap_pin() -> None:
     config_dir = REPO_ROOT / "configs"
     rois = load_rois(config_dir / "rois.yaml")

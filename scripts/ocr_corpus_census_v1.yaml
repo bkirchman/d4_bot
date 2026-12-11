@@ -1,0 +1,29 @@
+# OCR probe corpus v1 (labeled by Claude from census frames; spot-check before trusting).
+# Format: id, kind, frame (repo-relative), roi [x, y, w, h] at 1920x1080, expected (whitespace-normalized).
+- {id: elite_target_name,   kind: target_name,    frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [860, 10, 200, 32],  expected: "Arctic Bear"}
+- {id: elite_affixes,       kind: affix_line,     frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [770, 60, 390, 34],  expected: "Shock Lance Reprisal Berserker"}
+- {id: elite_zone,          kind: zone,           frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1655, 8, 150, 30],  expected: "Overrun Halls"}
+- {id: elite_clock,         kind: clock,          frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1832, 8, 85, 30],   expected: "2:16 PM"}
+- {id: elite_difficulty,    kind: difficulty,     frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1760, 288, 105, 28], expected: "Torment X"}
+- {id: elite_obj_title,     kind: objective_title, frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1715, 333, 165, 34], expected: "Derelict Lodge"}
+- {id: elite_obj_line1,     kind: objective_line, frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1550, 368, 320, 32], expected: "Search the Slain Villagers for the"}
+- {id: elite_obj_line2,     kind: objective_line, frame: frames/census/elite_targeted/frames/frame_00000015.jpg, roi: [1700, 398, 175, 30], expected: "Bloodstained Key"}
+- {id: boss_name,           kind: target_name,    frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [730, 10, 460, 26],  expected: "WANDERING DEATH DEATH GIVEN LIFE"}
+- {id: boss_arrival,        kind: arrival_banner, frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [790, 133, 340, 30], expected: "You have reached your destination"}
+- {id: boss_zone,           kind: zone,           frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [1670, 8, 135, 30],  expected: "Seared Basin"}
+- {id: boss_obj_title,      kind: objective_title, frame: frames/census/world_boss/frames/frame_00000015.jpg,    roi: [1685, 335, 190, 30], expected: "Wandering Death"}
+- {id: boss_obj_timer,      kind: timer,          frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [1715, 380, 65, 26], expected: "14:53"}
+- {id: boss_obj_line,       kind: objective_line, frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [1632, 413, 240, 30], expected: "Defeat Wandering Death"}
+- {id: boss_obj_line2,      kind: objective_line, frame: frames/census/world_boss/frames/frame_00000015.jpg,     roi: [1683, 498, 190, 30], expected: "Slay the World Boss"}
+- {id: interact_name,       kind: interact_prompt, frame: frames/census/interact_prompt/frames/frame_00000060.jpg, roi: [1060, 92, 175, 30], expected: "Frostbite Trails"}
+- {id: interact_action,     kind: interact_prompt, frame: frames/census/interact_prompt/frames/frame_00000060.jpg, roi: [1120, 130, 95, 28], expected: "Interact"}
+- {id: dungeon_zone,        kind: zone,           frame: frames/census/dungeon_objective/frames/frame_00000060.jpg, roi: [1655, 8, 150, 30], expected: "Overrun Halls"}
+- {id: waypoint_type,       kind: map_card,       frame: frames/census/map_hover_waypoint/frames/frame_00000060.jpg, roi: [868, 143, 100, 28], expected: "Waypoint"}
+- {id: waypoint_name,       kind: map_card,       frame: frames/census/map_hover_waypoint/frames/frame_00000060.jpg, roi: [850, 172, 150, 36], expected: "Wejinhani"}
+- {id: map_event_title,     kind: map_card,       frame: frames/census/map_hover_waypoint/frames/frame_00000060.jpg, roi: [70, 745, 385, 32], expected: "PURGE THE KURAST UNDERCITY"}
+- {id: whisper_title,       kind: map_card,       frame: frames/census/map_hover_whisper/frames/frame_00000060.jpg, roi: [1000, 120, 310, 36], expected: "Slay the Blood Maiden"}
+- {id: whisper_progress,    kind: map_card,       frame: frames/census/map_hover_whisper/frames/frame_00000060.jpg, roi: [1015, 178, 280, 28], expected: "Slay the Blood Maiden: 0/1"}
+- {id: whisper_reward,      kind: map_card,       frame: frames/census/map_hover_whisper/frames/frame_00000060.jpg, roi: [1100, 372, 140, 28], expected: "5 Grim Favors"}
+- {id: whisper_expiry,      kind: map_card,       frame: frames/census/map_hover_whisper/frames/frame_00000060.jpg, roi: [1005, 426, 300, 28], expected: "Whisper expires in 45 Minutes"}
+- {id: death_cause,         kind: death_cause,    frame: frames/census/death_screen/frames/frame_00000015.jpg,   roi: [1425, 932, 440, 34], expected: "Belladun was slain by a Arctic Bear!"}
+- {id: death_revive,        kind: death_cause,    frame: frames/census/death_screen/frames/frame_00000015.jpg,   roi: [860, 945, 240, 32],  expected: "Revive at Checkpoint"}

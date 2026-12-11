@@ -23,7 +23,7 @@ def sim():
 
 @pytest.fixture
 def config():
-    return load_whisper_select_config(ROOT / "configs", "s14")
+    return replace(load_whisper_select_config(ROOT / "configs", "s14"), select_retries=1)
 
 
 def icon(kind, x, y, occluded=False):

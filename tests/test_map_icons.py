@@ -81,6 +81,7 @@ def find(result: MapIconsResult, kind: str, state: str, x: int, y: int, slack: i
     (FIGHT, 1199, "whisper_fight", "selected", 923, 543),
     (FIGHT, 1944, "whisper_fight", "selected", 921, 543),
     (FIGHT, 2393, "whisper_fight", "selected", 907, 544),
+    (FIGHT, 2452, "whisper_fight", "selected", 920, 544),
     (FIGHT, 2543, "whisper_fight", "selected", 920, 544),
     (FIGHT, 2692, "whisper_fight", "selected", 919, 541),
     (FIGHT, 2992, "whisper_fight", "selected", 919, 541),
@@ -220,6 +221,48 @@ def test_invalid_root_config(key: str, value: object) -> None:
 def test_other_whisper_is_not_fight_at_reticle(number: int) -> None:
     result = measure(recorded(W1, number))
     assert not any(c.kind == "whisper_fight" and (c.cx - 918) ** 2 + (c.cy - 540) ** 2 < 40 ** 2
+                   for c in result.candidates)
+
+
+@pytest.mark.slow
+def test_recorded_overlapping_fight_excludes_other_whispers() -> None:
+    result = measure(recorded(ROOT / "frames" / "wl5_l0_01" / "frames", 598))
+    fights = [c for c in result.candidates if c.kind == "whisper_fight"]
+    matches = [c for c in fights if c.state == "plain" and (c.cx - 662) ** 2 + (c.cy - 515) ** 2 <= 8 ** 2]
+    assert len(matches) == 1
+    for x, y in [(515, 489), (818, 625), (636, 575), (596, 416), (779, 638)]:
+        assert not any((c.cx - x) ** 2 + (c.cy - y) ** 2 <= 20 ** 2 for c in fights)
+
+
+def test_red_overlap_detected_but_sword_skull_distractor_rejected() -> None:
+    image = np.random.default_rng(42).integers(100, 150, (1080, 1920, 3), dtype=np.uint8)
+    paste(image, "whisper_fight", "plain", 900, 520)
+    blob = np.zeros((28, 28), dtype=np.uint8)
+    cv2.circle(blob, (27, 14), 12, 255, -1)
+    assert 0.29 < np.count_nonzero(blob) / blob.size < 0.31
+    patch = image[520:548, 900:928]
+    patch[blob != 0] = (30, 30, 180)
+    d = detector()
+    icon = next(i for i in d.icons if i.kind == "whisper_fight" and i.state == "plain")
+    score = float(cv2.matchTemplate(patch, icon.pixels, cv2.TM_CCOEFF_NORMED, mask=icon.mask)[0, 0])
+    assert 0.55 < score < 0.80
+
+    distractor = image[520:548, 1200:1228]
+    pink = (180, 100, 220)
+    cv2.rectangle(distractor, (2, 2), (25, 25), pink, 2)
+    cv2.line(distractor, (5, 23), (22, 6), pink, 2)
+    cv2.line(distractor, (5, 6), (22, 23), pink, 2)
+    cv2.circle(distractor, (14, 12), 6, pink, -1)
+    cv2.rectangle(distractor, (11, 16), (17, 21), pink, -1)
+    cv2.circle(distractor, (11, 12), 2, (35, 35, 35), -1)
+    cv2.circle(distractor, (17, 12), 2, (35, 35, 35), -1)
+
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None
+    matches = find(result, "whisper_fight", "plain", 914, 534, 1)
+    assert len(matches) == 1
+    assert matches[0].score == pytest.approx(score)
+    assert not any(c.kind == "whisper_fight" and (c.cx - 1214) ** 2 + (c.cy - 534) ** 2 <= 20 ** 2
                    for c in result.candidates)
 
 
