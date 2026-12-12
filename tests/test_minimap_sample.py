@@ -74,7 +74,10 @@ def test_not_engaged_writes_no_samples(monkeypatch, tmp_path, runner):
 def test_no_record_produces_no_sample_files_or_events(monkeypatch, tmp_path, runner):
     folder = tmp_path / "record"
     output, _ = run_script(monkeypatch, runner, folder, [(STATE, 1)] * 30, record=False)
-    assert not folder.exists()
+    if runner is run_clear:
+        assert {path.name for path in folder.iterdir()} == {"clear.jsonl"}
+    else:
+        assert not folder.exists()
     assert "minimap_samples=0 minimap_sample_failures=0" in output
 
 
@@ -171,7 +174,7 @@ def test_static_stall_summary_and_event(monkeypatch, tmp_path, runner):
             return None
 
     class FakeClear:
-        def __init__(self, updater, travel, config):
+        def __init__(self, updater, travel, config, **kwargs):
             self.travel = travel
             self.is_terminal = False
             self.status = "running"
@@ -188,10 +191,10 @@ def test_static_stall_summary_and_event(monkeypatch, tmp_path, runner):
     if runner is run_clear:
         monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
     detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots",
-                                              "health_globe", "screen_mode", "whisper_silenced")}
+                                              "health_globe", "screen_mode", "whisper_silenced", "interact_prompt")}
     output = io.StringIO()
     deps = runner.Dependencies(build_capture=lambda path: (Capture(), StampedFrame(-1, 100, None)),
-                               build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
+                               build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output)
     assert runner.main(["--dry-run", "--skip-opener", "--start-delay", "0", "--season", "s09",
                         "--record", "--record-dir", str(tmp_path)], deps=deps) == 0
     filename = "travel_events.jsonl" if runner is run_travel else "clear_events.jsonl"

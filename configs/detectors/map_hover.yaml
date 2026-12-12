@@ -1,6 +1,7 @@
 type: map_hover
 cadence: 3
 edge_strength_min: 12
+whisper_title_prefixes: ["Cull"]
 reticle:
   roi: map_reticle
   template: configs/templates/map_hover/reticle.png
@@ -32,6 +33,10 @@ corner:
   template: configs/templates/map_hover/corner.png
   crop: [1006, 644, 20, 20]
   threshold: 0.75
+corner_cinder:
+  template: configs/templates/map_hover/corner_cinder.png
+  crop: [978, 602, 25, 35]
+  threshold: 0.80
 waypoint_corner:
   template: configs/templates/map_hover/waypoint_corner.png
   crop: [720, 484, 20, 20]

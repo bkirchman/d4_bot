@@ -4,3 +4,5 @@ whisper_loop:
   max_consecutive_failures: 3
   no_whisper_wait_seconds: 300
   select_failure_wait_seconds: 30
+  world_return_seconds: 1.0
+  world_return_timeout_seconds: 30

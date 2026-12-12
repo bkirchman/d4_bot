@@ -1,0 +1,7 @@
+type: interact_prompt
+roi: interact_prompt_search
+glyph:
+  template: configs/templates/interact_label/glyph.png
+  crop: [852, 157, 28, 29]
+  threshold: 0.80
+cadence: 3

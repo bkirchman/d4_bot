@@ -22,7 +22,7 @@ from test_run_travel import FakeCapture
 
 
 @pytest.mark.parametrize("status,expected", list(runner.EXIT_CODES.items()))
-def test_exit_codes_and_clear_summary(monkeypatch: pytest.MonkeyPatch, status: str, expected: int) -> None:
+def test_exit_codes_and_clear_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, expected: int) -> None:
     output = io.StringIO()
     capture = FakeCapture(interrupt=status == "interrupted")
 
@@ -33,7 +33,7 @@ def test_exit_codes_and_clear_summary(monkeypatch: pytest.MonkeyPatch, status: s
             self.counters = TravelCounters(1, 2, 0, 3, 0, 0, 0, 0, 1)
 
     class FakeClear:
-        def __init__(self, updater, travel, config):
+        def __init__(self, updater, travel, config, **kwargs):
             self.travel = travel
             self.is_terminal = False
             self.status = "running"
@@ -48,10 +48,11 @@ def test_exit_codes_and_clear_summary(monkeypatch: pytest.MonkeyPatch, status: s
     monkeypatch.setattr(runner, "TravelProcessor", FakeTravel)
     monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
     detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
-                                              "screen_mode", "whisper_silenced")}
+                                              "screen_mode", "whisper_silenced", "interact_prompt")}
     deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
-                               build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
-    assert runner.main(["--dry-run", "--start-delay", "0", "--season", "s09"], deps=deps) == expected
+                               build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output)
+    assert runner.main(["--dry-run", "--start-delay", "0", "--season", "s09", "--record-dir", str(tmp_path)], deps=deps) == expected
+    assert (tmp_path / "clear.jsonl").exists()
     assert f"CLEAR outcome={status} " in output.getvalue()
     assert "stalls=0" in output.getvalue()
     assert capture.closed and capture.flushed
@@ -69,8 +70,8 @@ def test_refuses_nonempty_record_directory(tmp_path: Path) -> None:
 @pytest.mark.parametrize("missing", ["whisper_silenced", "minimap_enemy_dots"])
 def test_missing_required_detector_rejected(missing: str) -> None:
     detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
-                                              "screen_mode", "whisper_silenced") if name != missing}
-    deps = runner.Dependencies(build_detectors=lambda *args: detectors)
+                                              "screen_mode", "whisper_silenced", "interact_prompt") if name != missing}
+    deps = runner.Dependencies(build_detectors=lambda *args, **kwargs: detectors)
     with pytest.raises(ValueError, match=missing):
         runner.main(["--dry-run", "--season", "s09"], deps=deps)
 
@@ -90,7 +91,7 @@ def test_recording_writes_pursue_and_terminal_events(tmp_path: Path, monkeypatch
             self.counters = TravelCounters(0, 0, 0, 0, 0, 0, 0, 0, 1)
 
     class FakeClear:
-        def __init__(self, updater, travel, config):
+        def __init__(self, updater, travel, config, **kwargs):
             self.travel = travel
             self.is_terminal = False
             self.status = "running"
@@ -107,9 +108,9 @@ def test_recording_writes_pursue_and_terminal_events(tmp_path: Path, monkeypatch
     monkeypatch.setattr(runner, "TravelProcessor", FakeTravel)
     monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
     detectors = {name: object() for name in ("target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
-                                              "screen_mode", "whisper_silenced")}
+                                              "screen_mode", "whisper_silenced", "interact_prompt")}
     deps = runner.Dependencies(build_capture=lambda path: (Capture(), StampedFrame(-1, 100, None)),
-                               build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
+                               build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output)
     assert runner.main(["--dry-run", "--start-delay", "0", "--season", "s09", "--record",
                         "--record-dir", str(tmp_path)], deps=deps) == 0
     events = [json.loads(line) for line in (tmp_path / "clear_events.jsonl").read_text().splitlines()]
@@ -150,10 +151,11 @@ def test_real_stack_pursues_red_then_confirms_popup(tmp_path: Path) -> None:
         "health_globe": Detector(lambda i: FillLevelResult(True, 0, 1.0, 0)),
         "screen_mode": Detector(lambda i: ScreenModeResult("IN_WORLD", "IN_WORLD", ())),
         "whisper_silenced": Detector(lambda i: i >= 2),
+        "interact_prompt": Detector(lambda i: None),
     }
     capture = Capture()
     deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
-                               build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
+                               build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output)
     assert runner.main(["--dry-run", "--skip-opener", "--start-delay", "0", "--season", "s09", "--record",
                         "--record-dir", str(tmp_path)], deps=deps) == 0
     events = [json.loads(line) for line in (tmp_path / "clear_events.jsonl").read_text().splitlines()]

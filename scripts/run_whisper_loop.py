@@ -175,11 +175,12 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     gate = PhaseGate()
     map_detectors = deps.build_detectors(
         detector_dir, rois, hover_text_overrides(overrides, cadence=1),
-        include=("screen_mode", "map_hover", "map_icons", "map_pan", "teleport_dialog"),
+        include=("screen_mode", "map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog"),
         text_engine=text, season=season, phase_gate=gate)
     updaters["map"] = GameStateUpdater(map_detectors, health)
     field_detectors = deps.build_detectors(detector_dir, rois, overrides)
-    for name in ("whisper_silenced", "minimap_enemy_dots", *combat.detectors):
+    field_detectors.update(deps.build_detectors(detector_dir, rois, overrides, include=("interact_prompt",)))
+    for name in ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat.detectors):
         if name not in field_detectors:
             raise ValueError(f"field detector not present: '{name}'")
     updaters["field"] = GameStateUpdater(field_detectors, health, enemy)
@@ -208,6 +209,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 stack, deps, config_dir, directory, "whisper_loop.jsonl", args.record,
                 FrameRecorder, check_deadline)
             select_log = stack.enter_context((directory / "whisper_select.jsonl").open("a", encoding="utf-8"))
+            clear_log = stack.enter_context((directory / "clear.jsonl").open("a", encoding="utf-8"))
             latency = capture.latency_frames
             select_attempt = 0
             def make_select():
@@ -231,13 +233,15 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             def make_travel():
                 nav = NavigationProcessor(updater=None, state_differ=diff, commands=commands,
                                           latency_frames=latency, config=navigation)
-                return TravelProcessor(None, nav, make_combat(), survival, travel, latency)
+                return TravelProcessor(None, nav, make_combat(), survival, travel, latency,
+                                       stop_on_whisper_complete=True, silenced_confirm_reads=clear.silenced_confirm_reads)
             def make_clear():
-                pursue = PursueMode(commands, latency, navigation, clear.pursue_stop_radius_px,
+                pursue = PursueMode(commands, latency, {**navigation, **clear.navigation_overrides}, clear.pursue_stop_radius_px,
                                     stall_exclusion_seconds=clear.stall_exclusion_seconds,
-                                    stall_exclusion_degrees=clear.stall_exclusion_degrees)
+                                    stall_exclusion_degrees=clear.stall_exclusion_degrees,
+                                    max_wall_exclusions=clear.max_wall_exclusions, log_stream=clear_log)
                 arbiter = TravelProcessor(None, pursue, make_combat(), survival, clear.travel, latency)
-                return ClearProcessor(None, arbiter, clear)
+                return ClearProcessor(None, arbiter, clear, log_stream=clear_log)
             factories = {
                 "TOWN": lambda: TeleportToTownSkill(commands, town, survival, latency),
                 "FAVORS": lambda: ReadFavorsSkill(commands, favors, survival, latency, keep_open_below=10),
@@ -249,6 +253,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     max_wall_seconds=max_wall, max_consecutive_failures=max_failures,
                                     no_whisper_wait_seconds=settings["no_whisper_wait_seconds"],
                                     select_failure_wait_seconds=settings["select_failure_wait_seconds"],
+                                    world_return_seconds=settings["world_return_seconds"],
+                                    world_return_timeout_seconds=settings["world_return_timeout_seconds"],
+                                    clear_log_stream=clear_log,
                                     log_stream=log)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=max(travel.history_capacity,
                                                                             clear.travel.history_capacity)),

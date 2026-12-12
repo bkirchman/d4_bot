@@ -9,7 +9,7 @@ from framework.contrib.content_loops import CommandRegistry
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
 
-from d4_bot.recovery import StuckMonitor
+from d4_bot.recovery import RecoveryDirective, StuckMonitor
 from d4_bot.state import GameState
 from d4_bot.steering import PRE_EFFECT_SETTLING_TICKS, SteeringDriver, SteeringVector
 from test_navigation_arrival import _make_config
@@ -39,6 +39,22 @@ def _driver(*, latency: int = 0, **overrides: object) -> tuple[SteeringDriver, S
 
 def _frame(frame_id: int) -> StampedFrame:
     return StampedFrame(frame_id, frame_id / 60, None)
+
+
+@pytest.mark.parametrize(("offsets", "expected"), [
+    ([60, -60, 120, -120], [60, -60, 120, -120, 60]),
+    (None, [45, -45, 45, -45, 45]),
+])
+def test_reapproach_offsets_cycle(offsets, expected):
+    kwargs = {} if offsets is None else {"recovery_reapproach_offsets_degrees": offsets}
+    driver, _ = _driver(**kwargs)
+    directive = RecoveryDirective(3, None, {})
+    got = []
+    for i in range(5):
+        active = driver._build_recovery_execution(_frame(i), directive, lambda: SteeringVector(1, 0))
+        vector = driver._recovery_movement_vector(active, driver._recovery_reverse_ticks)
+        got.append(round(math.degrees(math.atan2(vector.y, vector.x))))
+    assert got == expected
 
 
 def _state(frame_id: int) -> GameState:

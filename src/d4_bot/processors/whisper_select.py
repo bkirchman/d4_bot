@@ -14,7 +14,7 @@ from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import Candidate, MapIconsResult
 from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.map_pan_config import MapPanConfig
-from d4_bot.processors.map_pan import MapPanSkill
+from d4_bot.processors.map_pan import MapPanSkill, MapPanState
 from d4_bot.state import GameState
 from d4_bot.survival import SurvivalReflex
 from d4_bot.whisper_select_config import WhisperSelectConfig
@@ -99,6 +99,12 @@ class WhisperSelectSkill:
         self._visit_title: str | None = None
         self._visit_start_frame_id = -1
         self._on_target_far: tuple[float, float] | None = None
+        self.player_far: tuple[float, float] | None = None
+        self._pin_started = 0.0
+        self._pin_presses = 0
+        self._pin_last_id = -1
+        self._pin_last_state: str | None = None
+        self._pin_reads = 0
 
     @property
     def phase(self) -> str:
@@ -133,6 +139,8 @@ class WhisperSelectSkill:
                        default=math.inf)
         chosen = min(candidates, key=cost, default=None)
         if chosen is not None:
+            if self.visits == 1 and self.player_far is None:
+                self.player_far = tuple(self.map_pan_config.reticle_center)
             self._chosen = (chosen.cx, chosen.cy)
             value = cost(chosen)
             self._cost = value if math.isfinite(value) else None
@@ -168,6 +176,8 @@ class WhisperSelectSkill:
         if self._chosen is not None:
             dx, dy = pos_far[0] - self._chosen[0], pos_far[1] - self._chosen[1]
             self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
+            if self.player_far is not None:
+                self.player_far = (self.player_far[0] + dx, self.player_far[1] + dy)
 
     def _next_visit(self, frame: StampedFrame) -> None:
         if self.visits >= self.config.max_visits:
@@ -226,10 +236,35 @@ class WhisperSelectSkill:
                 + 1.0)
         self.survival.expect_absence_until(self._absence_until)
         if self.state == WhisperSelectState.VERIFY:
-            if frame.frame_id >= self._fresh_from:
-                self._log(frame, "select_done", presses=self._presses,
-                          zoom_level_taps=self._zoom_level_taps, rescued=self._rescued)
-                self._finish(frame, "selected")
+            if frame.timestamp - self._pin_started > self.config.pin_confirm_seconds:
+                self._finish(frame, "pin_not_confirmed")
+                return None
+            if self.phase_gate is not None and frame.frame_id >= self._fresh_from:
+                self.phase_gate.active = True
+            legend = state.map_legend
+            if (frame.frame_id >= self._fresh_from and state.screen_mode == "MAP"
+                    and legend is not None and legend.frame_id >= self._fresh_from
+                    and legend.frame_id > self._pin_last_id):
+                self._pin_last_id = legend.frame_id
+                pin_state = legend.pin_state
+                self._pin_reads = self._pin_reads + 1 if pin_state is not None and pin_state == self._pin_last_state else 1
+                self._pin_last_state = pin_state
+                self._log(frame, "pin_check", state=pin_state, presses=self._pin_presses)
+                if pin_state == "pinned" and self._pin_reads >= 2:
+                    assert self.record is not None
+                    self.record["pinned_by"] = "x" if self._pin_presses else "auto"
+                    self._log(frame, "select_done", presses=self._presses,
+                              zoom_level_taps=self._zoom_level_taps, rescued=self._rescued)
+                    self._finish(frame, "selected")
+                    return None
+                if pin_state == "unpinned" and self._pin_reads >= 2 and self._pin_presses == 0:
+                    self._pin_presses = 1
+                    self._pin_started = frame.timestamp
+                    self._pin_reads = 0
+                    self._pin_last_state = None
+                    self._fresh_from = frame.frame_id + self.latency_frames + self.map_pan_config.loop_margin_frames
+                    self._log(frame, "pin_check", state=pin_state, presses=self._pin_presses)
+                    return Action(frame.frame_id, frame.timestamp, dict(self.commands.get("map_pin_location")()))
             return None
         if self.state == WhisperSelectState.VISIT:
             if self.child is None:
@@ -249,6 +284,8 @@ class WhisperSelectSkill:
                     and state.map_hover.card_kind == "whisper" and state.map_hover.title):
                 self._visit_title = state.map_hover.title
             action = self.child.step(frame, state, services)
+            if self.visits == 1 and self.player_far is None and getattr(self.child, "state", None) == MapPanState.SELECT:
+                self.player_far = tuple(self.map_pan_config.reticle_center)
             self.survival.expect_absence_until(self._absence_until)
             if self.child.outcome is not None:
                 self._log(frame, "child_outcome", outcome=self.child.outcome)
@@ -330,6 +367,17 @@ class WhisperSelectSkill:
                 self._finish(frame, "select_not_confirmed")
                 return None
             kind, distance = self._travel()
+            target_far = self._position_at_far(tuple(self.map_pan_config.reticle_center), self._zoom_level_taps)
+            player_distance = math.dist(target_far, self.player_far) if self.player_far is not None else None
+            center = self.map_pan_config.reticle_center
+            travel_distance = (math.dist(center, self._position_at_far((center[0] + distance, center[1]),
+                                                                       self._zoom_level_taps))
+                               if distance is not None else None)
+            travel_observed = self._last_icons is not None and self._last_icons.frame_id >= self._fresh_from
+            walk = player_distance is not None and (
+                player_distance <= self.config.walk_radius_px
+                or (travel_distance is not None and player_distance <= travel_distance)
+                or (travel_distance is None and travel_observed))
             item = {"position": self._chosen, "cost": self._cost, "title": title,
                     "objective": self._agreed.get("objective"), "expiry": self._agreed.get("expiry"),
                     "expiry_minutes": minutes, "reason": reason}
@@ -338,6 +386,8 @@ class WhisperSelectSkill:
             self.record = {**item, "visits": self.visits,
                            "rejects": list(self.rejects), "chosen_position": self._chosen,
                            "nearest_travel_kind": kind, "nearest_travel_distance": distance,
+                           "travel_mode": "walk" if walk else "teleport",
+                           "d_player": player_distance, "d_travel": travel_distance,
                            "zoom_level_taps": self._zoom_level_taps, "rescued": self._rescued}
             self._accepted_title = title
             if not self.allow_select:
@@ -357,6 +407,7 @@ class WhisperSelectSkill:
                     self._start_read(frame)
                 return None
             self._presses += 1
+            self._pin_started = frame.timestamp
             self._fresh_from = frame.frame_id + self.latency_frames + self.map_pan_config.loop_margin_frames
             self.state = WhisperSelectState.VERIFY
             if self.phase_gate is not None:

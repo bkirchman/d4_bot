@@ -97,6 +97,20 @@ class Rig:
         return self.travel.process(StampedFrame(frame_id, timestamp, None), {"capture": SimpleNamespace(fps=60)})
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_whisper_completion_optional(enabled: bool) -> None:
+    rig = Rig()
+    rig.travel = TravelProcessor(None, rig.non_fight, rig.combat, rig.survival, TRAVEL, 0,
+                                 stop_on_whisper_complete=enabled)
+    for i, detector_id in enumerate((0, 0, 1, 2)):
+        state = GameState(i, i / 60, False, i, screen_mode="IN_WORLD",
+                          whisper_silenced=True, whisper_silenced_frame_id=detector_id)
+        rig.travel.step(StampedFrame(i, i / 60, None), state, {"capture": SimpleNamespace(fps=60)})
+        if i == 2:
+            assert rig.travel.terminal_status is None
+    assert rig.travel.terminal_status == ("whisper_complete" if enabled else None)
+
+
 def test_construction_rejects_non_episodic_combat_and_dwell_below_latency() -> None:
     updater = ScriptedUpdater()
     non_fight = FakeNonFight()

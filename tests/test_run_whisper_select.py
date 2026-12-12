@@ -68,6 +68,16 @@ def test_teleport_rejects_close_except_walk():
         output.execute(Action(1, 0, output.close_payload))
 
 
+def test_pin_then_direct_walk_is_authorized_once():
+    output = safe("teleport")
+    output.pin_payload = {"button_0": 1, "button_0_duration": 80}
+    for i, (kind, payload) in enumerate((("select", output.select_payload), ("pin", output.pin_payload),
+                                          ("direct_walk_close", output.close_payload))):
+        output.authorize(i, kind)
+        output.execute(Action(i, 0, payload))
+    assert output.a_presses == output.b_presses == 1
+
+
 @pytest.mark.parametrize("mode", ["dialog", "teleport"])
 def test_walk_cannot_be_followed_by_travel(mode):
     output = safe(mode)

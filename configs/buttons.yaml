@@ -85,6 +85,11 @@ press_x:
   index: 0
   duration_ms: 80
 
+map_pin_location:
+  type: button_duration
+  index: 0
+  duration_ms: 80
+
 press_y:
   type: button_duration
   index: 3

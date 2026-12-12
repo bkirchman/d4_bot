@@ -25,6 +25,7 @@ class Pan:
     last_input_frame_id = 1
     selected_kind = "waypoint"
     level_taps = 1
+    target_position = None
 
     def __init__(self, *args, **kwargs):
         assert kwargs["include_city"]

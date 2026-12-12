@@ -77,6 +77,11 @@ class WaypointTeleportSkill:
             action = self.child.step(frame, state, services)
             if self.child.outcome is not None:
                 self._travel_kind = self.child.selected_kind
+                position = self.child.target_position
+                self.record.update(pan_outcome=self.child.outcome, selected_kind=self._travel_kind,
+                                   offsets=(None if position is None else
+                                            (position[0] - self.pan.reticle_center[0],
+                                             position[1] - self.pan.reticle_center[1])))
                 self._log(frame, "pan_outcome", outcome=self.child.outcome, selected_kind=self._travel_kind)
                 if self.child.outcome != "on_target" or self._travel_kind not in ("waypoint", "city"):
                     self._finish(frame, "pan_failed")

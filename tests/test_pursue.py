@@ -54,6 +54,22 @@ def test_stuck_monitor_guide_override_preserves_default() -> None:
     assert StuckMonitor(0, config, **kwargs).update(state, guide_visible=False) is None
 
 
+def test_clear_wall_budget_excludes_eight_then_stops(monkeypatch) -> None:
+    mode = _mode()
+    mode.max_wall_exclusions = 8
+    mode._stall_exclusion_seconds = 60
+    mode._stall_exclusion_degrees = 45
+    monkeypatch.setattr(mode._driver, "tick_recovery",
+                        lambda *args, **kwargs: (None, "stuck_unrecoverable", False, False))
+    for i in range(9):
+        mode._exclusion_until = None
+        _tick(mode, i, _state(i, 50, moving=False))
+        if i < 8:
+            assert not mode.is_terminal and mode.wall_exclusions == i + 1
+            assert mode.stuck_event_count == 0
+    assert mode.terminal_status == "stuck_unrecoverable"
+
+
 @pytest.mark.parametrize("x,y,axis,value", [(50, 0, "move_x", 100), (0, -50, "move_y", -100),
                                             (0, 50, "move_y", 100)])
 def test_red_direction_controls_stick(x: int, y: int, axis: str, value: int) -> None:

@@ -33,6 +33,7 @@ class MapHoverResult:
     objective: str | None
     expiry: str | None
     frame_id: int
+    kind_source: Literal["visual", "title"] = "visual"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +56,14 @@ class MapHoverDetector:
         self.waypoint_tall = self._template(config, "waypoint_tall", rois, root)
         self.action = self._template(config, "action", rois, root)
         self.corner = self._template(config, "corner", rois, root, require_roi=False)
+        self.corner_cinder = self._template(config, "corner_cinder", rois, root, require_roi=False)
         self.waypoint_corner = self._template(config, "waypoint_corner", rois, root, require_roi=False)
         self.edge_strength_min = RewardDialogDetector._integer(config, "edge_strength_min", 1, 255)
+        prefixes = config.get("whisper_title_prefixes")
+        if (not isinstance(prefixes, list) or not prefixes
+                or any(not isinstance(value, str) or not value.strip() for value in prefixes)):
+            raise ValueError("whisper_title_prefixes must be a non-empty list of non-empty strings")
+        self.whisper_title_prefixes = tuple(" ".join(value.casefold().split()) for value in prefixes)
         self.other = self._other_settings(config.get("other"))
         scales = config["reticle"].get("scales")
         if not isinstance(scales, list) or not scales or any(
@@ -86,6 +93,7 @@ class MapHoverDetector:
             profile = text_config.profiles["plain"]
             regions = {
                 "title": TextRegion("title", (0, 0, 360, 40), profile),
+                "other_title": TextRegion("other_title", (0, 0, 360, 40), profile),
                 "objective": TextRegion("objective", (0, 0, 360, 75), profile),
                 "expiry": TextRegion("expiry", (0, 0, 360, 35), profile),
             }
@@ -199,8 +207,15 @@ class MapHoverDetector:
             top = wy - (35 if ay - wy >= 300 else 68)
         corner_roi = (ax - 21, ay + 30, 32, 180 if kind == "whisper" else 60)
         corner_score, (_, cy) = self._match(image, corner, corner_roi)
+        corner_passes = corner_score >= corner.threshold
+        if kind == "whisper" and not corner_passes:
+            # The cinder border is anchored just inside and below the action glyph.
+            cinder_roi = (ax + 4, ay + 102, 33, 48)
+            cinder_score, (_, cinder_y) = self._match(image, self.corner_cinder, cinder_roi)
+            if cinder_score >= self.corner_cinder.threshold:
+                corner, corner_score, cy, corner_passes = self.corner_cinder, cinder_score, cinder_y, True
         structure = min(action_score, corner_score)
-        if action_score < self.action.threshold or corner_score < corner.threshold:
+        if action_score < self.action.threshold or not corner_passes:
             return structure, None
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.int16)
         gradient = np.abs(np.diff(gray[edge_y0:edge_y1], axis=1)).mean(axis=0)
@@ -397,6 +412,8 @@ class MapHoverDetector:
         frame_id = self.last_inference_frame_id
         assert frame_id is not None
         title = objective = expiry = None
+        kind_source: Literal["visual", "title"] = "visual"
+        result_measurement = list(measurement)
         if (self.text_enabled and self._text_reader is not None and frame.frame_id == frame_id
                 and frame_id % self.text_cadence == 0):
             kind, rect, header_x, header_y = measurement[2], measurement[3], measurement[7], measurement[9]
@@ -404,6 +421,22 @@ class MapHoverDetector:
                 from framework.contrib.text import ReadStatus
 
                 x, y, width, height = rect
+                if kind == "other":
+                    other_title_roi = (x + (width - 360) // 2, header_y + 55, 360, 40)
+                    reading = self._text_reader.read(
+                        StampedFrame(frame.frame_id, frame.timestamp, self._crop(frame.frame, other_title_roi)),
+                        "other_title",
+                    )
+                    if reading.status in (ReadStatus.READ, ReadStatus.CACHED) and reading.text:
+                        title = reading.text
+                        normalized = " ".join(title.casefold().split())
+                        if any(normalized.startswith(prefix) for prefix in self.whisper_title_prefixes):
+                            kind = "whisper"
+                            kind_source = "title"
+                            result_measurement[2] = kind
+                            header_y = y + 29
+                            header_x = x + width // 2 - self.whisper.crop[2] // 2
+                            result_measurement[7] = header_x
                 title_y = header_y + {"whisper": 30, "waypoint": 31, "other": 55}[kind]
                 regions = {
                     "title": (x + (width - 360) // 2, title_y, 360, 40),
@@ -420,14 +453,14 @@ class MapHoverDetector:
                 names = tuple(regions)
                 offset = (frame_id // self.text_cadence) % len(names)
                 for name in names[offset:] + names[:offset]:
-                    if kind != "whisper" and name != "title":
+                    if (kind != "whisper" and name != "title") or kind == "other":
                         continue
                     roi = regions[name]
                     cropped = self._crop(frame.frame, roi)
                     reading = self._text_reader.read(StampedFrame(frame.frame_id, frame.timestamp, cropped), name)
                     if reading.status in (ReadStatus.READ, ReadStatus.CACHED) and reading.text:
                         texts[name] = reading.text
-                title, objective, expiry = texts.get("title"), texts.get("objective"), texts.get("expiry")
+                title, objective, expiry = texts.get("title", title), texts.get("objective"), texts.get("expiry")
                 if title and kind == "waypoint" and self._waypoint_vocabulary is not None:
                     title = self._waypoint_vocabulary.match(title) or title
-        return MapHoverResult(*measurement[:9], title, objective, expiry, frame_id)
+        return MapHoverResult(*result_measurement[:9], title, objective, expiry, frame_id, kind_source)

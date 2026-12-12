@@ -33,6 +33,9 @@ class Survival:
     def clear_expected_absence(self):
         self.expected_absence_until = None
 
+    def clear_left_world(self):
+        self.terminal = None
+
 
 class Child:
     def __init__(self, stage, outcome, favors=None, waypoint_active=False):
@@ -197,12 +200,31 @@ def test_select_failure_cap_still_closes_map():
     assert rig.loop.outcome == "max_consecutive_failures"
 
 
-def test_waypoint_failure_returns_to_town():
+def test_waypoint_failure_closes_and_waits():
     rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
                "SELECT": [("dialog_not_seen", None, True)]})
+    rig.updaters["map"].mode = "MAP"
     rig.until(lambda: rig.loop.failures == 1)
-    assert rig.loop.stage == "TOWN"
-    assert not rig.loop._close_pending
+    assert rig.loop.stage == "SELECT" and rig.loop._close_pending
+    event = json.loads(rig.log.getvalue().splitlines()[-1])
+    assert event["waypoint"]["travel_title"] == "Town"
+    assert rig.tick().payload["button_2"] == 1
+    started = rig.loop._waiting_since
+    rig.tick(timestamp=started + 30)
+    assert rig.loop.stage == "FAVORS"
+
+
+def test_town_closes_map_before_child():
+    rig = Rig({"TOWN": [("in_town",)]})
+    rig.updaters["town"].mode = "MAP"
+    assert rig.tick().payload["button_2"] == 1
+    assert not rig.children["TOWN"][0].frames
+    rig.updaters["town"].mode = "IN_WORLD"
+    rig.tick()
+    rig.tick()
+    assert not rig.children["TOWN"][0].frames
+    rig.tick()
+    assert rig.children["TOWN"][0].frames == [3]
 
 
 def test_town_failure_retries_once():
@@ -242,11 +264,42 @@ def test_death_stops(stage):
     assert rig.loop.outcome == "character_dead"
 
 
-def test_left_world_in_travel():
+def test_left_world_in_travel_waits_for_return():
     rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
                "SELECT": [("ready_to_travel",)], "TRAVEL": [("left_world",)]})
-    rig.until(lambda: rig.loop.outcome is not None)
+    rig.until(lambda: rig.loop._world_wait_started is not None)
+    rig.survival.terminal = "left_world"
+    rig.until(lambda: rig.loop.stage == "TOWN")
+    assert rig.loop.failures == 1 and rig.loop.outcome is None
+
+
+def test_left_world_timeout_stops():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("ready_to_travel",)], "TRAVEL": [("arrived",)]})
+    rig.until(lambda: rig.loop.stage == "CLEAR")
+    rig.updaters["field"].mode = "UNKNOWN"
+    rig.survival.terminal = "left_world"
+    rig.tick()
+    rig.tick(timestamp=rig.loop._world_wait_started + 30)
     assert rig.loop.outcome == "left_world"
+
+
+def test_death_during_world_wait_stops():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("walk",)], "TRAVEL": [("arrived",)]})
+    rig.until(lambda: rig.loop.stage == "CLEAR")
+    rig.survival.terminal = "left_world"
+    assert rig.tick().payload == NEUTRAL
+    rig.updaters["field"].mode = "DEATH"
+    rig.tick()
+    assert rig.loop.outcome == "character_dead"
+
+
+def test_whisper_complete_in_travel_counts_cycle():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("walk",)], "TRAVEL": [("whisper_complete",)]})
+    rig.until(lambda: rig.loop.outcome is not None)
+    assert rig.loop.outcome == "max_cycles" and rig.loop.cycles_completed == 1
 
 
 def test_wall_timeout_uses_frame_timestamps():

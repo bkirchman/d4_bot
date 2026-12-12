@@ -43,6 +43,20 @@ def _make_monitor(*, budget: int = BUDGET) -> StuckMonitor:
     )
 
 
+def test_timed_window_skips_stale_reads_and_reset_clears_budget() -> None:
+    config = {**_make_config(budget=1), "stuck_window_seconds": 1.5}
+    monitor = StuckMonitor(3, config, recovery_reverse_ticks=30,
+                           recovery_interact_press_count=6, recovery_interact_press_interval_ticks=5)
+    assert monitor.update(_state(frame_id=0, raw_moving=False), pre_effect_elapsed=False) is None
+    assert monitor.update(_state(frame_id=60, raw_moving=False)) is None
+    assert monitor.update(_state(frame_id=149, raw_moving=False)) is None
+    directive = monitor.update(_state(frame_id=150, raw_moving=False))
+    assert directive is not None and directive.terminal_status == "stuck_unrecoverable"
+    monitor.reset()
+    assert monitor.stuck_event_count == 0
+    assert monitor.update(_state(frame_id=151, raw_moving=False)) is None
+
+
 def _state(*, frame_id: int, raw_moving: bool, nav: bool = True) -> GameState:
     nav_arrows = []
     nav_frame_id = None

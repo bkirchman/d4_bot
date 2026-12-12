@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,6 +60,15 @@ def test_completion_while_fighting() -> None:
     for i in range(1, 4):
         _tick(processor, _state(i, i / 60, enemy=True, whisper=True, read_id=i))
     assert processor.terminal_status == "whisper_complete"
+
+
+def test_clear_outcome_written_to_log() -> None:
+    rig = Rig()
+    stream = io.StringIO()
+    processor = ClearProcessor(None, rig.travel, CONFIG, log_stream=stream)
+    for i in range(3):
+        _tick(processor, _state(i, i / 60, whisper=True, read_id=i))
+    assert json.loads(stream.getvalue())["outcome"] == "whisper_complete"
 
 
 def test_no_targets_waits_from_navigate_entry_and_red_read() -> None:

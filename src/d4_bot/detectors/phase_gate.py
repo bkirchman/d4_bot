@@ -8,7 +8,7 @@ class PhaseGate:
     returning their last result, exactly as between cadence frames.
     """
 
-    GATED_DETECTORS = ("map_hover", "map_icons", "screen_mode", "teleport_dialog")
+    GATED_DETECTORS = ("map_hover", "map_icons", "map_legend", "screen_mode", "teleport_dialog")
 
     def __init__(self) -> None:
         self.active = True

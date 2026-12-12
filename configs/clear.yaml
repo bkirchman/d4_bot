@@ -3,12 +3,16 @@ clear:
   pursue_stop_radius_px: 30 # PLACEHOLDER: stop steering inside this; must stay below minimap_enemy_dots radius_px (40) so combat takes over
   stall_exclusion_seconds: 60.0 # PLACEHOLDER: how long a stalled cluster's bearing is ignored
   stall_exclusion_degrees: 45.0 # PLACEHOLDER: half-angle of the ignored cone, minimap bearing (dx, dy, y down)
+  max_wall_exclusions: 8
+  navigation_overrides:
+    recovery_reapproach_offsets_degrees: [60, -60, 120, -120]
+    stuck_window_seconds: 1.5
   silenced_confirm_reads: 3 # distinct whisper_silenced detector frames in a row reading True (popup visible ~80 reads)
   record_output_dir: frames/clear_run
   travel: # same keys and meaning as configs/travel.yaml, tuned separately for CLEAR
     min_navigate_dwell_ticks: 12 # PLACEHOLDER: must be >= latency_frames
     reengage_cooldown_ticks: 60 # PLACEHOLDER: must be >= latency_frames
-    travel_timeout_seconds: 900.0 # PLACEHOLDER: whole-run limit -> travel_timeout (W2 whisper took ~135 s)
+    travel_timeout_seconds: 300.0 # whole-run limit -> travel_timeout
     max_combat_timeouts: 3 # PLACEHOLDER
     history_capacity: 64
     record_output_dir: frames/clear_run

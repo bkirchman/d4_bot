@@ -57,6 +57,12 @@ def validate_steering_config(
             raise ValueError("navigation config recovery_interact_press_interval_ticks must be a positive integer")
         if offset <= 0.0 or offset >= 90.0:
             raise ValueError("navigation config recovery_reapproach_offset_degrees must be greater than 0 and less than 90")
+        offsets = config.get("recovery_reapproach_offsets_degrees")
+        if offsets is not None and (not isinstance(offsets, list) or not offsets or any(
+            isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 < abs(v) < 180
+            for v in offsets
+        )):
+            raise ValueError("navigation config recovery_reapproach_offsets_degrees must contain nonzero angles below 180")
         if ticks <= 0:
             raise ValueError("navigation config recovery_reapproach_ticks must be a positive integer")
         if (count - 1) * interval > reverse:
@@ -109,6 +115,7 @@ class ActiveRecoveryRung:
     reapproach_left: bool
     press_schedule_ticks: tuple[int, ...]
     emitted_press_offsets: set[int] = field(default_factory=set)
+    reapproach_offset_degrees: float | None = None
 
 
 class SteeringDriver:
@@ -118,6 +125,8 @@ class SteeringDriver:
     ) -> None:
         self._latency_frames = latency_frames
         self._stuck_monitor = stuck_monitor
+        self._timed_stuck = config.get("stuck_window_seconds") is not None
+        self._last_input_frame_id: int | None = None
         self._steering_command_name = str(config["steering_command"])
         self._steering_command_factory = commands.get(self._steering_command_name)
         self._press_b_command_factory = commands.get("press_b")
@@ -127,6 +136,8 @@ class SteeringDriver:
         self._recovery_reverse_ticks = int(config["recovery_reverse_ticks"])
         self._recovery_reapproach_ticks = int(config["recovery_reapproach_ticks"])
         self._recovery_reapproach_offset_degrees = float(config["recovery_reapproach_offset_degrees"])
+        self._reapproach_offsets = config.get("recovery_reapproach_offsets_degrees")
+        self._reapproach_index = 0
         self.last_significant_change_frame_id: int | None = None
         self.last_burst_frame_id: int | None = None
         self.last_emission_attempt_frame_id: int | None = None
@@ -208,6 +219,7 @@ class SteeringDriver:
         )
         action = Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
         self.last_burst_frame_id = frame.frame_id
+        self._last_input_frame_id = frame.frame_id
         self.last_emission_sig_change = sig_change
         self.last_emission_stale_reuse = stale_reuse
         self.last_skip_emission_frame_id = None
@@ -224,11 +236,14 @@ class SteeringDriver:
         if self.active_recovery is not None:
             action, finished = self._tick_active_recovery(frame)
             return action, None, False, finished
+        pre_effect_elapsed = not self.in_pre_effect_window(frame.frame_id)
+        if self._timed_stuck and self._last_input_frame_id is not None:
+            pre_effect_elapsed = pre_effect_elapsed and frame.frame_id >= self._last_input_frame_id + self._latency_frames
         if guide_visible is None:
-            directive = self._stuck_monitor.update(state, pre_effect_elapsed=not self.in_pre_effect_window(frame.frame_id))
+            directive = self._stuck_monitor.update(state, pre_effect_elapsed=pre_effect_elapsed)
         else:
             directive = self._stuck_monitor.update(
-                state, pre_effect_elapsed=not self.in_pre_effect_window(frame.frame_id), guide_visible=guide_visible,
+                state, pre_effect_elapsed=pre_effect_elapsed, guide_visible=guide_visible,
             )
         if directive is None:
             return None, None, False, False
@@ -257,10 +272,14 @@ class SteeringDriver:
         if directive.rung == 3:
             reapproach_left = self.reapproach_left_next
             self.reapproach_left_next = not self.reapproach_left_next
-            return ActiveRecoveryRung(
+            execution = ActiveRecoveryRung(
                 directive, frame.frame_id, self._recovery_reverse_ticks + self._recovery_reapproach_ticks,
                 bearing, reapproach_left, (),
             )
+            if self._reapproach_offsets is not None:
+                execution.reapproach_offset_degrees = self._reapproach_offsets[self._reapproach_index % len(self._reapproach_offsets)]
+                self._reapproach_index += 1
+            return execution
         return None
 
     def _tick_active_recovery(self, frame: StampedFrame) -> tuple[Action | None, bool]:
@@ -286,7 +305,9 @@ class SteeringDriver:
         if active.directive.rung == 3:
             if elapsed_ticks < self._recovery_reverse_ticks:
                 return SteeringVector(x=-active.base_bearing.x, y=-active.base_bearing.y)
-            signed_offset = self._recovery_reapproach_offset_degrees if active.reapproach_left else -self._recovery_reapproach_offset_degrees
+            signed_offset = active.reapproach_offset_degrees
+            if signed_offset is None:
+                signed_offset = self._recovery_reapproach_offset_degrees if active.reapproach_left else -self._recovery_reapproach_offset_degrees
             return _rotate_vector(active.base_bearing, signed_offset)
         return None
 
@@ -308,6 +329,7 @@ class SteeringDriver:
             payload.update(dict(self._press_b_command_factory()))
         if not payload:
             return None
+        self._last_input_frame_id = frame.frame_id
         return Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
 
 

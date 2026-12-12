@@ -30,9 +30,11 @@ from .bar_fill import BarFillDetector
 from .reward_dialog import RewardDialogDetector
 from .teleport_dialog import TeleportDialogDetector
 from .interact_label import InteractLabelDetector
+from .interact_prompt import InteractPromptDetector
 from .map_hover import MapHoverDetector
 from .map_icons import MapIconsDetector
 from .map_pan import MapPanDetector
+from .map_legend import MapLegendDetector
 from .phase_gate import PhaseGate
 
 if TYPE_CHECKING:
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "map_hover", "map_icons", "map_pan",
+    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "interact_prompt", "map_hover", "map_icons", "map_pan", "map_legend",
 )
 
 
@@ -58,7 +60,7 @@ def build_detectors(
 ) -> dict[str, object]:
     """Build configured detectors.
 
-    ``phase_gate`` (opt-in, map-pan only) pauses map_hover, map_icons, teleport_dialog and screen_mode
+    ``phase_gate`` (opt-in, map-pan only) pauses map_hover, map_icons, map_legend, teleport_dialog and screen_mode
     while inactive; map_pan odometry and its internal detectors are never gated.
     """
     detector_path = Path(detector_dir)
@@ -68,7 +70,7 @@ def build_detectors(
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
         # Map detectors are reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "teleport_dialog")]
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog", "interact_prompt")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -125,10 +127,21 @@ def build_detectors(
             detectors[detector_name] = InteractLabelDetector(cfg, rois, config_dir.parent)
             continue
 
+        if detector_type == "interact_prompt":
+            detectors[detector_name] = InteractPromptDetector(cfg, rois, config_dir.parent)
+            continue
+
         if detector_type == "map_hover":
             detectors[detector_name] = MapHoverDetector(
                 cfg, rois, config_dir.parent, text_engine=text_engine, season=season, gate=phase_gate,
             )
+            continue
+
+        if detector_type == "map_legend":
+            roi = _resolve_roi(cfg, rois, cfg_path)
+            if roi is None or text_engine is None:
+                raise ValueError("map_legend requires an ROI and text engine")
+            detectors[detector_name] = MapLegendDetector(roi, text_engine, cfg["cadence"], phase_gate)
             continue
 
         if detector_type == "map_icons":

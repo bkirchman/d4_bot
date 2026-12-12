@@ -24,6 +24,7 @@ def test_defaults_and_season_layer(tmp_path):
     ("max_visits", 0), ("field_agree_reads", True),
     ("min_expiry_minutes", float("nan")), ("read_timeout_seconds", 0),
     ("select_command", ""),
+    ("pin_confirm_seconds", 0), ("walk_radius_px", float("inf")),
 ])
 def test_invalid_config(field, value):
     config = load_whisper_select_config(ROOT / "configs", "s14")

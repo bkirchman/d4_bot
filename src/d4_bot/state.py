@@ -10,9 +10,11 @@ from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
 from d4_bot.detectors.teleport_dialog import TeleportDialogResult
 from d4_bot.detectors.interact_label import InteractLabelResult
+from d4_bot.detectors.interact_prompt import InteractPromptResult
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import MapIconsDetector, MapIconsResult
 from d4_bot.detectors.map_pan import MapPanResult
+from d4_bot.detectors.map_legend import MapLegendResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
@@ -70,8 +72,10 @@ class GameState:
     map_icons_frame_id: int | None = None
     map_pan: MapPanResult | None = None
     map_pan_frame_id: int | None = None
+    map_legend: MapLegendResult | None = None
     interact_label: InteractLabelResult | None = None
     interact_label_frame_id: int | None = None
+    interact_prompt: InteractPromptResult | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -305,10 +309,21 @@ class GameStateUpdater:
             raise TypeError("Detector 'map_pan' must return MapPanResult or None")
         map_pan_frame_id = map_pan.frame_id if map_pan is not None else None
 
+        map_legend = detector_results.get("map_legend")
+        if map_legend is not None and not isinstance(map_legend, MapLegendResult):
+            raise TypeError("Detector 'map_legend' must return MapLegendResult or None")
+        if screen_mode != "MAP":
+            map_legend = None
+
         interact_label = detector_results.get("interact_label")
         if interact_label is not None and not isinstance(interact_label, InteractLabelResult):
             raise TypeError("Detector 'interact_label' must return InteractLabelResult or None")
         interact_label_frame_id = interact_label.frame_id if interact_label is not None else None
+        interact_prompt = detector_results.get("interact_prompt")
+        if interact_prompt is not None and not isinstance(interact_prompt, InteractPromptResult):
+            raise TypeError("Detector 'interact_prompt' must return InteractPromptResult or None")
+        if screen_mode != "IN_WORLD":
+            interact_prompt = None
 
         if (
             health_fill_frame_id is None
@@ -380,6 +395,8 @@ class GameStateUpdater:
             map_icons_frame_id=map_icons_frame_id,
             map_pan=map_pan,
             map_pan_frame_id=map_pan_frame_id,
+            map_legend=map_legend,
             interact_label=interact_label,
             interact_label_frame_id=interact_label_frame_id,
+            interact_prompt=interact_prompt,
         )

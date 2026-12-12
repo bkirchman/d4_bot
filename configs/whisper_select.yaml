@@ -7,6 +7,8 @@ whisper_select:
   read_timeout_seconds: 5.0
   field_agree_reads: 2
   select_command: press_a
+  pin_confirm_seconds: 2.0
+  walk_radius_px: 150
 
 waypoint_teleport:
   card_timeout_seconds: 5.0

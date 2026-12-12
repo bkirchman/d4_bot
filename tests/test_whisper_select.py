@@ -7,6 +7,7 @@ import pytest
 
 from framework.interfaces import StampedFrame
 from d4_bot.detectors.map_hover import MapHoverResult
+from d4_bot.detectors.map_legend import MapLegendResult
 from d4_bot.detectors.map_icons import Candidate, MapIconsResult
 from d4_bot.detectors.phase_gate import PhaseGate
 from d4_bot.processors import whisper_select as module
@@ -38,11 +39,12 @@ def hover(i, title="Cull the Fallen", objective="Slay Fallen: 0/100",
                           title, objective, expiry, i)
 
 
-def step(skill, i, *, h=None, icons=(), timestamp=None, screen="MAP"):
+def step(skill, i, *, h=None, icons=(), timestamp=None, screen="MAP", pin="pinned", pin_id=None):
     timestamp = i / 10 if timestamp is None else timestamp
     frame = StampedFrame(i, timestamp, None)
     state = GameState(i, timestamp, False, i, screen_mode=screen, screen_mode_frame_id=i,
                       map_hover=h, map_hover_frame_id=h.frame_id if h else None,
+                      map_legend=MapLegendResult(pin, i if pin_id is None else pin_id),
                       map_icons=MapIconsResult(tuple(icons), i), map_icons_frame_id=i)
     return skill.step(frame, state, {"capture": SimpleNamespace(fps=30)})
 
@@ -147,6 +149,7 @@ def test_failed_visit_is_rejected_then_next_selected(monkeypatch, sim, config):
     step(skill, 3, h=hover(3))
     step(skill, 4, h=hover(4))
     step(skill, 4 + sim.lag + sim.config.loop_margin_frames)
+    step(skill, 5 + sim.lag + sim.config.loop_margin_frames)
     assert skill.outcome == "selected"
     event = next(e for e in skill.logs if e["event"] == "visit_failed")
     assert event["child_outcome"] == "wrong_card" and event["reject_count"] == 1
@@ -354,6 +357,7 @@ def test_unrescued_near_level_record_and_selection_order(monkeypatch, sim, confi
     assert skill.record["zoom_level_taps"] == 2 and skill.record["rescued"] is False
     assert step(skill, 3, h=hover(3)).payload["button_1"] == 1
     assert step(skill, 3 + sim.lag + sim.config.loop_margin_frames) is None
+    step(skill, 4 + sim.lag + sim.config.loop_margin_frames)
     assert skill.outcome == "selected"
 
 
@@ -448,14 +452,87 @@ def test_verify_waits_for_capture_without_reading_changed_card(sim, config):
         assert skill.state == WhisperSelectState.VERIFY
         assert skill.outcome is None
     assert skill._presses == 1
-    assert step(skill, gate, h=hover(gate, title="Ritual: Atanos"), screen="IN_WORLD") is None
+    assert step(skill, gate, h=hover(gate, title="Ritual: Atanos")) is None
+    assert step(skill, gate + 1) is None
     assert skill.outcome == "selected"
+    assert skill.record["pinned_by"] == "auto"
     assert skill._last_hover is old_hover
     assert skill.phase_gate.active
     assert [entry["presses"] for entry in skill.logs if entry["event"] == "select_done"] == [1]
     for i in range(gate + 1, gate + 5):
         assert step(skill, i, h=hover(i, title="Ritual: Atanos")) is None
     assert skill._presses == 1
+
+
+def test_pin_guard_presses_x_once_and_confirms(sim, config):
+    skill = ready_select(sim, config)
+    assert step(skill, 6).payload["button_1"] == 1
+    gate = skill._fresh_from
+    assert step(skill, gate, pin="unpinned") is None
+    assert step(skill, gate + 1, pin="unpinned", pin_id=gate) is None
+    assert step(skill, gate + 2, pin="unpinned").payload["button_0"] == 1
+    fresh = skill._fresh_from
+    assert step(skill, fresh, pin="pinned") is None
+    assert step(skill, fresh + 1, pin="pinned") is None
+    assert skill.outcome == "selected"
+    assert skill.record["pinned_by"] == "x"
+
+
+def test_pin_guard_timeout_never_presses_x_twice(sim, config):
+    skill = ready_select(sim, config)
+    step(skill, 6)
+    gate = skill._fresh_from
+    step(skill, gate, pin="unpinned")
+    assert step(skill, gate + 1, pin="unpinned").payload["button_0"] == 1
+    fresh = skill._fresh_from
+    step(skill, fresh, pin="unpinned")
+    step(skill, fresh + 1, pin="unpinned")
+    step(skill, fresh + 30, pin="unpinned")
+    assert skill.outcome == "pin_not_confirmed"
+    assert skill._pin_presses == 1
+
+
+def test_walk_decision_uses_far_distances(sim, config):
+    skill = ready_select(sim, config)
+    center = sim.config.reticle_center
+    skill._start_read(StampedFrame(0, 0, None))
+    skill._fresh_from = 4
+    skill._last_icons = None
+    skill._on_target_far = tuple(center)
+    skill.player_far = (center[0] + 100, center[1])
+    icons = (icon("waypoint", center[0] + 300, center[1]),)
+    step(skill, 4, h=hover(4), icons=icons)
+    step(skill, 5, h=hover(5), icons=icons)
+    assert skill.record["travel_mode"] == "walk"
+    assert skill.record["d_player"] == 100
+    assert skill.record["d_travel"] == 300
+
+
+def test_teleport_decision_when_waypoint_closer(sim, config):
+    skill = ready_select(sim, config)
+    center = sim.config.reticle_center
+    skill._start_read(StampedFrame(0, 0, None))
+    skill._fresh_from = 4
+    skill._last_icons = None
+    skill._on_target_far = tuple(center)
+    skill.player_far = (center[0] + 400, center[1])
+    icons = (icon("waypoint", center[0] + 100, center[1]),)
+    step(skill, 4, h=hover(4), icons=icons)
+    step(skill, 5, h=hover(5), icons=icons)
+    assert skill.record["travel_mode"] == "teleport"
+
+
+def test_walk_when_no_travel_points_are_visible(sim, config):
+    skill = ready_select(sim, config)
+    center = sim.config.reticle_center
+    skill._start_read(StampedFrame(0, 0, None))
+    skill._fresh_from = 4
+    skill._last_icons = None
+    skill.player_far = (center[0] + 400, center[1])
+    step(skill, 4, h=hover(4))
+    step(skill, 5, h=hover(5))
+    assert skill.record["travel_mode"] == "walk"
+    assert skill.record["d_travel"] is None
 
 
 def test_real_pan_child_simulation(config):

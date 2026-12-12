@@ -14,7 +14,7 @@ from d4_bot.detectors.map_icons import MapIconsDetector
 from d4_bot.health import load_health_config
 from d4_bot.state import GameStateUpdater
 from framework.contrib.detection import ScreenModeResult
-from framework.contrib.text import TextEngine
+from framework.contrib.text import EasyOcrEngine, TextEngine
 from framework.interfaces import StampedFrame
 
 
@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "configs"
 FRAMES = ROOT / "frames" / "wl_w1_map_pan_whisper" / "frames"
 CITY_FRAMES = ROOT / "frames" / "wl_w1c_city_card" / "frames"
+LOOP04_FRAMES = ROOT / "frames" / "loop_04" / "frames"
+LOOP05_FRAMES = ROOT / "frames" / "loop_05" / "frames"
 
 
 def recorded(number: int, folder: Path = FRAMES) -> np.ndarray:
@@ -167,6 +169,133 @@ def test_known_kind_keeps_priority_over_other() -> None:
     assert result.card_kind == "whisper"
     result = measure(recorded(483, CITY_FRAMES))
     assert result.card_kind == "waypoint"
+
+
+@pytest.fixture(scope="module")
+def real_text_engine() -> TextEngine:
+    engine = EasyOcrEngine(gpu=False)
+    engine.warmup()
+    return engine
+
+
+@pytest.mark.parametrize(("number", "title"), [
+    (1060, "Cull Cultists"),
+    (2780, "Cull Lycander Wildlife"),
+])
+def test_flame_whisper_card_and_title(number: int, title: str, real_text_engine: TextEngine) -> None:
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 1}
+    d = detector(config, text_engine=real_text_engine, season="s14")
+    image = recorded(number, LOOP04_FRAMES)
+    header, position = d._match(image, d.whisper, d.whisper.roi)
+    assert header >= d.whisper.threshold
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None and result.card_kind == "whisper"
+    assert result.title == title
+    assert result.card_rect is not None and result.header_x == position[0]
+
+
+@pytest.mark.parametrize("number", [1050, 1650, 1995, 2250])
+def test_loop05_cull_regions(number: int, real_text_engine: TextEngine) -> None:
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 1}
+    d = detector(config, text_engine=real_text_engine, season="s14")
+    assert d._text_reader is not None
+    clock = iter(float(i) for i in range(100))
+    d._text_reader._clock = lambda: next(clock)
+    result = d.update(StampedFrame(0, 0, recorded(number, LOOP05_FRAMES)))
+    assert result is not None and result.card_kind == "whisper"
+    assert result.title and result.title.startswith("Cull ")
+    assert result.objective and "Slay" in result.objective
+    assert result.expiry and "Whisper" in result.expiry
+
+
+def test_non_cull_whisper_keeps_visual_kind(real_text_engine: TextEngine) -> None:
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 1}
+    d = detector(config, text_engine=real_text_engine, season="s14")
+    image = recorded(898, ROOT / "frames" / "loop_01" / "frames")
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None and result.card_kind == "whisper" and result.kind_source == "visual"
+    assert result.title and "Scavenger" in result.title
+
+
+def test_title_proof_promotes_other_and_reads_whisper_regions() -> None:
+    class Engine:
+        def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
+            return {40: "  cUlL  X", 75: "Slay X: 0/10", 35: "Whisper expires in 10 Minutes"}[image.shape[0]], 1.0
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 1}
+    d = detector(config, text_engine=Engine(), season="s14")
+    assert d._text_reader is not None
+    clock = iter(float(i) for i in range(100))
+    d._text_reader._clock = lambda: next(clock)
+    image = recorded(513, PAN03_FRAMES)
+    rect, _ = d._find_other(image)
+    assert rect is not None
+    x, y, _, _ = rect
+    image[y + 270:y + 280, x + 50:x + 100] = (0, 130, 230)
+    result = d.update(StampedFrame(0, 0, image))
+    assert result is not None and result.card_kind == "whisper" and result.kind_source == "title"
+    assert result.title == "  cUlL  X" and result.objective == "Slay X: 0/10"
+    assert result.expiry == "Whisper expires in 10 Minutes"
+
+
+def test_title_proof_survives_title_cache_and_rate_limit() -> None:
+    class Engine:
+        def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
+            return "Cull X", 1.0
+    config = settings()
+    config["text"] = {"enabled": True, "cadence": 3}
+    d = detector(config, text_engine=Engine(), season="s14")
+    assert d._text_reader is not None
+    time = [0.0]
+    d._text_reader._clock = lambda: time[0]
+    image = recorded(513, PAN03_FRAMES)
+    for frame_id in (0, 3, 6, 9):
+        time[0] = frame_id / 10
+        result = d.update(StampedFrame(frame_id, time[0], image))
+        assert result is not None and result.kind_source == "title"
+
+
+@pytest.mark.parametrize("value", [None, [], [""], [3], "Cull"])
+def test_invalid_whisper_title_prefixes(value: object) -> None:
+    config = settings()
+    config["whisper_title_prefixes"] = value
+    with pytest.raises(ValueError, match="whisper_title_prefixes"):
+        detector(config)
+
+
+def test_cinder_corner_is_recorded_crop() -> None:
+    spec = settings()["corner_cinder"]
+    x, y, w, h = spec["crop"]
+    template = cv2.imread(str(ROOT / spec["template"]))
+    assert np.array_equal(template, recorded(1060, LOOP04_FRAMES)[y:y + h, x:x + w])
+
+
+def test_flame_header_action_and_corner_without_panel_are_absent() -> None:
+    source = recorded(1060, LOOP04_FRAMES)
+    image = np.zeros_like(source)
+    for x, y, w, h in ((1110, 90, 90, 25), (971, 494, 27, 27), (978, 602, 25, 35)):
+        image[y:y + h, x:x + w] = source[y:y + h, x:x + w]
+    assert measure(image).card_kind is None
+
+
+@pytest.mark.parametrize(("folder", "number"), [
+    ("loop_02", 1501), ("loop_02", 2581),
+    ("loop_04", 2821), ("loop_04", 2881),
+])
+def test_flame_corner_with_varying_background(folder: str, number: int) -> None:
+    image = recorded(number, ROOT / "frames" / folder / "frames")
+    assert measure(image).card_kind == "whisper"
+
+
+@pytest.mark.parametrize(("folder", "number", "not_kind"), [
+    (CITY_FRAMES, 483, "whisper"),
+    (ROOT / "frames" / "loop_01" / "frames", 830, "whisper"),
+])
+def test_nonwhisper_cards_do_not_become_whispers(folder: Path, number: int, not_kind: str) -> None:
+    assert measure(recorded(number, folder)).card_kind != not_kind
 
 
 def test_synthetic_dark_panel_is_other_and_flat_map_is_not() -> None:
@@ -365,6 +494,7 @@ def test_uniform_bright_background_is_not_a_reticle(brightness: int) -> None:
     ("whisper", "roi", "missing"), ("whisper", "crop", [0, 0, 0, 1]),
     ("waypoint", "template", "missing.png"), ("reticle", "scales", [0]),
     ("waypoint_tall", "roi", "missing"), ("waypoint_tall", "template", "missing.png"),
+    ("corner_cinder", "template", "missing.png"), ("corner_cinder", "threshold", float("nan")),
     ("action", "threshold", float("nan")), ("text", "enabled", "yes"),
     ("text", "cadence", 0),
     ("other", "search", [0, 0, 0, 10]), ("other", "width_min", 600), ("other", "edge_min", 0),

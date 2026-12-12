@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping
+import json
+from typing import Any, Mapping, TextIO
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
@@ -17,6 +18,8 @@ class PursueMode:
         self, commands: CommandRegistry, latency_frames: int, navigation_config: dict[str, Any],
         pursue_stop_radius_px: int, *, stall_exclusion_seconds: float | None = None,
         stall_exclusion_degrees: float | None = None,
+        max_wall_exclusions: int | None = None,
+        log_stream: TextIO | None = None,
     ) -> None:
         if latency_frames < 0:
             raise ValueError("latency_frames must be non-negative")
@@ -44,6 +47,11 @@ class PursueMode:
         self._stop_radius = pursue_stop_radius_px
         self._stall_exclusion_seconds = stall_exclusion_seconds
         self._stall_exclusion_degrees = stall_exclusion_degrees
+        if max_wall_exclusions is not None and (type(max_wall_exclusions) is not int or max_wall_exclusions < 0):
+            raise ValueError("max_wall_exclusions must be a non-negative integer")
+        self.max_wall_exclusions = max_wall_exclusions
+        self.wall_exclusions = 0
+        self.log_stream = log_stream
         self._excluded_bearing: float | None = None
         self._exclusion_until: float | None = None
         self._pursuit_exclusions = 0
@@ -85,6 +93,12 @@ class PursueMode:
         self._excluded_bearing = math.atan2(bearing[1], bearing[0])
         self._exclusion_until = timestamp + self._stall_exclusion_seconds
         self._pursuit_exclusions += 1
+        self._log("stall_exclusion", timestamp=timestamp, bearing=bearing, wall_exclusions=self.wall_exclusions)
+
+    def _log(self, event: str, **values: Any) -> None:
+        if self.log_stream is not None:
+            self.log_stream.write(json.dumps({"event": event, **values}, allow_nan=False) + "\n")
+            self.log_stream.flush()
 
     def _exclusion_active(self, timestamp: float) -> bool:
         return self._exclusion_until is not None and timestamp < self._exclusion_until
@@ -158,11 +172,36 @@ class PursueMode:
             self._stuck_monitor.reset_window()
             return None
         if self._driver.active_recovery is not None or self.pursuing:
-            action, terminal, _, _ = self._driver.tick_recovery(
+            action, terminal, started, _ = self._driver.tick_recovery(
                 frame, state, lambda: steering or self._driver.previous_burst_direction,
                 guide_visible=self.pursuing,
             )
+            if started:
+                active = self._driver.active_recovery
+                offset = None
+                if active is not None and active.directive.rung == 3:
+                    offset = active.reapproach_offset_degrees
+                    if offset is None:
+                        offset = (self._driver._recovery_reapproach_offset_degrees if active.reapproach_left
+                                  else -self._driver._recovery_reapproach_offset_degrees)
+                self._log("stuck_event", frame_id=frame.frame_id,
+                          bearing=(cluster.dx, cluster.dy) if cluster is not None else None,
+                          rung=active.directive.rung if active else None, offset=offset,
+                          wall_exclusions=self.wall_exclusions)
             if terminal is not None:
+                bearing = ((cluster.dx, cluster.dy) if cluster is not None else
+                           self.last_bearing[:2] if self.last_bearing is not None else None)
+                self._log("stuck_event", frame_id=frame.frame_id,
+                          bearing=bearing,
+                          rung=4, offset=None, wall_exclusions=self.wall_exclusions)
+                if (terminal == "stuck_unrecoverable" and self.max_wall_exclusions is not None
+                        and self.wall_exclusions < self.max_wall_exclusions and bearing is not None):
+                    self.wall_exclusions += 1
+                    self.note_stall(bearing, frame.timestamp)
+                    self._stuck_monitor.reset()
+                    self._driver.reset_transient()
+                    self.pursuing = False
+                    return None
                 self._terminal_status = terminal
             if action is not None or self.is_terminal or self._driver.active_recovery is not None:
                 return action

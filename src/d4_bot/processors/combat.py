@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import logging
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
@@ -280,6 +281,13 @@ class CombatProcessor(FrameProcessor):
             for index, rotation in enumerate(self._loadout.rotation):
                 last = self._rotation_last_sent[index]
                 if last is not None and frame.timestamp < last + rotation.every_seconds:
+                    continue
+                prompt = state.interact_prompt
+                if (prompt is not None and prompt.present
+                        and 0 <= frame.frame_id - prompt.frame_id <= self._latency_frames + self._config.kill_verify_extra_ticks
+                        and self._commands.get(rotation.command)().get("button_1") == 1):
+                    logging.getLogger(__name__).info("rotation_skipped_interact frame_id=%s command=%s score=%s",
+                                                     frame.frame_id, rotation.command, prompt.score)
                     continue
                 if rotation.min_health_fraction is not None and (
                     state.health_status not in ("LOW", "OK")

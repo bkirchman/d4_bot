@@ -21,6 +21,9 @@ class WhisperToWaypoint:
         self.waypoint_active = False
         self.outcome: str | None = None
         self.last_press_kind: str | None = None
+        self._walk = False
+        self._walk_fresh_from: int | None = None
+        self._walk_started = 0.0
 
     @property
     def record(self) -> dict[str, Any]:
@@ -31,6 +34,22 @@ class WhisperToWaypoint:
         if self.outcome is not None:
             return None
         if self.waypoint_active:
+            if self._walk:
+                if self._walk_fresh_from is None:
+                    self._walk_fresh_from = frame.frame_id + self.select.latency_frames + self.select.map_pan_config.loop_margin_frames
+                    self._walk_started = frame.timestamp
+                    self.select.survival.expect_absence_until(frame.timestamp + self.waypoint.town.confirm_timeout_seconds)
+                    self.last_press_kind = "direct_walk_close"
+                    return Action(frame.frame_id, frame.timestamp, dict(self.select.commands.get("press_b")()))
+                if (frame.frame_id >= self._walk_fresh_from and state.screen_mode == "IN_WORLD"
+                        and state.screen_mode_frame_id is not None
+                        and state.screen_mode_frame_id >= self._walk_fresh_from):
+                    self.select.survival.clear_expected_absence()
+                    self.outcome = "walk"
+                elif frame.timestamp - self._walk_started >= self.waypoint.town.confirm_timeout_seconds:
+                    self.select.survival.clear_expected_absence()
+                    self.outcome = "map_close_timeout"
+                return None
             action = self.waypoint.step(frame, state, services)
             self.last_press_kind = self.waypoint.last_press_kind
             self.outcome = self.waypoint.outcome
@@ -38,6 +57,7 @@ class WhisperToWaypoint:
         action = self.select.step(frame, state, services)
         if self.select.outcome == "selected":
             self.waypoint_active = True
+            self._walk = bool(self.select.record and self.select.record.get("travel_mode") == "walk")
             if self.hover is not None:
                 self.hover.text_enabled = False
         elif self.select.outcome is not None:

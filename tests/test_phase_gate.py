@@ -83,4 +83,4 @@ def test_build_detectors_wires_gate_only_into_heavy_detectors() -> None:
     assert gated["teleport_dialog"]._cadenced.gate is gate
     pan = gated["map_pan"]
     assert pan.screen.gate is None and pan.hover._cadenced.gate is None
-    assert set(PhaseGate.GATED_DETECTORS) == {"screen_mode", "map_hover", "map_icons", "teleport_dialog"}
+    assert set(PhaseGate.GATED_DETECTORS) == {"screen_mode", "map_hover", "map_icons", "map_legend", "teleport_dialog"}

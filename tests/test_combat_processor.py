@@ -22,6 +22,7 @@ from d4_bot.combat.config import CombatConfig, load_combat_config
 from d4_bot.combat.loadout import CombatLoadout, PotionSpec, RotationStep, SustainSpec, load_combat_loadout
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors.minimap_enemy_dots import ClusterBearing, MinimapEnemyDotsResult
+from d4_bot.detectors.interact_prompt import InteractPromptResult
 from d4_bot.health import load_health_config
 from d4_bot.processors.combat import CombatProcessor, CombatState
 from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
@@ -777,6 +778,19 @@ def test_rotation_most_overdue_and_one_per_tick() -> None:
     rig.expect(rig.tick(3, timestamp=7, enemy=True), "press_rb")
     rig.expect(rig.tick(4, timestamp=7, enemy=True), "press_a")
     assert rig.processor.counters.rotation_casts == 4
+
+
+def test_prompt_skips_a_but_not_other_rotation(caplog) -> None:
+    loadout = replace(PALADIN, engage=(), sustain=None, melee_reach_px=None,
+                      rotation=(RotationStep("press_a", 5), RotationStep("press_rb", 5)))
+    rig = _rig(loadout=loadout, latency=3)
+    rig.tick(0)
+    state = GameState(1, .1, False, 1, screen_mode="IN_WORLD", enemy_present=True,
+                      enemy_present_frame_id=1, interact_prompt=InteractPromptResult(True, .91, 1))
+    with caplog.at_level("INFO"):
+        action = rig.processor.step(StampedFrame(1, .1, None), state, rig.services)
+    rig.expect(action, "press_rb")
+    assert "rotation_skipped_interact" in caplog.text and "0.91" in caplog.text
 
 
 def test_rotation_restarts_on_next_engagement_not_kill_verify_flicker() -> None:

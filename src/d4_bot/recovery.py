@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import math
 from typing import Any, Mapping
 
 from d4_bot.state import GameState
@@ -100,6 +101,12 @@ class StuckMonitor:
 
         self._latency_frames = latency_frames
         self._stuck_window_ticks = int(_require_config_key(config, "stuck_window_ticks"))
+        seconds = config.get("stuck_window_seconds")
+        if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+                                    or not math.isfinite(seconds) or seconds <= 0):
+            raise ValueError("stuck_window_seconds must be finite and positive")
+        self._stuck_window_seconds = seconds
+        self._timed_motion: deque[tuple[float, bool]] = deque()
         self._stuck_quiet_fraction = float(_require_config_key(config, "stuck_quiet_fraction"))
         self._stuck_event_budget = int(_require_config_key(config, "stuck_event_budget"))
         if self._stuck_window_ticks <= 0:
@@ -131,7 +138,13 @@ class StuckMonitor:
     def reset_window(self) -> None:
         """Discard motion history and restart the ladder, preserving the run's budget and terminal state."""
         self._raw_motion_history.clear()
+        self._timed_motion.clear()
         self._ladder.reset()
+
+    def reset(self) -> None:
+        self.reset_window()
+        self._stuck_event_count = 0
+        self._terminal = False
 
     def update(
         self, state: GameState, *, pre_effect_elapsed: bool = True, guide_visible: bool | None = None,
@@ -139,11 +152,22 @@ class StuckMonitor:
         if self._terminal:
             return self._terminal_directive
 
-        self._raw_motion_history.append(not state.character_moving_raw)
-        if len(self._raw_motion_history) < self._stuck_window_ticks:
-            return None
-
-        quiet_fraction = sum(self._raw_motion_history) / len(self._raw_motion_history)
+        if self._stuck_window_seconds is not None:
+            if not pre_effect_elapsed:
+                return None
+            timestamp = state.timestamp
+            self._timed_motion.append((timestamp, not state.character_moving_raw))
+            cutoff = timestamp - self._stuck_window_seconds
+            while len(self._timed_motion) > 1 and self._timed_motion[1][0] <= cutoff:
+                self._timed_motion.popleft()
+            if self._timed_motion[0][0] > cutoff:
+                return None
+            quiet_fraction = sum(value for _, value in self._timed_motion) / len(self._timed_motion)
+        else:
+            self._raw_motion_history.append(not state.character_moving_raw)
+            if len(self._raw_motion_history) < self._stuck_window_ticks:
+                return None
+            quiet_fraction = sum(self._raw_motion_history) / len(self._raw_motion_history)
         if not pre_effect_elapsed:
             if quiet_fraction < (1.0 - self._stuck_quiet_fraction):
                 self._ladder.reset()
@@ -160,8 +184,10 @@ class StuckMonitor:
             if self._stuck_event_count >= self._stuck_event_budget:
                 self._terminal = True
                 self._raw_motion_history.clear()
+                self._timed_motion.clear()
                 return self._terminal_directive
             self._raw_motion_history.clear()
+            self._timed_motion.clear()
             self._ladder.advance()
             return directive
 

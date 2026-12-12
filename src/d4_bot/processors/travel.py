@@ -8,6 +8,7 @@ from typing import Any, Mapping, Protocol
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.processors.combat import CombatProcessor
+from d4_bot.processors.whisper_completion import WhisperCompletion
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex
 from d4_bot.travel import TravelConfig
@@ -56,6 +57,7 @@ class TravelProcessor(FrameProcessor):
         survival: SurvivalReflex,
         config: TravelConfig,
         latency_frames: int,
+        *, stop_on_whisper_complete: bool = False, silenced_confirm_reads: int = 3,
     ) -> None:
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative int")
@@ -78,6 +80,9 @@ class TravelProcessor(FrameProcessor):
         self._survival = survival
         self._config = config
         self._latency_frames = latency_frames
+        if not isinstance(stop_on_whisper_complete, bool):
+            raise ValueError("stop_on_whisper_complete must be a boolean")
+        self._completion = WhisperCompletion(silenced_confirm_reads) if stop_on_whisper_complete else None
 
         self._mode = TravelMode.STARTING
         self._terminal_status: str | None = None
@@ -192,6 +197,10 @@ class TravelProcessor(FrameProcessor):
         reason = self._survival.check_terminal(frame, state)
         if reason is not None:
             self._terminate(reason)
+            return None
+
+        if self._completion is not None and self._completion.update(state):
+            self._terminate("whisper_complete")
             return None
 
         if state.screen_mode != "IN_WORLD":

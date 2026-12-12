@@ -44,7 +44,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
 
     def detectors(path, rois, overrides, *, include=None, **kwargs):
         calls.append((include, kwargs))
-        names = include or ("whisper_silenced", "minimap_enemy_dots")
+        names = include or ("whisper_silenced", "minimap_enemy_dots", "interact_prompt")
         # Combat detectors are checked by name.
         if include is None:
             names = tuple(names) + tuple(runner.load_combat_config(ROOT / "configs", "s14").detectors)
@@ -58,7 +58,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
 
     class Town:
         outcome = None
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
         def step(self, frame, state, services):
             self.outcome = "in_town"
@@ -91,7 +91,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
 
     class Travel:
         terminal_status = None
-        def __init__(self, *args):
+        def __init__(self, *args, **kwargs):
             pass
         def step(self, frame, state, services):
             self.terminal_status = "arrived"
@@ -123,11 +123,12 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
                                time=lambda: now[0], stdout=stdout)
     assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run"),
                         "--record", "--max-minutes", "20"], deps=deps) == 0
-    assert len(calls) == 5
+    assert len(calls) == 6
     assert calls[0][0] == ("screen_mode", "skill_bar_color")
     assert calls[1][0] == ("screen_mode", "grim_favors")
-    assert "teleport_dialog" in calls[3][0] and calls[3][1]["phase_gate"]
+    assert "teleport_dialog" in calls[3][0] and "map_legend" in calls[3][0] and calls[3][1]["phase_gate"]
     assert calls[4][0] is None
+    assert calls[5][0] == ("interact_prompt",)
     assert output.actions[-1].payload == runner.NEUTRAL
     assert "outcome=max_cycles cycles_completed=1" in stdout.getvalue()
     assert "WARNING: a 20-minute recording is large." in stdout.getvalue()
@@ -146,7 +147,7 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
     combat_detectors = runner.load_combat_config(ROOT / "configs", "s14").detectors
 
     def detectors(path, rois, overrides, *, include=None, **kwargs):
-        names = include or ("whisper_silenced", "minimap_enemy_dots", *combat_detectors)
+        names = include or ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat_detectors)
         return {name: SimpleNamespace(text_enabled=True) for name in names}
 
     class Updater:

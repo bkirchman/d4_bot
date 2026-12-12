@@ -159,6 +159,14 @@ effects. The selection criteria are in
 a new or empty recording directory; `--record` also saves frames.
 Matching cards can be accepted at NEAR zoom within `fine_card_accept_radius_px`
 in `configs\map_pan.yaml`; the waypoint pan returns to FAR before travel.
+When hover OCR is enabled, an otherwise unrecognized card whose title starts
+with a `whisper_title_prefixes` entry in `configs\detectors\map_hover.yaml`
+is treated as a whisper and marked with `kind_source: title`.
+After selection the map legend confirms the pin; if needed, one
+`map_pin_location` X press is followed by confirmation within
+`pin_confirm_seconds`. A missing confirmation stops selection. When the player
+is closer than a travel point or within `walk_radius_px` (FAR-scale pixels),
+the teleport runner closes the map and walks instead.
 
 ## Whisper loop
 
@@ -171,6 +179,13 @@ counting as a failure; other selection failures wait 30 seconds. Each run
 requires a new or empty `--record-dir` and writes transition and selection
 logs there; `--record` also saves frames and can use substantial disk space.
 Ctrl-C stops and neutralizes controller output.
+
+The loop and `run_clear.py` write wall recovery and clear outcomes to
+`clear.jsonl`. CLEAR uses its own navigation overrides and wall-exclusion cap;
+standalone travel keeps the base navigation settings. In the loop, a loading
+screen during travel or clearing waits for a stable world return before going
+to town. While an interaction glyph is present, timed A-button rotation steps
+are skipped.
 
 ## Recurring rituals
 

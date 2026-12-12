@@ -31,6 +31,17 @@ def _state(mode: str = "IN_WORLD", *, low: bool = False) -> GameState:
     )
 
 
+def test_clear_left_world_does_not_clear_death() -> None:
+    reflex = _reflex(left_world=1)
+    reflex.check_terminal(_frame(0), _state("UNKNOWN"))
+    assert reflex.check_terminal(_frame(1), _state("UNKNOWN")) == "left_world"
+    reflex.clear_left_world()
+    assert reflex.check_terminal(_frame(2), _state()) is None
+    assert reflex.check_terminal(_frame(3), _state("DEATH")) == "character_dead"
+    with pytest.raises(ValueError):
+        reflex.clear_left_world()
+
+
 @pytest.mark.parametrize("contents", ["left_world_seconds: 3.0\n", "survival:\n  left_world_seconds: 3.0\n"])
 def test_load_survival_config_valid_file(tmp_path: Path, contents: str) -> None:
     (tmp_path / "survival.yaml").write_text(contents, encoding="utf-8")

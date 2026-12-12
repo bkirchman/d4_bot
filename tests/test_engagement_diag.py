@@ -79,7 +79,7 @@ def run_script(monkeypatch, runner, record_dir: Path, states, *, record=True, ve
             return Action(frame.frame_id, frame.timestamp, {"move_x": 12, "move_duration": 10})
 
     class FakeClear:
-        def __init__(self, updater, travel, config):
+        def __init__(self, updater, travel, config, **kwargs):
             self.travel = travel
             self.is_terminal = False
             self.status = "running"
@@ -99,10 +99,10 @@ def run_script(monkeypatch, runner, record_dir: Path, states, *, record=True, ve
         monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
     detectors = {name: object() for name in (
         "target_bar_presence", "target_bar_fill", "minimap_enemy_dots", "health_globe",
-        "screen_mode", "whisper_silenced",
+        "screen_mode", "whisper_silenced", "interact_prompt",
     )}
     deps = runner.Dependencies(build_capture=lambda path: (Capture(), StampedFrame(-1, 100, image)),
-                               build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output)
+                               build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output)
     args = ["--dry-run", "--skip-opener", "--start-delay", "0", "--season", "s09",
             "--record-dir", str(record_dir)]
     if record:
@@ -201,7 +201,10 @@ def test_snapshot_cap_at_five_episodes(monkeypatch, tmp_path, runner):
 def test_no_record_creates_no_files(monkeypatch, tmp_path, runner):
     folder = tmp_path / "record"
     output, _ = run_script(monkeypatch, runner, folder, [(STATE, 1)] * 12, record=False)
-    assert not folder.exists()
+    if runner is run_clear:
+        assert {path.name for path in folder.iterdir()} == {"clear.jsonl"}
+    else:
+        assert not folder.exists()
     assert "ANOMALY f=" not in output
 
 

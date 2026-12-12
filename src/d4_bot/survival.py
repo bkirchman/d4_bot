@@ -85,6 +85,12 @@ class SurvivalReflex:
     def clear_expected_absence(self) -> None:
         self._expected_absence_until = None
 
+    def clear_left_world(self) -> None:
+        if self._terminal_reason != "left_world":
+            raise ValueError("can only clear a left_world terminal")
+        self._terminal_reason = None
+        self._not_in_world_since = None
+
     def check_terminal(self, frame: StampedFrame, state: GameState) -> str | None:
         """Return a sticky death/left-world reason, resetting interrupted absence streaks."""
         if self._terminal_reason is not None:

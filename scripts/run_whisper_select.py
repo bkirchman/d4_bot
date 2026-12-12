@@ -52,13 +52,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 class SafeOutput(PanSafeOutput):
-    def __init__(self, output, zooms, clock, deadline, burst_ms, *, mode, select_payload, close_payload):
+    def __init__(self, output, zooms, clock, deadline, burst_ms, *, mode, select_payload, close_payload, pin_payload=None):
         super().__init__(output, zooms, clock, deadline, burst_ms, True)
         if mode not in ("read", "select", "dialog", "teleport"):
             raise ValueError("invalid output mode")
         self.mode = mode
         self.select_payload = select_payload
         self.close_payload = close_payload
+        self.pin_payload = pin_payload
         self.a_presses = 0
         self.b_presses = 0
         self.authorized: tuple[int, str] | None = None
@@ -66,7 +67,7 @@ class SafeOutput(PanSafeOutput):
 
     def authorize(self, frame_id: int, kind: str) -> None:
         with self.lock:
-            if self.authorized is not None or kind not in ("select", "close", "travel", "accept", "cancel", "walk_close"):
+            if self.authorized is not None or kind not in ("select", "close", "travel", "accept", "cancel", "walk_close", "direct_walk_close", "pin"):
                 raise ValueError("invalid button authorization")
             self.authorized = (frame_id, kind)
 
@@ -75,12 +76,12 @@ class SafeOutput(PanSafeOutput):
         if isinstance(payload, dict) and any(str(k).startswith("button_") for k in payload):
             kind = self.authorized[1] if self.authorized is not None else None
             a_kinds = ("select", "travel", "accept")
-            b_kinds = ("close", "cancel", "walk_close")
+            b_kinds = ("close", "cancel", "walk_close", "direct_walk_close")
             allowed = {
                 "read": (),
-                "select": ("select", "close"),
-                "dialog": ("select", "travel", "cancel", "close", "walk_close"),
-                "teleport": ("select", "travel", "accept", "walk_close"),
+                "select": ("select", "pin", "close"),
+                "dialog": ("select", "pin", "travel", "cancel", "close", "walk_close"),
+                "teleport": ("select", "pin", "travel", "accept", "walk_close", "direct_walk_close"),
             }[self.mode]
             a_cap = {"read": 0, "select": 1, "dialog": 2, "teleport": 3}[self.mode]
             b_cap = {"read": 0, "select": 1, "dialog": 2, "teleport": 0}[self.mode]
@@ -88,15 +89,18 @@ class SafeOutput(PanSafeOutput):
                 "read": ((),),
                 "select": (("select", "close"),),
                 "dialog": (("select", "travel", "cancel", "close"), ("select", "travel", "walk_close")),
-                "teleport": (("select", "travel", "accept"), ("select", "travel", "walk_close")),
+                "teleport": (("select", "travel", "accept"), ("select", "travel", "walk_close"), ("select", "direct_walk_close")),
             }[self.mode]
+            sequences = sequences + tuple((s[0], "pin", *s[1:]) for s in sequences if s)
             attempted = self._button_sequence + (kind,)
             sequence_allowed = any(sequence[:len(attempted)] == attempted for sequence in sequences)
             is_a = kind in a_kinds and payload == self.select_payload
             is_b = kind in b_kinds and payload == self.close_payload
-            walk = kind == "walk_close" and self.a_presses == 2 and self.b_presses == 0
+            is_pin = kind == "pin" and self.pin_payload is not None and payload == self.pin_payload
+            walk = ((kind == "walk_close" and self.a_presses == 2)
+                    or (kind == "direct_walk_close" and self.a_presses == 1)) and self.b_presses == 0
             if (kind not in allowed or not sequence_allowed or self.authorized != (action.frame_id, kind)
-                    or not (is_a or is_b) or (is_a and self.a_presses >= a_cap)
+                    or not (is_a or is_b or is_pin) or (is_a and self.a_presses >= a_cap)
                     or (is_b and self.b_presses >= b_cap and not walk)):
                 raise ValueError(f"unsafe controller action: {payload!r}")
             self.authorized = None
@@ -106,7 +110,7 @@ class SafeOutput(PanSafeOutput):
             self._button_sequence = attempted
             if is_a:
                 self.a_presses += 1
-            else:
+            elif is_b:
                 self.b_presses += 1
             return
         super()._execute(action)
@@ -156,6 +160,8 @@ class RunnerProcessor(FrameProcessor):
                 if before != WhisperSelectState.SELECT or self.skill.state != WhisperSelectState.VERIFY:
                     raise ValueError("unsafe select outside SELECT")
                 self.safe.authorize(frame.frame_id, "select")
+            elif action is not None and action.payload == self.safe.pin_payload:
+                self.safe.authorize(frame.frame_id, "pin")
             self.status = self.pair.outcome
             return action
         if self.waypoint_active:
@@ -194,6 +200,8 @@ class RunnerProcessor(FrameProcessor):
             if before != WhisperSelectState.SELECT or self.skill.state != WhisperSelectState.VERIFY:
                 raise ValueError("unsafe select outside SELECT")
             self.safe.authorize(frame.frame_id, "select")
+        elif action is not None and action.payload == self.safe.pin_payload:
+            self.safe.authorize(frame.frame_id, "pin")
         if self.skill.outcome == "selected":
             if self.waypoint is not None:
                 self.hover.text_enabled = False
@@ -229,6 +237,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     if waypoint_config is not None and select_payload != dict(commands.get("press_a")()):
         raise ValueError("waypoint teleport requires select_command to match press_a")
     close_payload = dict(commands.get("press_b")())
+    pin_payload = dict(commands.get("map_pin_location")())
+    if set(pin_payload) != {"button_0", "button_0_duration"} or pin_payload["button_0"] != 1 or pin_payload["button_0_duration"] != 80:
+        raise ValueError("map_pin_location must be an 80 ms X button press")
     if set(close_payload) != {"button_2", "button_2_duration"} or close_payload["button_2"] != 1:
         raise ValueError("press_b must be a B button press")
     directory = (args.record_dir or ROOT / "frames" / "whisper_select_run").resolve()
@@ -251,7 +262,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             output = DryRunOutput(deps.stdout) if args.dry_run else deps.build_output(config_dir)
             stack.callback(output.close)
             safe = SafeOutput(output, zooms, deps.time, deadline, pan.burst_ms, mode=args.stop_after,
-                              select_payload=select_payload, close_payload=close_payload)
+                              select_payload=select_payload, close_payload=close_payload, pin_payload=pin_payload)
             def neutralize():
                 safe.execute(Action(-1, deps.time(), dict(NEUTRAL)))
             watchdog = NeutralWatchdog(safe, deps.time, deadline)
@@ -261,7 +272,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             text.warmup()
             overrides = load_season_overrides(config_dir, season)
             gate = PhaseGate()
-            detector_names = ["screen_mode", "map_hover", "map_icons", "map_pan"]
+            detector_names = ["screen_mode", "map_hover", "map_icons", "map_pan", "map_legend"]
             if waypoint_config is not None:
                 detector_names.append("teleport_dialog")
             detectors = deps.build_detectors(

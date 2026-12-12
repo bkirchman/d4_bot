@@ -80,6 +80,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     clear_config = load_clear_config(config_dir, season)
     navigation_config = load_navigation_config(config_dir, season)
     _validate_required_navigation_keys(navigation_config)
+    navigation_config = {**navigation_config, **clear_config.navigation_overrides}
     combat_config = load_combat_config(config_dir, season)
     survival_config = load_survival_config(config_dir, season)
     health_config = load_health_config(config_dir, season)
@@ -95,12 +96,16 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         print(f"REFUSING recording: directory must be empty: {record_dir}", file=deps.stdout)
         return 1
     rois = load_rois(config_dir / "rois.yaml")
-    detectors = deps.build_detectors(config_dir / "detectors", rois, load_season_overrides(config_dir, season))
-    for name in ("whisper_silenced", "minimap_enemy_dots", *combat_config.detectors):
+    overrides = load_season_overrides(config_dir, season)
+    detectors = deps.build_detectors(config_dir / "detectors", rois, overrides)
+    detectors.update(deps.build_detectors(config_dir / "detectors", rois, overrides, include=("interact_prompt",)))
+    for name in ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat_config.detectors):
         if name not in detectors:
             raise ValueError(f"clear detector not present: '{name}'")
     updater = GameStateUpdater(detectors, health_config, enemy_config)
     with ExitStack() as cleanup:
+        record_dir.mkdir(parents=True, exist_ok=True)
+        clear_log = cleanup.enter_context((record_dir / "clear.jsonl").open("a", encoding="utf-8"))
         events = None
         if args.record:
             record_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +130,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 commands, capture.latency_frames, navigation_config, clear_config.pursue_stop_radius_px,
                 stall_exclusion_seconds=clear_config.stall_exclusion_seconds,
                 stall_exclusion_degrees=clear_config.stall_exclusion_degrees,
+                max_wall_exclusions=clear_config.max_wall_exclusions,
+                log_stream=clear_log,
             )
             combat = CombatProcessor(
                 updater=None, state_differ=diff, commands=commands, loadout=loadout, config=combat_config,
@@ -137,7 +144,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 health_config.potion_cooldown_s, survival_config.left_world_seconds,
             )
             travel = TravelProcessor(None, pursue, combat, survival, clear_config.travel, capture.latency_frames)
-            processor = ClearProcessor(updater, travel, clear_config)
+            processor = ClearProcessor(updater, travel, clear_config, log_stream=clear_log)
             history = FrameHistory(capacity=clear_config.travel.history_capacity)
             recorder = FrameRecorder(output_dir=record_dir) if args.record else None
             if recorder is not None:

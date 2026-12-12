@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+import json
+from typing import Any, Mapping, TextIO
 
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.clear_config import ClearConfig
 from d4_bot.processors.travel import TravelCounters, TravelMode, TravelProcessor
+from d4_bot.processors.whisper_completion import WhisperCompletion
 from d4_bot.state import GameState, GameStateUpdater
 
 
@@ -18,16 +20,18 @@ class ClearCounters:
 
 
 class ClearProcessor(FrameProcessor):
-    def __init__(self, updater: GameStateUpdater | None, travel: TravelProcessor, config: ClearConfig) -> None:
+    def __init__(self, updater: GameStateUpdater | None, travel: TravelProcessor, config: ClearConfig,
+                 *, log_stream: TextIO | None = None) -> None:
         self._updater = updater
         self._travel = travel
         self._config = config
+        self._log_stream = log_stream
         self._terminal_status: str | None = None
         self._latest_state: GameState | None = None
         self._ticks = 0
         self._red_seen_ticks = 0
         self._silenced_reads = 0
-        self._last_silenced_frame_id: int | None = None
+        self._completion = WhisperCompletion(config.silenced_confirm_reads)
         self._last_red_seen_timestamp: float | None = None
         self._navigate_entered_timestamp: float | None = None
 
@@ -67,12 +71,11 @@ class ClearProcessor(FrameProcessor):
             return None
         self._latest_state = state
         self._ticks += 1
-        if state.whisper_silenced is not None and state.whisper_silenced_frame_id is not None:
-            if state.whisper_silenced_frame_id != self._last_silenced_frame_id:
-                self._last_silenced_frame_id = state.whisper_silenced_frame_id
-                self._silenced_reads = self._silenced_reads + 1 if state.whisper_silenced else 0
-        if self._silenced_reads >= self._config.silenced_confirm_reads:
+        completed = self._completion.update(state)
+        self._silenced_reads = self._completion.reads
+        if completed:
             self._terminal_status = "whisper_complete"
+            self._log_outcome(frame)
             return None
         if self._travel.targetable_red(state, frame.timestamp):
             self._last_red_seen_timestamp = frame.timestamp
@@ -81,6 +84,7 @@ class ClearProcessor(FrameProcessor):
         action = self._travel.step(frame, state, services)
         if self._travel.is_terminal:
             self._terminal_status = self._travel.terminal_status
+            self._log_outcome(frame)
             return action
         if state.screen_mode != "IN_WORLD" or (
             self._travel.mode == TravelMode.NAVIGATE and previous_mode != TravelMode.NAVIGATE
@@ -94,4 +98,11 @@ class ClearProcessor(FrameProcessor):
                 start = max(start, self._last_red_seen_timestamp)
             if frame.timestamp - start >= self._config.respawn_wait_seconds:
                 self._terminal_status = "no_targets"
+                self._log_outcome(frame)
         return action
+
+    def _log_outcome(self, frame: StampedFrame) -> None:
+        if self._log_stream is not None:
+            self._log_stream.write(json.dumps({"event": "clear_outcome", "frame_id": frame.frame_id,
+                                               "outcome": self._terminal_status}) + "\n")
+            self._log_stream.flush()

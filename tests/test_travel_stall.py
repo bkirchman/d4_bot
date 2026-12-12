@@ -112,7 +112,7 @@ def test_scripts_record_stall_event_and_summary(tmp_path, monkeypatch, runner) -
             return None
 
     class FakeClear:
-        def __init__(self, updater, travel, config):
+        def __init__(self, updater, travel, config, **kwargs):
             self.travel = travel
             self.is_terminal = False
             self.status = "running"
@@ -130,12 +130,12 @@ def test_scripts_record_stall_event_and_summary(tmp_path, monkeypatch, runner) -
         monkeypatch.setattr(runner, "ClearProcessor", FakeClear)
     detectors = {name: object() for name in (
         "target_bar_presence", "target_bar_fill", "minimap_enemy_dots",
-        "health_globe", "screen_mode", "whisper_silenced",
+        "health_globe", "screen_mode", "whisper_silenced", "interact_prompt",
     )}
     output = io.StringIO()
     deps = runner.Dependencies(
         build_capture=lambda path: (Capture(), StampedFrame(-1, 100, None)),
-        build_detectors=lambda *args: detectors, time=lambda: 100, stdout=output,
+        build_detectors=lambda *args, **kwargs: detectors, time=lambda: 100, stdout=output,
     )
     assert runner.main(["--dry-run", "--skip-opener", "--start-delay", "0", "--season", "s09",
                         "--record", "--record-dir", str(tmp_path)], deps=deps) == 0

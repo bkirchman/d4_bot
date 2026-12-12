@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_shipped_clear_config() -> None:
     config = load_clear_config(ROOT / "configs", "s09")
     assert (config.respawn_wait_seconds, config.pursue_stop_radius_px, config.silenced_confirm_reads) == (20, 30, 3)
-    assert config.travel.travel_timeout_seconds == 900
+    assert config.travel.travel_timeout_seconds == 300
+    assert config.navigation_overrides["stuck_window_seconds"] == 1.5
     assert config.travel.record_output_dir == config.record_output_dir == "frames/clear_run"
 
 
@@ -22,6 +23,8 @@ def test_shipped_clear_config() -> None:
     ("pursue_stop_radius_px", -1), ("pursue_stop_radius_px", True), ("pursue_stop_radius_px", 1.5),
     ("silenced_confirm_reads", 0), ("silenced_confirm_reads", True), ("record_output_dir", "  "),
     ("travel", None),
+    ("max_wall_exclusions", -1), ("navigation_overrides", {"stuck_window_seconds": 0}),
+    ("navigation_overrides", {"recovery_reapproach_offsets_degrees": [180]}),
 ])
 def test_clear_config_rejects_invalid_values(key: str, value: object) -> None:
     config = load_clear_config(ROOT / "configs", "s09")

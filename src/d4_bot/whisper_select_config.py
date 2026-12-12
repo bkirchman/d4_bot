@@ -18,6 +18,8 @@ class WhisperSelectConfig:
     read_timeout_seconds: float
     field_agree_reads: int
     select_command: str
+    pin_confirm_seconds: float = 2.0
+    walk_radius_px: float = 150.0
 
     def __post_init__(self) -> None:
         for name in ("title_prefix", "objective_pattern", "select_command"):
@@ -34,7 +36,7 @@ class WhisperSelectConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2147483647:
                 raise ValueError(f"invalid whisper select config '{name}'")
-        for name in ("min_expiry_minutes", "read_timeout_seconds"):
+        for name in ("min_expiry_minutes", "read_timeout_seconds", "pin_confirm_seconds", "walk_radius_px"):
             value = getattr(self, name)
             if (isinstance(value, bool) or not isinstance(value, (float, int))
                     or not math.isfinite(value) or value < 0

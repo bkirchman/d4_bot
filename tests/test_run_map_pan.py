@@ -62,6 +62,7 @@ def setup(tmp_path, monkeypatch, *, present=lambda frame: True):
             "map_hover": FakeDetector(lambda frame: hover(frame, present(frame))),
             "map_icons": FakeDetector(lambda frame: None),
             "map_pan": FakeDetector(lambda frame: None),
+            "map_legend": FakeDetector(lambda frame: None),
         }
         return {name: all_detectors[name] for name in include}
 
@@ -498,4 +499,3 @@ def test_target_options_still_refuse_closed_map(tmp_path, monkeypatch):
     fake_skill(monkeypatch, payload={"move_x": 10, "move_y": 0, "move_duration": 50}, created=[])
     assert runner.main(args + ["--target-kind", "city", "--expect-title", "x"], deps=deps) == 4
     assert [a.payload for a in output.actions] == [runner.NEUTRAL]
-
