@@ -46,8 +46,8 @@ def test_select_cap_and_authorization():
 @pytest.mark.parametrize(("mode", "kinds"), [
     ("dialog", ("select", "travel", "cancel", "close")),
     ("teleport", ("select", "travel", "accept")),
-    ("dialog", ("select", "walk_close")),
-    ("teleport", ("select", "walk_close")),
+    ("dialog", ("select", "travel", "walk_close")),
+    ("teleport", ("select", "travel", "walk_close")),
 ])
 def test_mode_caps_and_walk(mode, kinds):
     output = safe(mode)
@@ -73,11 +73,23 @@ def test_walk_cannot_be_followed_by_travel(mode):
     output = safe(mode)
     output.authorize(1, "select")
     output.execute(Action(1, 0, output.select_payload))
-    output.authorize(2, "walk_close")
-    output.execute(Action(2, 0, output.close_payload))
-    output.authorize(3, "travel")
+    output.authorize(2, "travel")
+    output.execute(Action(2, 0, output.select_payload))
+    output.authorize(3, "walk_close")
+    output.execute(Action(3, 0, output.close_payload))
+    output.authorize(4, "accept")
     with pytest.raises(ValueError, match="unsafe"):
-        output.execute(Action(3, 0, output.select_payload))
+        output.execute(Action(4, 0, output.select_payload))
+
+
+@pytest.mark.parametrize("mode", ["dialog", "teleport"])
+def test_walk_close_forbidden_before_travel(mode):
+    output = safe(mode)
+    output.authorize(1, "select")
+    output.execute(Action(1, 0, output.select_payload))
+    output.authorize(2, "walk_close")
+    with pytest.raises(ValueError, match="unsafe"):
+        output.execute(Action(2, 0, output.close_payload))
 
 
 def test_post_close_neutral_and_fresh_observations():
@@ -197,7 +209,8 @@ def test_select_runner_closes_once_and_reports_single_press(tmp_path, monkeypatc
 @pytest.mark.parametrize(("mode", "kinds", "outcome"), [
     ("dialog", ("travel", "cancel", "close"), "dialog_cancelled"),
     ("teleport", ("travel", "accept"), "ready_to_travel"),
-    ("teleport", ("walk_close",), "walk"),
+    ("teleport", ("travel", "walk_close"), "walk"),
+    ("dialog", ("travel", "walk_close"), "walk"),
 ])
 def test_runner_handoffs_without_closing_map(tmp_path, monkeypatch, mode, kinds, outcome):
     from dataclasses import replace
@@ -208,11 +221,10 @@ def test_runner_handoffs_without_closing_map(tmp_path, monkeypatch, mode, kinds,
     old_build = deps.build_detectors
 
     def detectors(path, rois, overrides, *, include, **kwargs):
-        assert "teleport_dialog" in include and "skill_bar_color" in include
-        existing = tuple(n for n in include if n not in ("teleport_dialog", "skill_bar_color"))
+        assert "teleport_dialog" in include and "skill_bar_color" not in include
+        existing = tuple(n for n in include if n != "teleport_dialog")
         result = old_build(path, rois, overrides, include=existing, **kwargs)
         result["teleport_dialog"] = FakeDetector(lambda frame: None)
-        result["skill_bar_color"] = FakeDetector(lambda frame: None)
         return result
 
     deps = replace(deps, build_detectors=detectors)
@@ -247,6 +259,7 @@ def test_runner_handoffs_without_closing_map(tmp_path, monkeypatch, mode, kinds,
             self.index = 0
 
         def step(self, frame, state, services):
+            assert not detectors_hover.text_enabled
             kind = kinds[self.index]
             self.last_press_kind = kind
             self.index += 1
@@ -255,6 +268,16 @@ def test_runner_handoffs_without_closing_map(tmp_path, monkeypatch, mode, kinds,
             command = "press_a" if kind in ("travel", "accept") else "press_b"
             return Action(frame.frame_id, frame.timestamp, dict(self.commands.get(command)()))
 
+    detectors_hover = None
+    original_detectors = deps.build_detectors
+
+    def track_detectors(*args, **kwargs):
+        nonlocal detectors_hover
+        result = original_detectors(*args, **kwargs)
+        detectors_hover = result["map_hover"]
+        return result
+
+    deps = replace(deps, build_detectors=track_detectors)
     monkeypatch.setattr(runner, "WhisperSelectSkill", Select)
     monkeypatch.setattr(runner, "WaypointTeleportSkill", Waypoint)
     assert runner.main(args + ["--stop-after", mode], deps=deps) == 0

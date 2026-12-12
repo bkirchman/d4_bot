@@ -148,12 +148,11 @@ only for supervised selection: it presses A once, waits for capture to catch up,
 then presses B and observes the minimap for five seconds.
 `--stop-after dialog` selects a whisper, pans to its nearest waypoint or city,
 opens the travel confirmation, cancels it, and closes the map.
-`--stop-after teleport` accepts the confirmation, waits for arrival outside
-town, and checks for the minimap pin. If the nearest travel point is the
-configured current town, either mode closes the map and reports `walk` instead.
-Waypoint titles must match `configs\vocab\waypoints.yaml`; add newly observed
-names there before using these modes. Set the current town and timeouts in the
-`waypoint_teleport` section of `configs\whisper_select.yaml`.
+`--stop-after teleport` accepts the confirmation, waits for arrival in the world,
+and checks for the minimap pin. If a city travel point shows no confirmation
+dialog, either mode closes the map and reports `walk` instead. Waypoint card
+titles are not required. Set timeouts in the `waypoint_teleport` section of
+`configs\whisper_select.yaml`.
 `--dry-run` prints actions rather than sending them; it does not simulate their
 effects. The selection criteria are in
 `configs\whisper_select.yaml`, with optional season overrides. Each run needs

@@ -9,14 +9,11 @@ from framework.contrib.config import load_layered_config
 
 @dataclass(frozen=True, slots=True)
 class WaypointTeleportConfig:
-    current_town: str
     dialog_timeout_seconds: float
     pin_timeout_seconds: float
     card_timeout_seconds: float
 
     def __post_init__(self) -> None:
-        if not isinstance(self.current_town, str) or not self.current_town.strip():
-            raise ValueError("current_town must be non-empty")
         for key in ("dialog_timeout_seconds", "pin_timeout_seconds", "card_timeout_seconds"):
             value = getattr(self, key)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:

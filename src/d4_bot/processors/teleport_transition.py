@@ -24,6 +24,7 @@ class TeleportTransition:
         confirm_timeout_seconds: float, confirm_reads: int,
         arrival_predicate: Callable[[GameState], bool], wait_world: bool = False,
         read_frame: Callable[[GameState], int | None] | None = None,
+        reset_confirmation: Callable[[GameState], bool] | None = None,
     ) -> None:
         for name, value in (("input_frame_id", input_frame_id), ("latency_frames", latency_frames),
                             ("loop_margin_frames", loop_margin_frames)):
@@ -48,6 +49,7 @@ class TeleportTransition:
         self._confirm_reads = confirm_reads
         self._predicate = arrival_predicate
         self._read_frame = read_frame or (lambda state: state.frame_id)
+        self._reset_confirmation = reset_confirmation or (lambda state: state.screen_mode != "IN_WORLD" or state.mounted)
         self._arrival_frame = -1
         self._last_read = -1
         self._agreeing = 0
@@ -91,7 +93,7 @@ class TeleportTransition:
             else:
                 return
         if self.state == TeleportTransitionState.CONFIRMING:
-            if state.screen_mode != "IN_WORLD" or state.mounted:
+            if self._reset_confirmation(state):
                 self._agreeing = 0
             read = self._read_frame(state)
             if (fresh and read is not None and read >= self._arrival_frame and read > self._last_read

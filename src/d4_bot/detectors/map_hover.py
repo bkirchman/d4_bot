@@ -397,7 +397,8 @@ class MapHoverDetector:
         frame_id = self.last_inference_frame_id
         assert frame_id is not None
         title = objective = expiry = None
-        if self._text_reader is not None and frame.frame_id == frame_id and frame_id % self.text_cadence == 0:
+        if (self.text_enabled and self._text_reader is not None and frame.frame_id == frame_id
+                and frame_id % self.text_cadence == 0):
             kind, rect, header_x, header_y = measurement[2], measurement[3], measurement[7], measurement[9]
             if kind is not None and rect is not None and header_x is not None and header_y is not None:
                 from framework.contrib.text import ReadStatus

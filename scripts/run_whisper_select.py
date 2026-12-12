@@ -30,7 +30,6 @@ from d4_bot.processors.whisper_select import WhisperSelectSkill, WhisperSelectSt
 from d4_bot.processors.waypoint_teleport import WaypointTeleportSkill
 from d4_bot.state import GameStateUpdater
 from d4_bot.survival import SurvivalReflex
-from d4_bot.text import VocabularyMatcher, load_text_config, load_vocabulary
 from d4_bot.town_config import load_town_config
 from d4_bot.waypoint_teleport_config import load_waypoint_teleport_config
 from d4_bot.whisper_select_config import load_whisper_select_config
@@ -87,14 +86,14 @@ class SafeOutput(PanSafeOutput):
             sequences = {
                 "read": ((),),
                 "select": (("select", "close"),),
-                "dialog": (("select", "travel", "cancel", "close"), ("select", "walk_close")),
-                "teleport": (("select", "travel", "accept"), ("select", "walk_close")),
+                "dialog": (("select", "travel", "cancel", "close"), ("select", "travel", "walk_close")),
+                "teleport": (("select", "travel", "accept"), ("select", "travel", "walk_close")),
             }[self.mode]
             attempted = self._button_sequence + (kind,)
             sequence_allowed = any(sequence[:len(attempted)] == attempted for sequence in sequences)
             is_a = kind in a_kinds and payload == self.select_payload
             is_b = kind in b_kinds and payload == self.close_payload
-            walk = kind == "walk_close" and self.a_presses == 1 and self.b_presses == 0
+            walk = kind == "walk_close" and self.a_presses == 2 and self.b_presses == 0
             if (kind not in allowed or not sequence_allowed or self.authorized != (action.frame_id, kind)
                     or not (is_a or is_b) or (is_a and self.a_presses >= a_cap)
                     or (is_b and self.b_presses >= b_cap and not walk)):
@@ -181,6 +180,7 @@ class RunnerProcessor(FrameProcessor):
             self.safe.authorize(frame.frame_id, "select")
         if self.skill.outcome == "selected":
             if self.waypoint is not None:
+                self.hover.text_enabled = False
                 self.waypoint_active = True
                 return action
             self.safe.authorize(frame.frame_id, "close")
@@ -247,7 +247,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             gate = PhaseGate()
             detector_names = ["screen_mode", "map_hover", "map_icons", "map_pan"]
             if waypoint_config is not None:
-                detector_names.extend(("teleport_dialog", "skill_bar_color"))
+                detector_names.append("teleport_dialog")
             detectors = deps.build_detectors(
                 config_dir / "detectors", load_rois(config_dir / "rois.yaml"),
                 hover_text_overrides(overrides, cadence=1),
@@ -273,10 +273,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                        phase_gate=gate, log_stream=log)
             waypoint = None
             if waypoint_config is not None and town_config is not None:
-                matcher = VocabularyMatcher(load_vocabulary(config_dir / "vocab" / "waypoints.yaml"),
-                                            load_text_config(config_dir, season).vocabulary_match_threshold)
                 waypoint = WaypointTeleportSkill(
-                    commands, waypoint_config, pan, town_config, survival, capture.latency_frames, matcher, pin,
+                    commands, waypoint_config, pan, town_config, survival, capture.latency_frames, pin,
                     stop_after_dialog=args.stop_after == "dialog", phase_gate=gate, log_stream=log)
             processor = RunnerProcessor(updater, detectors["map_hover"], skill, safe, args, pin, log, waypoint)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=1), clock=deps.time)

@@ -247,6 +247,10 @@ class MapPanSkill:
     def outcome(self) -> str | None:
         return self._outcome
 
+    @property
+    def selected_kind(self) -> IconKind | None:
+        return self._selected_kind
+
     def _log(self, frame: StampedFrame, event: str, payload: dict[str, Any] | None = None, **extra: Any) -> None:
         offset = None if self._position is None else (self._position - self.config.reticle_center).tolist()
         entry = {
@@ -781,7 +785,7 @@ class MapPanSkill:
                     math.hypot(x - center[0], y - center[1]) <= self.config.neighbours_radius_px
                     for x, y in self.reject_positions
                 )
-                if self.selector is None and not center_rejected:
+                if self.selector is None and not center_rejected and not self.include_city:
                     self._position = np.array(center, dtype=np.float64)
                     if self._card_matches(state, candidates):
                         self._state = MapPanState.CONFIRM

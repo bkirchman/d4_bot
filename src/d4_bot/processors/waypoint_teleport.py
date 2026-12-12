@@ -14,7 +14,6 @@ from d4_bot.processors.map_pan import MapPanSkill
 from d4_bot.processors.teleport_transition import TeleportTransition
 from d4_bot.state import GameState
 from d4_bot.survival import SurvivalReflex
-from d4_bot.text import VocabularyMatcher
 from d4_bot.town_config import TownConfig
 from d4_bot.waypoint_teleport_config import WaypointTeleportConfig
 
@@ -22,12 +21,12 @@ from d4_bot.waypoint_teleport_config import WaypointTeleportConfig
 class WaypointTeleportSkill:
     def __init__(
         self, commands: CommandRegistry, config: WaypointTeleportConfig, pan: MapPanConfig,
-        town: TownConfig, survival: SurvivalReflex, latency_frames: int, matcher: VocabularyMatcher,
+        town: TownConfig, survival: SurvivalReflex, latency_frames: int,
         pin: MinimapPinDetector, *, stop_after_dialog: bool = False,
         phase_gate: PhaseGate | None = None, log_stream: TextIO | None = None,
     ) -> None:
         self.commands, self.config, self.pan, self.town = commands, config, pan, town
-        self.survival, self.latency_frames, self.matcher, self.pin = survival, latency_frames, matcher, pin
+        self.survival, self.latency_frames, self.pin = survival, latency_frames, pin
         self.stop_after_dialog, self.phase_gate, self.log_stream = stop_after_dialog, phase_gate, log_stream
         self.child = MapPanSkill(commands, pan, survival, latency_frames, "waypoint",
                                  include_city=True, phase_gate=phase_gate, log_stream=log_stream)
@@ -38,7 +37,8 @@ class WaypointTeleportSkill:
         self._fresh_from = -1
         self._last_read = -1
         self._count = 0
-        self._title: str | None = None
+        self._travel_kind: str | None = None
+        self._dialog_seen = False
         self._started = 0.0
         self._transition: TeleportTransition | None = None
 
@@ -76,8 +76,9 @@ class WaypointTeleportSkill:
         if self.state == "pan":
             action = self.child.step(frame, state, services)
             if self.child.outcome is not None:
-                self._log(frame, "pan_outcome", outcome=self.child.outcome)
-                if self.child.outcome != "on_target":
+                self._travel_kind = self.child.selected_kind
+                self._log(frame, "pan_outcome", outcome=self.child.outcome, selected_kind=self._travel_kind)
+                if self.child.outcome != "on_target" or self._travel_kind not in ("waypoint", "city"):
                     self._finish(frame, "pan_failed")
                 else:
                     self._fresh_from = self.child._fresh_from()
@@ -90,28 +91,24 @@ class WaypointTeleportSkill:
             if (frame.timestamp - self._started <= self.config.card_timeout_seconds and hover is not None
                     and hover.frame_id >= self._fresh_from and hover.frame_id > self._last_read):
                 self._last_read = hover.frame_id
-                title = (self.matcher.match(hover.title) if hover.title and hover.card_kind == "waypoint"
-                         and not hover.ambiguous and hover.card_rect is not None else None)
-                if hover.card_kind != "waypoint" or hover.ambiguous or hover.card_rect is None:
-                    self._count, self._title = 0, None
-                elif hover.title:
-                    self._count = self._count + 1 if title is not None and title == self._title else (1 if title else 0)
-                    self._title = title
-                self._log(frame, "card_title", title=title, read_frame=hover.frame_id, count=self._count)
-                if self._count >= 2 and title is not None:
-                    self.record["travel_title"] = title
-                    if title.casefold() == self.config.current_town.casefold():
-                        self.record["walked"] = True
-                        action = self._press(frame, "walk_close", "press_b")
-                        self._finish(frame, "walk")
-                        return action
+                matches = (state.screen_mode == "MAP"
+                           and (state.screen_mode_frame_id is None or state.screen_mode_frame_id >= self._fresh_from)
+                           and hover.card_kind == "waypoint" and not hover.ambiguous and hover.card_rect is not None)
+                self._count = self._count + 1 if matches else 0
+                if matches and hover.title:
+                    self.record["travel_title"] = hover.title
+                elif not matches:
+                    self.record["travel_title"] = None
+                self._log(frame, "card_read", card_kind=hover.card_kind, title=hover.title,
+                          read_frame=hover.frame_id, count=self._count)
+                if self._count >= 2:
                     self.survival.expect_absence_until(frame.timestamp + self.config.dialog_timeout_seconds +
                                                        2 * self.town.leave_timeout_seconds +
                                                        self.town.arrive_timeout_seconds + self.town.confirm_timeout_seconds)
                     self.state = "dialog"
                     return self._press(frame, "travel", "press_a")
             if frame.timestamp - self._started >= self.config.card_timeout_seconds:
-                self._finish(frame, "card_not_read")
+                self._finish(frame, "card_timeout")
             return None
 
         if self.state in ("dialog", "cancel"):
@@ -120,6 +117,8 @@ class WaypointTeleportSkill:
             if (frame.timestamp - self._started <= self.config.dialog_timeout_seconds and result is not None
                     and result.frame_id >= self._fresh_from and result.frame_id > self._last_read):
                 self._last_read = result.frame_id
+                if expected and result.present:
+                    self._dialog_seen = True
                 self._count = self._count + 1 if result.present == expected else 0
                 self._log(frame, "dialog_read", present=result.present, read_frame=result.frame_id, count=self._count)
                 if self._count >= 2:
@@ -138,13 +137,21 @@ class WaypointTeleportSkill:
                         cast_timeout_seconds=self.town.leave_timeout_seconds,
                         arrive_timeout_seconds=self.town.arrive_timeout_seconds,
                         confirm_timeout_seconds=self.town.confirm_timeout_seconds, confirm_reads=3,
-                        arrival_predicate=lambda s: s.screen_mode == "IN_WORLD" and not s.in_town
-                        and s.skill_bar_colored is not None,
-                        read_frame=lambda s: s.in_town_frame_id, wait_world=True,
+                        arrival_predicate=lambda s: s.screen_mode == "IN_WORLD",
+                        read_frame=lambda s: s.screen_mode_frame_id,
+                        reset_confirmation=lambda s: s.screen_mode != "IN_WORLD", wait_world=True,
                     )
                     return action
-            if frame.timestamp - self._started >= self.config.dialog_timeout_seconds:
-                self._finish(frame, "dialog_not_seen" if expected else "dialog_not_cancelled")
+            if frame.timestamp - self._started >= self.config.dialog_timeout_seconds and frame.frame_id >= self._fresh_from:
+                if expected and self._dialog_seen:
+                    self._finish(frame, "dialog_not_confirmed")
+                elif expected and self._travel_kind == "city":
+                    self.record["walked"] = True
+                    action = self._press(frame, "walk_close", "press_b")
+                    self._finish(frame, "walk")
+                    return action
+                else:
+                    self._finish(frame, "dialog_not_seen" if expected else "dialog_not_cancelled")
             return None
 
         if self.state == "transition":

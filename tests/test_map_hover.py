@@ -409,6 +409,11 @@ def test_enabled_text_reads_anchored_regions() -> None:
     moved = d.update(StampedFrame(3, 0, recorded(1799)))
     assert moved is not None and moved.title == "line 40" and moved.objective == "line 75"
     assert (40, 360) in engine.shapes and (75, 360) in engine.shapes and (35, 360) in engine.shapes
+    reads = len(engine.shapes)
+    d.text_enabled = False
+    no_text = d.update(StampedFrame(6, 0, recorded(5815)))
+    assert no_text is not None and no_text.title is None and no_text.objective is None
+    assert len(engine.shapes) == reads
 
 
 def test_enabled_text_reads_tall_waypoint_title() -> None:
