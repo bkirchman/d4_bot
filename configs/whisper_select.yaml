@@ -7,3 +7,9 @@ whisper_select:
   read_timeout_seconds: 5.0
   field_agree_reads: 2
   select_command: press_a
+
+waypoint_teleport:
+  current_town: Temis
+  card_timeout_seconds: 5.0
+  dialog_timeout_seconds: 2.0
+  pin_timeout_seconds: 4.0

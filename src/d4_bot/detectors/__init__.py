@@ -28,6 +28,7 @@ from .screen_mode import CadencedScreenModeDetector
 from .segment_bar import SegmentBarDetector
 from .bar_fill import BarFillDetector
 from .reward_dialog import RewardDialogDetector
+from .teleport_dialog import TeleportDialogDetector
 from .interact_label import InteractLabelDetector
 from .map_hover import MapHoverDetector
 from .map_icons import MapIconsDetector
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "interact_label", "map_hover", "map_icons", "map_pan",
+    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "map_hover", "map_icons", "map_pan",
 )
 
 
@@ -57,7 +58,7 @@ def build_detectors(
 ) -> dict[str, object]:
     """Build configured detectors.
 
-    ``phase_gate`` (opt-in, map-pan only) pauses map_hover, map_icons and screen_mode
+    ``phase_gate`` (opt-in, map-pan only) pauses map_hover, map_icons, teleport_dialog and screen_mode
     while inactive; map_pan odometry and its internal detectors are never gated.
     """
     detector_path = Path(detector_dir)
@@ -67,7 +68,7 @@ def build_detectors(
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
         # Map detectors are reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan")]
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "teleport_dialog")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -114,6 +115,10 @@ def build_detectors(
 
         if detector_type == "reward_dialog":
             detectors[detector_name] = RewardDialogDetector(cfg, rois, config_dir.parent)
+            continue
+
+        if detector_type == "teleport_dialog":
+            detectors[detector_name] = TeleportDialogDetector(cfg, rois, config_dir.parent, gate=phase_gate)
             continue
 
         if detector_type == "interact_label":

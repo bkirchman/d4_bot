@@ -9,6 +9,7 @@ from framework.interfaces import Action, StampedFrame
 from d4_bot.state import GameState
 from d4_bot.survival import SurvivalReflex
 from d4_bot.town_config import TownConfig
+from d4_bot.processors.teleport_transition import TeleportTransition
 
 
 class TownTeleportState(str, Enum):
@@ -33,11 +34,7 @@ class TeleportToTownSkill:
         self._state = TownTeleportState.START
         self._outcome: str | None = None
         self._start_timestamp: float | None = None
-        self._phase_timestamp: float | None = None
-        self._press_frame_id: int | None = None
-        self._arrival_frame_id: int | None = None
-        self._last_read_frame_id: int | None = None
-        self._agreeing_reads = 0
+        self._transition: TeleportTransition | None = None
 
     @property
     def state(self) -> TownTeleportState:
@@ -63,56 +60,29 @@ class TeleportToTownSkill:
             elapsed = frame.timestamp - self._start_timestamp
             if state.screen_mode == "IN_WORLD" and elapsed <= self._config.leave_timeout_seconds:
                 self._survival.expect_absence_until(frame.timestamp + self._config.session_max_seconds)
-                self._press_frame_id = frame.frame_id
-                self._phase_timestamp = frame.timestamp
+                self._transition = TeleportTransition(
+                    input_frame_id=frame.frame_id, input_timestamp=frame.timestamp,
+                    latency_frames=self._latency_frames, loop_margin_frames=0,
+                    cast_timeout_seconds=self._config.leave_timeout_seconds,
+                    arrive_timeout_seconds=self._config.arrive_timeout_seconds,
+                    confirm_timeout_seconds=self._config.confirm_timeout_seconds,
+                    confirm_reads=self._config.town_confirm_reads,
+                    arrival_predicate=lambda s: s.in_town,
+                    read_frame=lambda s: s.in_town_frame_id,
+                )
                 self._state = TownTeleportState.CASTING
                 return Action(frame.frame_id, frame.timestamp, dict(self._commands.get(self._config.teleport_command)()))
             if elapsed >= self._config.leave_timeout_seconds:
                 self._finish("teleport_not_started", clear_absence=True)
             return None
 
-        if self._state == TownTeleportState.CASTING:
-            assert self._press_frame_id is not None and self._phase_timestamp is not None
-            elapsed = frame.timestamp - self._phase_timestamp
-            if (
-                frame.frame_id - self._press_frame_id >= self._latency_frames
-                and state.screen_mode != "IN_WORLD" and elapsed <= self._config.leave_timeout_seconds
-            ):
-                self._state = TownTeleportState.LOADING
-                self._phase_timestamp = frame.timestamp
-            elif elapsed >= self._config.leave_timeout_seconds:
-                self._finish("teleport_not_started", clear_absence=True)
-            return None
-
-        if self._state == TownTeleportState.LOADING:
-            assert self._phase_timestamp is not None
-            elapsed = frame.timestamp - self._phase_timestamp
-            if state.screen_mode == "IN_WORLD" and elapsed <= self._config.arrive_timeout_seconds:
-                self._state = TownTeleportState.CONFIRMING
-                self._phase_timestamp = frame.timestamp
-                self._arrival_frame_id = frame.frame_id
-            elif elapsed >= self._config.arrive_timeout_seconds:
-                self._finish("arrival_timeout", clear_absence=False)
-                return None
-            else:
-                return None
-
-        if self._state == TownTeleportState.CONFIRMING:
-            assert self._phase_timestamp is not None and self._arrival_frame_id is not None
-            elapsed = frame.timestamp - self._phase_timestamp
-            read_frame_id = state.in_town_frame_id
-            if state.screen_mode != "IN_WORLD" or state.mounted:
-                self._agreeing_reads = 0
-            if (
-                read_frame_id is not None and read_frame_id >= self._arrival_frame_id
-                and (self._last_read_frame_id is None or read_frame_id > self._last_read_frame_id)
-                and elapsed <= self._config.confirm_timeout_seconds
-            ):
-                self._last_read_frame_id = read_frame_id
-                self._agreeing_reads = self._agreeing_reads + 1 if state.in_town else 0
-                if self._agreeing_reads >= self._config.town_confirm_reads:
-                    self._finish("in_town", clear_absence=True)
-                    return None
-            if elapsed >= self._config.confirm_timeout_seconds:
-                self._finish("not_in_town", clear_absence=True)
+        assert self._transition is not None
+        self._transition.step(frame, state)
+        outcome = self._transition.outcome
+        if outcome is not None:
+            translated = {"arrived": "in_town", "not_arrived": "not_in_town",
+                          "cast_interrupted": "teleport_not_started"}.get(outcome, outcome)
+            self._finish(translated, clear_absence=outcome != "arrival_timeout")
+        else:
+            self._state = TownTeleportState(self._transition.state.value)
         return None

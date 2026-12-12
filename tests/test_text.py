@@ -65,7 +65,9 @@ def test_shipped_text_config_and_vocabulary() -> None:
     )
     assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "affixes.yaml") == ("Shock Lance", "Reprisal", "Berserker")
     assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "zones.yaml") == ("Overrun Halls", "Seared Basin", "Dismal Foothills")
-    assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "waypoints.yaml") == ("Wejinhani",)
+    assert load_vocabulary(REPO_ROOT / "configs" / "vocab" / "waypoints.yaml") == (
+        "Wejinhani", "Temis", "Tyrael's Encampment",
+    )
     with pytest.raises(FrozenInstanceError):
         config.policy = config.policy
     with pytest.raises(TypeError):

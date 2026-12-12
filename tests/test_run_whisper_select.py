@@ -43,6 +43,43 @@ def test_select_cap_and_authorization():
     assert output.a_presses == 1
 
 
+@pytest.mark.parametrize(("mode", "kinds"), [
+    ("dialog", ("select", "travel", "cancel", "close")),
+    ("teleport", ("select", "travel", "accept")),
+    ("dialog", ("select", "walk_close")),
+    ("teleport", ("select", "walk_close")),
+])
+def test_mode_caps_and_walk(mode, kinds):
+    output = safe(mode)
+    for i, kind in enumerate(kinds):
+        output.authorize(i, kind)
+        payload = output.select_payload if kind in ("select", "travel", "accept") else output.close_payload
+        output.execute(Action(i, 0, payload))
+    output.authorize(100, "select")
+    if output.a_presses == (2 if mode == "dialog" else 3):
+        with pytest.raises(ValueError, match="unsafe"):
+            output.execute(Action(100, 0, output.select_payload))
+
+
+def test_teleport_rejects_close_except_walk():
+    output = safe("teleport")
+    output.authorize(1, "close")
+    with pytest.raises(ValueError, match="unsafe"):
+        output.execute(Action(1, 0, output.close_payload))
+
+
+@pytest.mark.parametrize("mode", ["dialog", "teleport"])
+def test_walk_cannot_be_followed_by_travel(mode):
+    output = safe(mode)
+    output.authorize(1, "select")
+    output.execute(Action(1, 0, output.select_payload))
+    output.authorize(2, "walk_close")
+    output.execute(Action(2, 0, output.close_payload))
+    output.authorize(3, "travel")
+    with pytest.raises(ValueError, match="unsafe"):
+        output.execute(Action(3, 0, output.select_payload))
+
+
 def test_post_close_neutral_and_fresh_observations():
     class Skill:
         state = runner.WhisperSelectState.SELECT
@@ -154,4 +191,75 @@ def test_select_runner_closes_once_and_reports_single_press(tmp_path, monkeypatc
     assert sum(a.payload.get("button_2") == 1 for a in output.actions) == 1
     assert "outcome=selected" in stdout.getvalue()
     assert "A_presses=1 B_press=1" in stdout.getvalue()
+    assert closed == ["capture", "output"]
+
+
+@pytest.mark.parametrize(("mode", "kinds", "outcome"), [
+    ("dialog", ("travel", "cancel", "close"), "dialog_cancelled"),
+    ("teleport", ("travel", "accept"), "ready_to_travel"),
+    ("teleport", ("walk_close",), "walk"),
+])
+def test_runner_handoffs_without_closing_map(tmp_path, monkeypatch, mode, kinds, outcome):
+    from dataclasses import replace
+    from test_run_map_pan import setup
+    from test_run_combat import FakeDetector
+
+    args, deps, capture, output, stdout, closed, now = setup(tmp_path, monkeypatch)
+    old_build = deps.build_detectors
+
+    def detectors(path, rois, overrides, *, include, **kwargs):
+        assert "teleport_dialog" in include and "skill_bar_color" in include
+        existing = tuple(n for n in include if n not in ("teleport_dialog", "skill_bar_color"))
+        result = old_build(path, rois, overrides, include=existing, **kwargs)
+        result["teleport_dialog"] = FakeDetector(lambda frame: None)
+        result["skill_bar_color"] = FakeDetector(lambda frame: None)
+        return result
+
+    deps = replace(deps, build_detectors=detectors)
+
+    class Select:
+        state = runner.WhisperSelectState.SELECT
+        outcome = None
+        visits = 1
+        candidates = []
+        record = {"rescued": True}
+
+        def __init__(self, commands, config, pan, survival, latency, *, allow_select, **kwargs):
+            assert allow_select
+            self.payload = dict(commands.get(config.select_command)())
+
+        def step(self, frame, state, services):
+            if self.state == runner.WhisperSelectState.SELECT:
+                self.state = runner.WhisperSelectState.VERIFY
+                return Action(frame.frame_id, frame.timestamp, self.payload)
+            self.outcome = "selected"
+            return None
+
+    class Waypoint:
+        outcome = None
+        last_press_kind = None
+        record = {"travel_title": "Temis" if outcome == "walk" else "Wejinhani",
+                  "walked": outcome == "walk", "teleport_outcome": outcome}
+
+        def __init__(self, commands, *args, **kwargs):
+            assert kwargs["stop_after_dialog"] == (mode == "dialog")
+            self.commands = commands
+            self.index = 0
+
+        def step(self, frame, state, services):
+            kind = kinds[self.index]
+            self.last_press_kind = kind
+            self.index += 1
+            if self.index == len(kinds):
+                self.outcome = outcome
+            command = "press_a" if kind in ("travel", "accept") else "press_b"
+            return Action(frame.frame_id, frame.timestamp, dict(self.commands.get(command)()))
+
+    monkeypatch.setattr(runner, "WhisperSelectSkill", Select)
+    monkeypatch.setattr(runner, "WaypointTeleportSkill", Waypoint)
+    assert runner.main(args + ["--stop-after", mode], deps=deps) == 0
+    buttons = [a.payload for a in output.actions if "button_1" in a.payload or "button_2" in a.payload]
+    assert len(buttons) == 1 + len(kinds)
+    assert f"outcome={outcome}" in stdout.getvalue()
+    assert '"travel_title"' in stdout.getvalue()
     assert closed == ["capture", "output"]

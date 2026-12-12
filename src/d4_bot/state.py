@@ -8,6 +8,7 @@ from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
+from d4_bot.detectors.teleport_dialog import TeleportDialogResult
 from d4_bot.detectors.interact_label import InteractLabelResult
 from d4_bot.detectors.map_hover import MapHoverResult
 from d4_bot.detectors.map_icons import MapIconsDetector, MapIconsResult
@@ -61,6 +62,8 @@ class GameState:
     target_bar_fill_frame_id: int | None = None
     reward_dialog: RewardDialogResult | None = None
     reward_dialog_frame_id: int | None = None
+    teleport_dialog: TeleportDialogResult | None = None
+    teleport_dialog_frame_id: int | None = None
     map_hover: MapHoverResult | None = None
     map_hover_frame_id: int | None = None
     map_icons: MapIconsResult | None = None
@@ -270,6 +273,11 @@ class GameStateUpdater:
             raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
         reward_dialog_frame_id = reward_dialog.frame_id if reward_dialog is not None else None
 
+        teleport_dialog = detector_results.get("teleport_dialog")
+        if teleport_dialog is not None and not isinstance(teleport_dialog, TeleportDialogResult):
+            raise TypeError("Detector 'teleport_dialog' must return TeleportDialogResult or None")
+        teleport_dialog_frame_id = teleport_dialog.frame_id if teleport_dialog is not None else None
+
         map_hover = detector_results.get("map_hover")
         if map_hover is not None and not isinstance(map_hover, MapHoverResult):
             raise TypeError("Detector 'map_hover' must return MapHoverResult or None")
@@ -364,6 +372,8 @@ class GameStateUpdater:
             whisper_silenced_frame_id=whisper_silenced_frame_id,
             reward_dialog=reward_dialog,
             reward_dialog_frame_id=reward_dialog_frame_id,
+            teleport_dialog=teleport_dialog,
+            teleport_dialog_frame_id=teleport_dialog_frame_id,
             map_hover=map_hover,
             map_hover_frame_id=map_hover_frame_id,
             map_icons=map_icons,

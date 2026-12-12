@@ -27,8 +27,12 @@ from d4_bot.health import load_health_config
 from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.navigation_config import load_navigation_config
 from d4_bot.processors.whisper_select import WhisperSelectSkill, WhisperSelectState
+from d4_bot.processors.waypoint_teleport import WaypointTeleportSkill
 from d4_bot.state import GameStateUpdater
 from d4_bot.survival import SurvivalReflex
+from d4_bot.text import VocabularyMatcher, load_text_config, load_vocabulary
+from d4_bot.town_config import load_town_config
+from d4_bot.waypoint_teleport_config import load_waypoint_teleport_config
 from d4_bot.whisper_select_config import load_whisper_select_config
 from map_runner_setup import hover_text_overrides, open_capture_and_record
 from run_map_pan import Dependencies, DeadlineExceeded, DryRunOutput, NEUTRAL, NeutralWatchdog, SafeOutput as PanSafeOutput, _seconds
@@ -36,7 +40,7 @@ from run_map_pan import Dependencies, DeadlineExceeded, DryRunOutput, NEUTRAL, N
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stop-after", choices=("read", "select"), default="read")
+    parser.add_argument("--stop-after", choices=("read", "select", "dialog", "teleport"), default="read")
     parser.add_argument("--season")
     parser.add_argument("--config-dir", default=str(ROOT / "configs"))
     parser.add_argument("--dry-run", action="store_true")
@@ -50,7 +54,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 class SafeOutput(PanSafeOutput):
     def __init__(self, output, zooms, clock, deadline, burst_ms, *, mode, select_payload, close_payload):
         super().__init__(output, zooms, clock, deadline, burst_ms, True)
-        if mode not in ("read", "select"):
+        if mode not in ("read", "select", "dialog", "teleport"):
             raise ValueError("invalid output mode")
         self.mode = mode
         self.select_payload = select_payload
@@ -58,26 +62,49 @@ class SafeOutput(PanSafeOutput):
         self.a_presses = 0
         self.b_presses = 0
         self.authorized: tuple[int, str] | None = None
+        self._button_sequence: tuple[str, ...] = ()
 
     def authorize(self, frame_id: int, kind: str) -> None:
         with self.lock:
-            if self.authorized is not None or kind not in ("select", "close"):
+            if self.authorized is not None or kind not in ("select", "close", "travel", "accept", "cancel", "walk_close"):
                 raise ValueError("invalid button authorization")
             self.authorized = (frame_id, kind)
 
     def _execute(self, action: Action) -> None:
         payload = action.payload
         if isinstance(payload, dict) and any(str(k).startswith("button_") for k in payload):
-            kind = "select" if payload == self.select_payload else "close" if payload == self.close_payload else None
-            if (self.mode != "select" or kind is None or self.authorized != (action.frame_id, kind)
-                    or (kind == "select" and self.a_presses >= 1)
-                    or (kind == "close" and self.b_presses >= 1)):
+            kind = self.authorized[1] if self.authorized is not None else None
+            a_kinds = ("select", "travel", "accept")
+            b_kinds = ("close", "cancel", "walk_close")
+            allowed = {
+                "read": (),
+                "select": ("select", "close"),
+                "dialog": ("select", "travel", "cancel", "close", "walk_close"),
+                "teleport": ("select", "travel", "accept", "walk_close"),
+            }[self.mode]
+            a_cap = {"read": 0, "select": 1, "dialog": 2, "teleport": 3}[self.mode]
+            b_cap = {"read": 0, "select": 1, "dialog": 2, "teleport": 0}[self.mode]
+            sequences = {
+                "read": ((),),
+                "select": (("select", "close"),),
+                "dialog": (("select", "travel", "cancel", "close"), ("select", "walk_close")),
+                "teleport": (("select", "travel", "accept"), ("select", "walk_close")),
+            }[self.mode]
+            attempted = self._button_sequence + (kind,)
+            sequence_allowed = any(sequence[:len(attempted)] == attempted for sequence in sequences)
+            is_a = kind in a_kinds and payload == self.select_payload
+            is_b = kind in b_kinds and payload == self.close_payload
+            walk = kind == "walk_close" and self.a_presses == 1 and self.b_presses == 0
+            if (kind not in allowed or not sequence_allowed or self.authorized != (action.frame_id, kind)
+                    or not (is_a or is_b) or (is_a and self.a_presses >= a_cap)
+                    or (is_b and self.b_presses >= b_cap and not walk)):
                 raise ValueError(f"unsafe controller action: {payload!r}")
             self.authorized = None
             if self.neutralized or self.clock() >= self.deadline:
                 raise DeadlineExceeded()
             self.output.execute(action)
-            if kind == "select":
+            self._button_sequence = attempted
+            if is_a:
                 self.a_presses += 1
             else:
                 self.b_presses += 1
@@ -86,7 +113,7 @@ class SafeOutput(PanSafeOutput):
 
 
 class RunnerProcessor(FrameProcessor):
-    def __init__(self, updater, hover, skill, safe, args, pin, log):
+    def __init__(self, updater, hover, skill, safe, args, pin, log, waypoint=None):
         self.updater, self.hover, self.skill, self.safe = updater, hover, skill, safe
         self.args, self.pin, self.log = args, pin, log
         self.started = None
@@ -98,6 +125,8 @@ class RunnerProcessor(FrameProcessor):
         self.neutral_after_close = False
         self.last_report = None
         self.pin_reports: list[dict[str, Any]] = []
+        self.waypoint = waypoint
+        self.waypoint_active = False
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Action | None:
         if self.started is None:
@@ -114,6 +143,13 @@ class RunnerProcessor(FrameProcessor):
                     self.status = "map_not_open"
             return None
         state = self.updater.update(frame)
+        if self.waypoint_active:
+            action = self.waypoint.step(frame, state, services)
+            if action is not None and self.waypoint.last_press_kind is not None:
+                self.safe.authorize(frame.frame_id, self.waypoint.last_press_kind)
+            if self.waypoint.outcome is not None:
+                self.status = self.waypoint.outcome
+            return action
         if self.closed_at is not None:
             if not self.neutral_after_close:
                 self.neutral_after_close = True
@@ -144,6 +180,9 @@ class RunnerProcessor(FrameProcessor):
                 raise ValueError("unsafe select outside SELECT")
             self.safe.authorize(frame.frame_id, "select")
         if self.skill.outcome == "selected":
+            if self.waypoint is not None:
+                self.waypoint_active = True
+                return action
             self.safe.authorize(frame.frame_id, "close")
             self.closed_at = frame.timestamp
             self.close_fresh_from = (frame.frame_id + self.skill.latency_frames
@@ -163,12 +202,16 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     season = args.season or str(hardware["active_season"])
     pan = load_map_pan_config(config_dir, season)
     config = load_whisper_select_config(config_dir, season)
+    waypoint_config = load_waypoint_teleport_config(config_dir, season) if args.stop_after in ("dialog", "teleport") else None
+    town_config = load_town_config(config_dir, season) if waypoint_config is not None else None
     commands = build_command_registry(load_buttons_config(config_dir / "buttons.yaml"))
     pan.validate_commands(commands)
     if (pan.zoom_in_command, pan.zoom_out_command) != ("map_zoom_in", "map_zoom_out"):
         raise ValueError("runner requires the map_zoom_in and map_zoom_out commands")
     zooms = [dict(commands.get(name)()) for name in (pan.zoom_in_command, pan.zoom_out_command)]
     select_payload = dict(commands.get(config.select_command)())
+    if waypoint_config is not None and select_payload != dict(commands.get("press_a")()):
+        raise ValueError("waypoint teleport requires select_command to match press_a")
     close_payload = dict(commands.get("press_b")())
     if set(close_payload) != {"button_2", "button_2_duration"} or close_payload["button_2"] != 1:
         raise ValueError("press_b must be a B button press")
@@ -179,6 +222,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     started = deps.time()
     deadline = started + args.start_delay + config.max_visits * (
         pan.max_seconds + config.read_timeout_seconds * 2) + 1.0 + 15
+    if waypoint_config is not None and town_config is not None:
+        deadline += (pan.max_seconds + waypoint_config.card_timeout_seconds +
+                     2 * waypoint_config.dialog_timeout_seconds + 2 * town_config.leave_timeout_seconds +
+                     town_config.arrive_timeout_seconds + town_config.confirm_timeout_seconds +
+                     waypoint_config.pin_timeout_seconds)
     status = "interrupted"
     processor = None
     safe = None
@@ -197,14 +245,17 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             text.warmup()
             overrides = load_season_overrides(config_dir, season)
             gate = PhaseGate()
+            detector_names = ["screen_mode", "map_hover", "map_icons", "map_pan"]
+            if waypoint_config is not None:
+                detector_names.extend(("teleport_dialog", "skill_bar_color"))
             detectors = deps.build_detectors(
                 config_dir / "detectors", load_rois(config_dir / "rois.yaml"),
                 hover_text_overrides(overrides, cadence=1),
-                include=("screen_mode", "map_hover", "map_icons", "map_pan"), text_engine=text,
+                include=tuple(detector_names), text_engine=text,
                 season=season, phase_gate=gate)
             updater = GameStateUpdater(detectors, load_health_config(config_dir, season))
             pin = None
-            if args.stop_after == "select":
+            if args.stop_after != "read":
                 navigation = load_navigation_config(config_dir, season)
                 template = Path(navigation["minimap_pin_template_path"])
                 if not template.is_absolute():
@@ -215,10 +266,19 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     raise DeadlineExceeded()
             capture, log, recorder = open_capture_and_record(
                 stack, deps, config_dir, directory, "whisper_select.jsonl", args.record, FrameRecorder, check_deadline)
-            skill = WhisperSelectSkill(commands, config, pan, SurvivalReflex(commands, None, 0, None),
-                                       capture.latency_frames, allow_select=args.stop_after == "select",
+            survival = SurvivalReflex(commands, None, 0, None)
+            stack.callback(survival.clear_expected_absence)
+            skill = WhisperSelectSkill(commands, config, pan, survival,
+                                       capture.latency_frames, allow_select=args.stop_after != "read",
                                        phase_gate=gate, log_stream=log)
-            processor = RunnerProcessor(updater, detectors["map_hover"], skill, safe, args, pin, log)
+            waypoint = None
+            if waypoint_config is not None and town_config is not None:
+                matcher = VocabularyMatcher(load_vocabulary(config_dir / "vocab" / "waypoints.yaml"),
+                                            load_text_config(config_dir, season).vocabulary_match_threshold)
+                waypoint = WaypointTeleportSkill(
+                    commands, waypoint_config, pan, town_config, survival, capture.latency_frames, matcher, pin,
+                    stop_after_dialog=args.stop_after == "dialog", phase_gate=gate, log_stream=log)
+            processor = RunnerProcessor(updater, detectors["map_hover"], skill, safe, args, pin, log, waypoint)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=1), clock=deps.time)
             stack.callback(loop.stop)
             loop.start()
@@ -240,9 +300,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         for item in processor.skill.candidates:
             print(f"candidate={json.dumps(item)}", file=deps.stdout)
         print(f"accepted_record={json.dumps(processor.skill.record)}", file=deps.stdout)
+        if processor.waypoint is not None:
+            print(f"waypoint_record={json.dumps(processor.waypoint.record)}", file=deps.stdout)
         print(f"A_presses={safe.a_presses} B_press={safe.b_presses} pin_visible_after_close="
               f"{json.dumps(processor.pin_reports)}", file=deps.stdout)
-    return 0 if status in ("selected", "accepted_dry") else 130 if status == "interrupted" else 4 if status == "map_not_open" else 5
+    return 0 if status in ("selected", "accepted_dry", "walk", "dialog_cancelled", "ready_to_travel") else 130 if status == "interrupted" else 4 if status == "map_not_open" else 5
 
 
 if __name__ == "__main__":

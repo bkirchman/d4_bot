@@ -1,0 +1,12 @@
+type: teleport_dialog
+cadence: 1
+header:
+  roi: teleport_dialog_header
+  template: configs/templates/teleport_header.png
+  crop: [625, 396, 670, 45]
+  threshold: 0.8
+accept:
+  roi: teleport_dialog_accept
+  template: configs/templates/teleport_accept.png
+  crop: [839, 637, 32, 33]
+  threshold: 0.7

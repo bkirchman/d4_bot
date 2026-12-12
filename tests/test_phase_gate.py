@@ -65,7 +65,7 @@ def _build(gate: PhaseGate | None) -> dict:
     config_dir = ROOT / "configs" / "detectors"
     return build_detectors(
         config_dir, load_rois(ROOT / "configs" / "rois.yaml"), {},
-        include=("screen_mode", "map_hover", "map_icons", "map_pan"), phase_gate=gate,
+        include=("screen_mode", "map_hover", "map_icons", "map_pan", "teleport_dialog"), phase_gate=gate,
     )
 
 
@@ -74,11 +74,13 @@ def test_build_detectors_wires_gate_only_into_heavy_detectors() -> None:
     assert ungated["screen_mode"].gate is None
     assert ungated["map_hover"]._cadenced.gate is None
     assert ungated["map_icons"]._cadenced.gate is None
+    assert ungated["teleport_dialog"]._cadenced.gate is None
     gate = PhaseGate()
     gated = _build(gate)
     assert gated["screen_mode"].gate is gate
     assert gated["map_hover"]._cadenced.gate is gate
     assert gated["map_icons"]._cadenced.gate is gate
+    assert gated["teleport_dialog"]._cadenced.gate is gate
     pan = gated["map_pan"]
     assert pan.screen.gate is None and pan.hover._cadenced.gate is None
-    assert set(PhaseGate.GATED_DETECTORS) == {"screen_mode", "map_hover", "map_icons"}
+    assert set(PhaseGate.GATED_DETECTORS) == {"screen_mode", "map_hover", "map_icons", "teleport_dialog"}

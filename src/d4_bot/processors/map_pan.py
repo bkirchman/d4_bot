@@ -167,6 +167,7 @@ class MapPanSkill:
         latency_frames: int, target_kind: IconKind, selector: Selector | None = None, *,
         reject_positions: tuple[tuple[int, int], ...] = (), expected_title: str | None = None,
         log_stream: TextIO | None = None, phase_gate: PhaseGate | None = None,
+        include_city: bool = False,
     ) -> None:
         config.validate_commands(commands)
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
@@ -175,11 +176,15 @@ class MapPanSkill:
             raise ValueError("unsupported map target kind")
         if expected_title is not None and (not isinstance(expected_title, str) or not expected_title.strip()):
             raise ValueError("expected_title must be non-empty when supplied")
+        if not isinstance(include_city, bool) or (include_city and target_kind != "waypoint"):
+            raise ValueError("include_city requires a waypoint target")
         self.config = config
         self.commands = commands
         self.survival = survival
         self.latency_frames = latency_frames
         self.target_kind = target_kind
+        self.include_city = include_city
+        self._selected_kind: IconKind | None = None
         self.selector = selector
         self.reject_positions = reject_positions
         self.expected_title = expected_title
@@ -537,7 +542,7 @@ class MapPanSkill:
 
     def _associate(self, candidates: tuple[Candidate, ...], frame_id: int) -> Candidate | None:
         assert self._position is not None
-        allowed = [c for c in candidates if c.kind == self.target_kind and not c.occluded]
+        allowed = [c for c in candidates if c.kind == (self._selected_kind or self.target_kind) and not c.occluded]
         if not allowed:
             return None
         # Target identity: only icons near the odometry-tracked target position; never the nearest icon.
@@ -596,7 +601,7 @@ class MapPanSkill:
             return False
         selected = [c for c in candidates if c.state == "selected"]
         if selected:
-            return any(c.kind == self.target_kind and not c.occluded
+            return any(c.kind == (self._selected_kind or self.target_kind) and not c.occluded
                        and self._position is not None
                        and math.hypot(c.cx - self._position[0], c.cy - self._position[1]) < 12
                        for c in selected)
@@ -764,7 +769,8 @@ class MapPanSkill:
             self._push_invalid = True
         if self.state == MapPanState.SELECT:
             center = self.config.reticle_center
-            allowed = tuple(c for c in candidates if c.kind == self.target_kind and not c.occluded and not any(
+            allowed = tuple(c for c in candidates if (c.kind == self.target_kind or
+                            (self.include_city and c.kind == "city")) and not c.occluded and not any(
                 math.hypot(c.cx - x, c.cy - y) <= self.config.neighbours_radius_px for x, y in self.reject_positions
             ))
             chosen = self.selector(allowed) if self.selector is not None else (
@@ -788,6 +794,7 @@ class MapPanSkill:
                 return None
             if chosen not in allowed:
                 raise ValueError("selector returned a candidate outside the eligible set")
+            self._selected_kind = chosen.kind
             self._position = np.array([chosen.cx, chosen.cy], dtype=np.float64)
             self._state = MapPanState.COARSE
             self._log(frame, "decision", selected_kind=chosen.kind)
