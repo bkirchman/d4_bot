@@ -1,0 +1,10 @@
+name: paladin_melee
+opener: []
+engage: [press_y, press_left_trigger] # Fanaticism (Weaken), Defiance (Unstoppable)
+sustain: {command: sustain_x, hold_behaviour: aim, refresh_ticks: 15} # PLACEHOLDER: tuned from the first live run
+potion: {command: press_lb}
+rotation:
+  - {command: press_a, every_seconds: 5.0} # Clash: 6 s buff; PLACEHOLDER: tuned from the first live run
+  - {command: press_rt, every_seconds: 4.0, min_health_fraction: 0.5} # Rally costs life; PLACEHOLDER: tuned from the first live run
+  - {command: press_rb, every_seconds: 10.0} # Holy Light active; PLACEHOLDER: tuned from the first live run
+melee_reach_px: 12 # PLACEHOLDER: minimap px; tuned from the first live run

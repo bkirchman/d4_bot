@@ -244,7 +244,7 @@ def test_scripts_stall_event_and_summary_include_kind_and_bearing(tmp_path, monk
             self.latest_state = state(0, 100, [(40, 0, "red")])
             self.counters = SimpleNamespace(episodes=1, engagements=0, combat_timeouts=0, potions_used=0,
                                             bursts_sent=0, sustains_sent=0, aims_sent=0, suspends=0, ticks=3,
-                                            stalls=1)
+                                            stalls=1, rotation_casts=0)
 
         def process(self, frame, services):
             if frame.frame_id == 0:

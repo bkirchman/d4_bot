@@ -35,6 +35,8 @@ class CombatCounters:
     aims_sent: int
     combat_timeouts: int
     stalls: int = 0
+    steps_sent: int = 0
+    rotation_casts: int = 0
 
 
 class CombatProcessor(FrameProcessor):
@@ -52,6 +54,7 @@ class CombatProcessor(FrameProcessor):
         standalone_survival: bool = True,
         left_world_seconds: float | None = None,
         episodic: bool = False,
+        step_command: str = "move_nav_burst",
     ) -> None:
         if episodic and standalone_survival:
             raise ValueError("episodic mode requires standalone_survival=False (the arbiter owns survival)")
@@ -65,19 +68,29 @@ class CombatProcessor(FrameProcessor):
         ):
             raise ValueError("potion_cooldown_seconds must be finite and non-negative")
         names = list(loadout.opener + loadout.engage)
+        names.extend(step.command for step in loadout.rotation)
         if loadout.sustain is not None:
             names.append(loadout.sustain.command)
         if loadout.potion is not None:
             names.append(loadout.potion.command)
+        if loadout.melee_reach_px is not None:
+            names.append(step_command)
         for name in names:
             if name not in commands:
                 raise ValueError(f"combat loadout uses unknown command '{name}'")
+        if loadout.melee_reach_px is not None:
+            step_payload = commands.get(step_command)()
+            duration = step_payload.get("move_duration")
+            if (set(step_payload) != {"move_x", "move_y", "move_duration"}
+                    or isinstance(duration, bool) or not isinstance(duration, int) or duration <= 0):
+                raise ValueError(f"step command '{step_command}' must be a bounded stick-only move")
 
         self._updater = updater
         self._state_differ = state_differ
         self._commands = commands
         self._loadout = loadout
         self._config = config
+        self._step_command = step_command
         self._latency_frames = latency_frames
         self._episodic = episodic
         self._survival = (
@@ -108,6 +121,9 @@ class CombatProcessor(FrameProcessor):
         self._verify_start = 0
         self._engagements = 0
         self._sustains_sent = 0
+        self._steps_sent = 0
+        self._rotation_casts = 0
+        self._rotation_last_sent: list[float | None] = [None] * len(loadout.rotation)
         self._openers_sent = 0
         self._engage_casts = 0
         self._ticks = 0
@@ -160,9 +176,9 @@ class CombatProcessor(FrameProcessor):
             return True
         return (
             self._combat_state == CombatState.IDLE
-            and self._last_sustain_timestamp is not None
+            and self._last_episode_result != "stalled"
             and self._latest_frame_timestamp is not None
-            and self._latest_frame_timestamp < self._last_sustain_timestamp + self._sustain_press_ms / 1000
+            and self._sustain_held(self._latest_frame_timestamp)
         )
 
     @property
@@ -205,6 +221,8 @@ class CombatProcessor(FrameProcessor):
             aims_sent=self._aims_sent,
             combat_timeouts=self._combat_timeouts,
             stalls=self._stalls,
+            steps_sent=self._steps_sent,
+            rotation_casts=self._rotation_casts,
         )
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Optional[Action]:
@@ -257,6 +275,30 @@ class CombatProcessor(FrameProcessor):
                 self._engage_casts += 1
             return action
 
+        if self._combat_state in (CombatState.ATTACKING, CombatState.KILL_VERIFY):
+            due: list[tuple[float, int]] = []
+            for index, rotation in enumerate(self._loadout.rotation):
+                last = self._rotation_last_sent[index]
+                if last is not None and frame.timestamp < last + rotation.every_seconds:
+                    continue
+                if rotation.min_health_fraction is not None and (
+                    state.health_status not in ("LOW", "OK")
+                    or not state.health_liquid_found
+                    or state.health_fill_fraction is None
+                    or not math.isfinite(state.health_fill_fraction)
+                    or not rotation.min_health_fraction <= state.health_fill_fraction <= 1
+                ):
+                    continue
+                due.append((float("-inf") if last is None else last + rotation.every_seconds, index))
+            if due:
+                if self._sustain_held(frame.timestamp):
+                    return None
+                _, index = min(due)
+                action = self._action(frame, self._loadout.rotation[index].command)
+                self._rotation_last_sent[index] = frame.timestamp
+                self._rotation_casts += 1
+                return action
+
         sustain = self._loadout.sustain
         if (
             sustain is not None
@@ -266,8 +308,20 @@ class CombatProcessor(FrameProcessor):
                 or frame.frame_id - self._last_sustain_frame_id >= sustain.refresh_ticks
             )
         ):
-            action = self._action(frame, sustain.command)
             cluster = state.minimap_enemy_dots.nearest_cluster if state.minimap_enemy_dots is not None else None
+            if (self._loadout.melee_reach_px is not None and cluster is not None
+                    and cluster.distance > self._loadout.melee_reach_px):
+                if self._sustain_held(frame.timestamp):
+                    return None
+                magnitude = self._config.aim_stick_magnitude
+                payload = dict(self._commands.get(self._step_command)())
+                payload["move_x"] = _clamp(round(cluster.dx / cluster.distance * magnitude), -magnitude, magnitude)
+                payload["move_y"] = _clamp(round(cluster.dy / cluster.distance * magnitude), -magnitude, magnitude)
+                self._last_sustain_frame_id = frame.frame_id
+                self._last_aim_bearing = None
+                self._steps_sent += 1
+                return Action(frame_id=frame.frame_id, timestamp=frame.timestamp, payload=payload)
+            action = self._action(frame, sustain.command)
             if sustain.hold_behaviour == "aim" and cluster is not None and cluster.distance > 0:
                 bearing = math.atan2(cluster.dy, cluster.dx)
                 difference = (
@@ -317,6 +371,7 @@ class CombatProcessor(FrameProcessor):
                 self._last_episode_result = None
                 self._last_sustain_frame_id = None
                 self._last_aim_bearing = None
+                self._rotation_last_sent = [None] * len(self._loadout.rotation)
                 self._pending.extend((name, "engage") for name in self._loadout.engage)
             elif not self._episodic and frame.timestamp - self._idle_start >= self._config.idle_clear_seconds:
                 self._terminate("combat_clear")
@@ -440,7 +495,6 @@ class CombatProcessor(FrameProcessor):
         self._last_stall_kind = kind
         self._pending.clear()
         self._last_sustain_frame_id = None
-        self._last_sustain_timestamp = None
         self._last_aim_bearing = None
         self._enter_idle(frame.timestamp)
         self._last_episode_result = "stalled"
@@ -458,6 +512,12 @@ class CombatProcessor(FrameProcessor):
         return Action(
             frame_id=frame.frame_id, timestamp=frame.timestamp,
             payload=dict(self._commands.get(name)()),
+        )
+
+    def _sustain_held(self, timestamp: float) -> bool:
+        return (
+            self._last_sustain_timestamp is not None
+            and timestamp < self._last_sustain_timestamp + self._sustain_press_ms / 1000
         )
 
     def _check_sustain_safety(self, services: Mapping[str, Any]) -> None:

@@ -26,8 +26,8 @@ def test_refuses_non_empty_record_dir(tmp_path: Path) -> None:
         shutil.copy2(REPO_ROOT / "configs" / name, config_dir / name)
     (config_dir / "loadouts").mkdir()
     shutil.copy2(
-        REPO_ROOT / "configs" / "loadouts" / "blazing_scream_warlock.yaml",
-        config_dir / "loadouts" / "blazing_scream_warlock.yaml",
+        REPO_ROOT / "configs" / "loadouts" / "paladin_melee.yaml",
+        config_dir / "loadouts" / "paladin_melee.yaml",
     )
     (config_dir / "detectors").mkdir()
     record_dir = tmp_path / "record"
@@ -94,6 +94,7 @@ def _run_with_status(
             self.counters = TravelCounters(
                 episodes=1, engagements=2, combat_timeouts=3, potions_used=4,
                 bursts_sent=5, sustains_sent=6, aims_sent=7, suspends=8, ticks=30 if verbose else 9,
+                rotation_casts=11,
             )
 
         def process(self, frame: StampedFrame, services: object) -> None:
@@ -147,7 +148,7 @@ def test_arrived_exit_code_and_terminal_fields(monkeypatch: pytest.MonkeyPatch) 
     terminal = next(line for line in output.splitlines() if line.startswith("TERMINAL "))
     for field in (
         "status=arrived", "episodes=1", "engagements=2", "combat_timeouts=3",
-        "potions_used=4", "bursts_sent=5", "sustains_sent=6", "aims_sent=7",
+        "potions_used=4", "bursts_sent=5", "sustains_sent=6", "rotation_casts=11", "aims_sent=7",
         "suspends=8", "ticks=9", "elapsed_s=0.000", "fps=None", "stalls=0",
     ):
         assert field in terminal

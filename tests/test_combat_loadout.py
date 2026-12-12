@@ -11,7 +11,7 @@ SRC_ROOT = REPO_ROOT / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from d4_bot.combat.loadout import CombatLoadout, load_combat_loadout
+from d4_bot.combat.loadout import CombatLoadout, RotationStep, SustainSpec, load_combat_loadout
 from d4_bot.commands import build_command_registry, load_buttons_config
 
 
@@ -61,6 +61,8 @@ def test_real_button_config_builds_commands_and_preserves_existing_payloads() ->
     assert registry.get("press_a")() == {"button_1": 1, "button_1_duration": 80}
     assert registry.get("press_b")() == {"button_2": 1, "button_2_duration": 80}
     assert registry.get("press_left_trigger")() == {"trigger_lt": 100, "trigger_lt_duration": 80}
+    assert registry.get("press_rt")() == {"trigger": 100, "trigger_duration": 80}
+    assert registry.get("sustain_x")() == {"button_0": 1, "button_0_duration": 500}
     assert registry.get("move_nav_burst")() == {
         "move_x": 0, "move_y": -100, "move_duration": 400,
     }
@@ -81,6 +83,19 @@ def test_real_combat_loadout_loads_against_button_registry() -> None:
     )
     assert loadout.potion is not None and loadout.potion.command == "press_lb"
     assert loadout.rotation == ()
+    assert loadout.melee_reach_px is None
+
+
+def test_paladin_melee_loadout() -> None:
+    loadout = load_combat_loadout(REPO_ROOT / "configs" / "loadouts" / "paladin_melee.yaml", REGISTRY_NAMES)
+    assert loadout.name == "paladin_melee" and loadout.opener == ()
+    assert loadout.engage == ("press_y", "press_left_trigger")
+    assert loadout.rotation == (
+        RotationStep("press_a", 5.0), RotationStep("press_rt", 4.0, 0.5), RotationStep("press_rb", 10.0),
+    )
+    assert loadout.potion is not None and loadout.potion.command == "press_lb"
+    assert loadout.sustain == SustainSpec("sustain_x", 15, "aim")
+    assert loadout.melee_reach_px == 12
 
 
 def _write_loadout(tmp_path: Path, data: dict) -> Path:
@@ -104,6 +119,22 @@ def _base_loadout() -> dict:
     }
 
 
+@pytest.mark.parametrize("value", [0, -1, True, "12", float("nan"), float("inf")])
+def test_invalid_melee_reach_names_file_and_key(tmp_path: Path, value: object) -> None:
+    data = _base_loadout()
+    data["melee_reach_px"] = value
+    with pytest.raises(ValueError, match=r"loadout\.yaml: melee_reach_px:"):
+        load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
+
+
+@pytest.mark.parametrize("value", [None, 2.5])
+def test_optional_melee_reach(tmp_path: Path, value: float | None) -> None:
+    data = _base_loadout()
+    assert load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES).melee_reach_px is None
+    data["melee_reach_px"] = value
+    assert load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES).melee_reach_px == value
+
+
 @pytest.mark.parametrize(
     ("field", "command"),
     [
@@ -111,7 +142,7 @@ def _base_loadout() -> dict:
         ("engage", ["missing"]),
         ("sustain", {"command": "missing", "refresh_ticks": 1, "hold_behaviour": "aim"}),
         ("potion", {"command": "missing"}),
-        ("rotation", [{"command": "missing", "delay_ticks": 0, "gate": "none"}]),
+        ("rotation", [{"command": "missing", "every_seconds": 1}]),
     ],
 )
 def test_loadout_rejects_unknown_commands(tmp_path: Path, field: str, command: object) -> None:
@@ -145,34 +176,27 @@ def test_loadout_rejects_missing_sustain_keys(tmp_path: Path, key: str) -> None:
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 
-@pytest.mark.parametrize("gate", ["resource", "cooldown", "unsupported"])
-def test_loadout_rejects_unsupported_rotation_gate(tmp_path: Path, gate: str) -> None:
+@pytest.mark.parametrize("value", [0, -1, True, "2", float("nan"), float("inf")])
+def test_loadout_rejects_invalid_rotation_interval(tmp_path: Path, value: object) -> None:
     data = _base_loadout()
-    data["rotation"] = [{"command": "press_x", "delay_ticks": 0, "gate": gate}]
-    with pytest.raises(ValueError, match=f"gate '{gate}' is not supported in M1 v0"):
+    data["rotation"] = [{"command": "press_x", "every_seconds": value}]
+    with pytest.raises(ValueError, match=r"loadout\.yaml: rotation\[0\]\.every_seconds:"):
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("gate_field", "resource"),
-        ("gate_threshold", 5),
-        ("gate_polarity", "below"),
-    ],
-)
-def test_loadout_rejects_gate_fields_when_gate_is_none(tmp_path: Path, field: str, value: object) -> None:
+@pytest.mark.parametrize("value", [0, -1, 1.01, True, "0.5", float("nan"), float("inf")])
+def test_loadout_rejects_invalid_rotation_health(tmp_path: Path, value: object) -> None:
     data = _base_loadout()
-    data["rotation"] = [{"command": "press_x", "delay_ticks": 0, "gate": "none", field: value}]
-    with pytest.raises(ValueError, match=f"rotation\\[0\\].{field}"):
+    data["rotation"] = [{"command": "press_x", "every_seconds": 1, "min_health_fraction": value}]
+    with pytest.raises(ValueError, match=r"loadout\.yaml: rotation\[0\]\.min_health_fraction:"):
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 
-@pytest.mark.parametrize("delay", [-1, True, 1.5])
-def test_loadout_rejects_invalid_rotation_delay(tmp_path: Path, delay: object) -> None:
+@pytest.mark.parametrize("field", ["delay_ticks", "gate", "unknown"])
+def test_loadout_rejects_old_or_unknown_rotation_keys(tmp_path: Path, field: str) -> None:
     data = _base_loadout()
-    data["rotation"] = [{"command": "press_x", "delay_ticks": delay, "gate": "none"}]
-    with pytest.raises(ValueError, match="rotation\\[0\\].delay_ticks"):
+    data["rotation"] = [{"command": "press_x", "every_seconds": 1, field: None}]
+    with pytest.raises(ValueError, match=rf"loadout\.yaml: rotation\[0\]\.{field}: unknown key"):
         load_combat_loadout(_write_loadout(tmp_path, data), REGISTRY_NAMES)
 
 

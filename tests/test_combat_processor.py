@@ -19,7 +19,7 @@ from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
 
 from d4_bot.combat.config import CombatConfig, load_combat_config
-from d4_bot.combat.loadout import CombatLoadout, PotionSpec, SustainSpec, load_combat_loadout
+from d4_bot.combat.loadout import CombatLoadout, PotionSpec, RotationStep, SustainSpec, load_combat_loadout
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors.minimap_enemy_dots import ClusterBearing, MinimapEnemyDotsResult
 from d4_bot.health import load_health_config
@@ -30,7 +30,9 @@ from d4_bot.state import GameState, GameStateUpdater, StateDiff, diff
 CONFIG_DIR = REPO_ROOT / "configs"
 BUTTONS = load_buttons_config(CONFIG_DIR / "buttons.yaml")
 CONFIG = load_combat_config(CONFIG_DIR, "s09")
-LOADOUT = load_combat_loadout(CONFIG.loadout_path, set(BUTTONS))
+LOADOUT = load_combat_loadout(CONFIG_DIR / "loadouts" / "blazing_scream_warlock.yaml", set(BUTTONS))
+PALADIN = load_combat_loadout(CONFIG.loadout_path, set(BUTTONS))
+MELEE_ONLY = replace(PALADIN, engage=(), rotation=(), sustain=SustainSpec("sustain_a", 15))
 COOLDOWN = load_health_config(CONFIG_DIR, "s09").potion_cooldown_s
 
 
@@ -57,7 +59,7 @@ class Rig:
     def tick(
         self, frame_id: int, *, timestamp: float | None = None,
         enemy: bool = False, nearby: bool = False, low: bool = False, mode: str = "IN_WORLD",
-        origin: int | None = None,
+        origin: int | None = None, health: float | None = None, health_status: str | None = None,
     ) -> Action | None:
         timestamp = frame_id / self.services["capture"].fps if timestamp is None else timestamp
         self.updater.states.append(GameState(
@@ -66,6 +68,9 @@ class Rig:
             enemy_present=enemy, enemy_present_frame_id=frame_id,
             enemy_nearby=nearby, enemy_nearby_frame_id=frame_id if origin is None else origin,
             health_low=low, screen_mode=mode,
+            health_fill_fraction=health, health_liquid_found=health is not None,
+            health_fill_frame_id=frame_id if health is not None else None,
+            health_status=health_status if health_status is not None else ("OK" if health is not None else "UNKNOWN"),
         ))
         return self.processor.process(StampedFrame(frame_id, timestamp, None), self.services)
 
@@ -703,6 +708,180 @@ def _aim_tick(
 def _bearing(degrees: float) -> ClusterBearing:
     radians = math.radians(degrees)
     return ClusterBearing(20 * math.cos(radians), 20 * math.sin(radians), 20, 1)
+
+
+def test_paladin_engage_then_rotation_before_sustain_and_potion_preempts() -> None:
+    rig = _rig(loadout=PALADIN)
+    assert rig.tick(0) is None
+    rig.expect(rig.tick(1, enemy=True, low=True), "press_lb")
+    rig.expect(rig.tick(2, enemy=True), "press_y")
+    rig.expect(rig.tick(3, enemy=True), "press_left_trigger")
+    rig.expect(rig.tick(4, enemy=True), "press_a")
+    rig.expect(rig.tick(5, enemy=True), "press_rb")
+    rig.expect(rig.tick(6, enemy=True), "sustain_x")
+    assert rig.processor.counters.rotation_casts == 2
+
+
+def test_rotation_waits_for_x_release_then_precedes_step() -> None:
+    loadout = replace(PALADIN, engage=(), rotation=(RotationStep("press_a", 1),))
+    rig = _aim_rig(loadout=loadout)
+    near, far = ClusterBearing(6, -8, 10, 1), ClusterBearing(12, -16, 20, 1)
+    rig.expect(_aim_tick(rig, 0, timestamp=0, cluster=near), "press_a")
+    assert _aim_tick(rig, 1, timestamp=.01, cluster=near).payload["button_0"] == 1
+    assert _aim_tick(rig, 16, timestamp=.9, cluster=near).payload["button_0"] == 1
+    assert _aim_tick(rig, 31, timestamp=1.0, cluster=far) is None
+    assert _aim_tick(rig, 32, timestamp=1.399, cluster=far) is None
+    rig.expect(_aim_tick(rig, 33, timestamp=1.4, cluster=far), "press_a")
+    step = _aim_tick(rig, 34, timestamp=1.41, cluster=far)
+    assert step is not None and step.payload == {"move_x": 60, "move_y": -80, "move_duration": 400}
+    assert rig.processor.counters.rotation_casts == 2 and rig.processor.counters.steps_sent == 1
+
+
+@pytest.mark.parametrize("fps", [15, 60])
+def test_rotation_uses_seconds_not_frame_rate(fps: int) -> None:
+    loadout = replace(PALADIN, engage=(), sustain=None, melee_reach_px=None,
+                      rotation=(RotationStep("press_a", 5),))
+    rig = _rig(loadout=loadout, fps=fps)
+    casts = []
+    for frame in range(11 * fps + 1):
+        action = rig.tick(frame, timestamp=frame / fps, enemy=True)
+        if action is not None:
+            rig.expect(action, "press_a")
+            casts.append(action.timestamp)
+    assert casts == pytest.approx([0, 5, 10], abs=1 / fps)
+
+
+@pytest.mark.parametrize(("health", "status", "expected"), [
+    (0.4, "LOW", False), (None, "UNKNOWN", False), (0.6, "UNKNOWN", False),
+    (0.6, "OCCLUDED", False), (0.6, "LOW", True), (0.5, "OK", True),
+])
+def test_rotation_health_gate(health: float | None, status: str, expected: bool) -> None:
+    loadout = replace(PALADIN, engage=(), sustain=None, melee_reach_px=None,
+                      rotation=(RotationStep("press_rt", 4, .5),))
+    rig = _rig(loadout=loadout)
+    action = rig.tick(0, enemy=True, health=health, health_status=status)
+    if expected:
+        rig.expect(action, "press_rt")
+    else:
+        assert action is None
+    assert rig.processor.counters.rotation_casts == int(expected)
+
+
+def test_rotation_most_overdue_and_one_per_tick() -> None:
+    loadout = replace(PALADIN, engage=(), sustain=None, melee_reach_px=None,
+                      rotation=(RotationStep("press_a", 5), RotationStep("press_rb", 2)))
+    rig = _rig(loadout=loadout)
+    assert rig.tick(0) is None
+    rig.expect(rig.tick(1, timestamp=1, enemy=True), "press_a")
+    rig.expect(rig.tick(2, timestamp=1, enemy=True), "press_rb")
+    rig.expect(rig.tick(3, timestamp=7, enemy=True), "press_rb")
+    rig.expect(rig.tick(4, timestamp=7, enemy=True), "press_a")
+    assert rig.processor.counters.rotation_casts == 4
+
+
+def test_rotation_restarts_on_next_engagement_not_kill_verify_flicker() -> None:
+    config = replace(CONFIG, kill_verify_extra_ticks=1)
+    loadout = replace(PALADIN, engage=(), sustain=None, melee_reach_px=None,
+                      rotation=(RotationStep("press_a", 5),))
+    rig = _rig(loadout=loadout, config=config, latency=0)
+    rig.expect(rig.tick(0, enemy=True), "press_a")
+    assert rig.tick(1) is None
+    assert rig.tick(2, enemy=True) is None
+    assert rig.tick(3) is None
+    assert rig.tick(4) is None
+    assert rig.processor.combat_state == CombatState.IDLE
+    rig.expect(rig.tick(5, enemy=True), "press_a")
+
+
+def test_rotation_remembers_x_hold_after_stall_and_reengagement() -> None:
+    config = replace(CONFIG, stall_window_seconds=1.0)
+    loadout = replace(PALADIN, engage=(), rotation=(RotationStep("press_a", 10),))
+    rig = _aim_rig(loadout=loadout, config=config, episodic=True)
+
+    def tick(frame_id: int, timestamp: float) -> Action | None:
+        frame = StampedFrame(frame_id, timestamp, None)
+        state = GameState(frame_id, timestamp, False, frame_id, enemy_present=True,
+                          enemy_present_frame_id=frame_id, screen_mode="IN_WORLD",
+                          target_bar_fill_px=100, target_bar_fill_frame_id=frame_id)
+        return rig.processor.step(frame, state, rig.services)
+
+    rig.expect(tick(0, 0), "press_a")
+    rig.expect(tick(1, .9), "sustain_x")
+    assert tick(2, 1) is None
+    assert rig.processor.last_episode_result == "stalled" and not rig.processor.episode_active
+    assert tick(3, 1.1) is None
+    rig.expect(tick(4, 1.4), "press_a")
+
+
+def test_melee_disabled_far_cluster_preserves_sustain() -> None:
+    rig = _aim_rig(loadout=replace(MELEE_ONLY, melee_reach_px=None))
+    action = _aim_tick(rig, 0, cluster=ClusterBearing(-12, 16, 20, 1))
+    assert action is not None
+    assert action.payload == {"button_1": 1, "button_1_duration": 500,
+                              "move_x": -60, "move_y": 80, "move_duration": CONFIG.aim_move_duration_ms}
+    assert rig.processor.counters.sustains_sent == rig.processor.counters.aims_sent == 1
+    assert rig.processor.counters.steps_sent == 0
+
+
+def test_melee_far_steps_and_preserves_episode_cadence() -> None:
+    rig = _aim_rig(loadout=MELEE_ONLY, episodic=True)
+    cluster = ClusterBearing(-12, 16, 20, 1)
+    action = _aim_tick(rig, 0, cluster=cluster)
+    assert action is not None and action.payload == {"move_x": -60, "move_y": 80, "move_duration": 400}
+    assert rig.processor.episode_active and rig.processor.combat_state == CombatState.ATTACKING
+    assert rig.processor.counters.steps_sent == 1 and rig.processor.counters.sustains_sent == 0
+    for frame in range(1, 15):
+        assert _aim_tick(rig, frame, cluster=cluster) is None
+    assert _aim_tick(rig, 15, cluster=cluster).payload == action.payload
+    assert rig.processor.counters.steps_sent == 2 and rig.processor.counters.aims_sent == 0
+
+
+def test_melee_within_reach_aims_and_missing_cluster_sustains() -> None:
+    rig = _aim_rig(loadout=MELEE_ONLY)
+    action = _aim_tick(rig, 0, cluster=ClusterBearing(6, -8, 10, 1))
+    assert action is not None and action.payload == {
+        "button_1": 1, "button_1_duration": 500, "move_x": 60, "move_y": -80,
+        "move_duration": CONFIG.aim_move_duration_ms}
+    rig.expect(_aim_tick(rig, 15, cluster=None), "sustain_a")
+    assert rig.processor.counters.sustains_sent == 2 and rig.processor.counters.steps_sent == 0
+
+
+def test_melee_waits_for_a_release_then_reaims_after_step() -> None:
+    rig = _aim_rig(loadout=MELEE_ONLY)
+    near = ClusterBearing(6, -8, 10, 1)
+    far = ClusterBearing(12, -16, 20, 1)
+    assert _aim_tick(rig, 0, cluster=near).payload["button_1"] == 1
+    assert _aim_tick(rig, 15, cluster=far, timestamp=.25) is None
+    assert _aim_tick(rig, 29, cluster=far, timestamp=.499) is None
+    assert rig.processor.counters.sustains_sent == 1 and rig.processor.counters.steps_sent == 0
+    action = _aim_tick(rig, 30, cluster=far, timestamp=.5)
+    assert action is not None and action.payload == {"move_x": 60, "move_y": -80, "move_duration": 400}
+    assert rig.processor._last_aim_bearing is None
+    assert _aim_tick(rig, 44, cluster=near, timestamp=.733) is None
+    action = _aim_tick(rig, 45, cluster=near, timestamp=.75)
+    assert action is not None and action.payload["button_1"] == 1 and "move_duration" in action.payload
+    assert rig.processor.counters.sustains_sent == 2 and rig.processor.counters.steps_sent == 1
+
+
+def test_melee_step_command_is_validated() -> None:
+    rig = _rig()
+    with pytest.raises(ValueError, match="unknown command 'missing'"):
+        CombatProcessor(None, diff, rig.commands, PALADIN, CONFIG, 0, COOLDOWN, step_command="missing")
+    with pytest.raises(ValueError, match="stick-only"):
+        CombatProcessor(None, diff, rig.commands, PALADIN, CONFIG, 0, COOLDOWN, step_command="sustain_a")
+
+
+def test_melee_steps_in_kill_verify_and_uses_custom_command() -> None:
+    rig = _aim_rig(loadout=MELEE_ONLY, config=replace(CONFIG, kill_verify_extra_ticks=30))
+    rig.commands.register("custom_step", lambda: {"move_x": 0, "move_y": 0, "move_duration": 123})
+    rig.processor = CombatProcessor(None, diff, rig.commands, MELEE_ONLY, rig.config, 0, COOLDOWN,
+                                    step_command="custom_step")
+    far = ClusterBearing(12, -16, 20, 1)
+    assert _aim_tick(rig, 0, cluster=far).payload["move_duration"] == 123
+    action = _aim_tick(rig, 15, cluster=far, enemy=False)
+    assert rig.processor.combat_state == CombatState.KILL_VERIFY
+    assert action is not None and action.payload == {"move_x": 60, "move_y": -80, "move_duration": 123}
+    assert rig.processor.counters.steps_sent == 2 and rig.processor.episode_active
 
 
 @pytest.mark.parametrize("duration", [500, 501])

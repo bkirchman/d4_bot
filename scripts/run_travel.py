@@ -356,7 +356,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             if duration_ms is not None:
                 print(f"Sustain self-releases within {duration_ms} ms without further refreshes.", file=deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
-            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0 bar_stalls=0 far_dot_stalls=0 static_stalls=0 pursuit_exclusions=0 minimap_samples=0 minimap_sample_failures=0", file=deps.stdout)
+            print("TERMINAL status=interrupted episodes=0 engagements=0 combat_timeouts=0 potions_used=0 bursts_sent=0 sustains_sent=0 rotation_casts=0 aims_sent=0 suspends=0 ticks=0 elapsed_s=0.000 fps=None anomaly_snapshots=0 anomaly_failures=0 stalls=0 bar_stalls=0 far_dot_stalls=0 static_stalls=0 pursuit_exclusions=0 minimap_samples=0 minimap_sample_failures=0", file=deps.stdout)
             return EXIT_CODES["interrupted"]
 
         assert processor is not None
@@ -444,7 +444,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         print(
             f"TERMINAL status={status} episodes={counters.episodes} engagements={counters.engagements} "
             f"combat_timeouts={counters.combat_timeouts} potions_used={counters.potions_used} "
-            f"bursts_sent={counters.bursts_sent} sustains_sent={counters.sustains_sent} "
+            f"bursts_sent={counters.bursts_sent} sustains_sent={counters.sustains_sent} rotation_casts={counters.rotation_casts} "
             f"aims_sent={counters.aims_sent} suspends={counters.suspends} ticks={counters.ticks} "
             f"elapsed_s={elapsed:.3f} fps={loop.achieved_fps} "
             f"anomaly_snapshots={anomaly.snapshots if anomaly else 0} "

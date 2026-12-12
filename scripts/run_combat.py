@@ -269,7 +269,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             _report_interrupt(duration_ms, deps.stdout)
             _event(events, first_frame, processor, "terminal", status="interrupted")
             print(
-                "TERMINAL status=interrupted engagements=0 potions_used=0 sustains_sent=0 "
+                "TERMINAL status=interrupted engagements=0 potions_used=0 sustains_sent=0 rotation_casts=0 "
                 "engage_casts=0 openers_sent=0 ticks=0 elapsed_s=0.000 fps=None",
                 file=deps.stdout,
             )
@@ -359,7 +359,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         _event(events, last_frame, processor, "terminal", status=status)
         print(
             f"TERMINAL status={status} engagements={counters.engagements} potions_used={counters.potions_used} "
-            f"sustains_sent={counters.sustains_sent} aims_sent={counters.aims_sent} engage_casts={counters.engage_casts} "
+            f"sustains_sent={counters.sustains_sent} rotation_casts={counters.rotation_casts} aims_sent={counters.aims_sent} engage_casts={counters.engage_casts} "
             f"openers_sent={counters.openers_sent} ticks={counters.ticks} elapsed_s={elapsed:.3f} "
             f"fps={loop.achieved_fps}", file=deps.stdout,
         )

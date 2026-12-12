@@ -108,6 +108,7 @@ class Stack:
             self.config_dir / "loadouts" / "blazing_scream_warlock.yaml",
         )
         values = yaml.safe_load((self.config_dir / "combat.yaml").read_text(encoding="utf-8"))
+        values["combat"]["loadout_path"] = "loadouts/blazing_scream_warlock.yaml"
         values["combat"].update(config or {})
         values["combat"]["record_output_dir"] = str(tmp_path / "default_recording")
         (self.config_dir / "combat.yaml").write_text(yaml.safe_dump(values), encoding="utf-8")
@@ -269,6 +270,7 @@ def test_fake_stack_end_to_end_two_engagements_and_cadence(tmp_path: Path, monke
     assert "TERMINAL status=max_engagements engagements=2 potions_used=0" in summary
     assert "engage_casts=2 openers_sent=1" in summary
     assert f"sustains_sent={names.count('sustain_a')}" in summary
+    assert "rotation_casts=0" in summary
     assert f"ticks={stack.capture.frame_id}" in summary
     assert f"elapsed_s={(stack.capture.frame_id - 1) / stack.capture.fps:.3f}" in summary
     assert stack.loops[0].achieved_fps == pytest.approx(stack.capture.fps)

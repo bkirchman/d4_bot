@@ -1,6 +1,6 @@
 # Every value except loadout_path is a placeholder tuned in the live combat test.
 combat:
-  loadout_path: loadouts/blazing_scream_warlock.yaml # relative to the config dir
+  loadout_path: loadouts/paladin_melee.yaml # relative to the config dir
   opener_settle_seconds: 1.5 # PLACEHOLDER: wait after the opener before accepting enemies; tuned live
   idle_clear_seconds: 15.0 # no enemy this long in IDLE -> combat_clear
   engagement_timeout_seconds: 60.0 # continuous engagement longer than this -> combat_timeout

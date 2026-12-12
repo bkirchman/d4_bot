@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +24,8 @@ class PotionSpec:
 @dataclass(frozen=True, slots=True)
 class RotationStep:
     command: str
-    delay_ticks: int
-    gate: str
-    gate_field: str | None
-    gate_threshold: int | float | None
-    gate_polarity: str | None
+    every_seconds: float
+    min_health_fraction: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +36,7 @@ class CombatLoadout:
     sustain: SustainSpec | None
     potion: PotionSpec | None
     rotation: tuple[RotationStep, ...]
+    melee_reach_px: float | None = None
 
 
 def _fail(path: Path, key: str, message: str) -> ValueError:
@@ -78,7 +77,7 @@ def load_combat_loadout(path: str | Path, registry_names: Collection[str]) -> Co
     if not isinstance(loaded, dict):
         raise _fail(loadout_path, "root", "must be a mapping")
 
-    allowed_keys = {"name", "opener", "engage", "sustain", "potion", "rotation"}
+    allowed_keys = {"name", "opener", "engage", "sustain", "potion", "rotation", "melee_reach_px"}
     for key in loaded:
         if key not in allowed_keys:
             raise _fail(loadout_path, key, "unknown top-level key")
@@ -127,21 +126,27 @@ def load_combat_loadout(path: str | Path, registry_names: Collection[str]) -> Co
     for index, value in enumerate(rotation_value):
         key = f"rotation[{index}]"
         step = _mapping(value, loadout_path, key)
-        for field in ("command", "delay_ticks", "gate"):
+        for field in step:
+            if field not in {"command", "every_seconds", "min_health_fraction"}:
+                raise _fail(loadout_path, f"{key}.{field}", "unknown key")
+        for field in ("command", "every_seconds"):
             if field not in step:
                 raise _fail(loadout_path, f"{key}.{field}", "is required")
         command = _command(step["command"], loadout_path, f"{key}.command", registry_names)
-        delay_ticks = _positive_int(
-            step["delay_ticks"], loadout_path, f"{key}.delay_ticks", allow_zero=True,
-        )
-        gate = step["gate"]
-        if gate != "none":
-            raise _fail(loadout_path, f"{key}.gate", f"gate '{gate}' is not supported in M1 v0")
-        for field in ("gate_field", "gate_threshold", "gate_polarity"):
-            if step.get(field) is not None:
-                raise _fail(loadout_path, f"{key}.{field}", "must be null or absent when gate is none")
-        rotation.append(RotationStep(
-            command, delay_ticks, gate, None, None, None,
-        ))
+        interval = step["every_seconds"]
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)) or not math.isfinite(interval) or interval <= 0:
+            raise _fail(loadout_path, f"{key}.every_seconds", "must be a positive finite number")
+        minimum = step.get("min_health_fraction")
+        if minimum is not None and (
+            isinstance(minimum, bool) or not isinstance(minimum, (int, float))
+            or not math.isfinite(minimum) or not 0 < minimum <= 1
+        ):
+            raise _fail(loadout_path, f"{key}.min_health_fraction", "must be in (0, 1] or null")
+        rotation.append(RotationStep(command, float(interval), float(minimum) if minimum is not None else None))
 
-    return CombatLoadout(name, opener, engage, sustain, potion, tuple(rotation))
+    reach = loaded.get("melee_reach_px")
+    if reach is not None:
+        if isinstance(reach, bool) or not isinstance(reach, (int, float)) or not math.isfinite(reach) or reach <= 0:
+            raise _fail(loadout_path, "melee_reach_px", "must be a positive finite number or null")
+        reach = float(reach)
+    return CombatLoadout(name, opener, engage, sustain, potion, tuple(rotation), reach)

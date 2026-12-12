@@ -44,6 +44,7 @@ class TravelCounters:
     suspends: int
     ticks: int
     stalls: int = 0
+    rotation_casts: int = 0
 
 
 class TravelProcessor(FrameProcessor):
@@ -127,6 +128,7 @@ class TravelProcessor(FrameProcessor):
             suspends=self._suspends,
             ticks=self._ticks,
             stalls=self._stalls,
+            rotation_casts=combat.rotation_casts,
         )
 
     @property

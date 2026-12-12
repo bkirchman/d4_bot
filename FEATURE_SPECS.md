@@ -463,34 +463,24 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 - **Complexity:** H.
 - **Acceptance (live):** three consecutive combat-only sessions: all spawned normals are engaged and killed; off-cone enemies are reacquired by sweep; clear state exits as `combat_clear`; induced obstruction exits cleanly as `combat_timeout`; forced death exits as `character_dead`.
 
-### F-CBT-2 — Loadout rotation with gate fields
+### F-CBT-2 — Timed loadout rotation
 
-- **Purpose:** Define and execute an ordered per-build combat rotation where each step may be conditionally gated by resource/cooldown predicates.
+- **Purpose:** Define and execute per-build timed skills with an optional health gate.
 - **Layer:** d4_bot combat policy data + runner (`src/d4_bot/combat/loadout.py` and config YAML under `configs/`).
-- **Origin:** New, with gate architecture intentionally present even though v1 defaults to ungated presses.
-- **Surface (spec):**
-  - `CombatLoadout` schema loaded from YAML.
-  - `LoadoutRunner(loadout: dict, commands: CommandRegistry, config: dict)` with `next_action(state: GameState) -> Action | None`.
+- **Surface:** `CombatLoadout` schema loaded from YAML; `CombatProcessor` schedules each rotation entry independently.
 - **YAML schema (ordered `rotation` list):** each entry includes
   - `command: str` — semantic command name from `buttons.yaml`.
-  - `delay_ticks: int` — delay before this step may fire again.
-  - `gate: str` — one of `none`, `resource`, `cooldown`.
-  - `gate_field: str | null` — state field the gate evaluates (required when gate != `none`).
-  - `gate_threshold: float | null` — threshold comparator value for numeric gates.
-  - `gate_polarity: str | null` — `gte` or `lte` for threshold semantics.
-- **Gate semantics:**
-  - `none`: always eligible when timing allows.
-  - `resource`: eligible only if the bound resource field satisfies threshold/polarity.
-  - `cooldown`: eligible only if the bound cooldown-ready field indicates ready state.
-- **v1 operating policy:** all shipped M1 entries use `gate: none` by default; gate fields are mandatory schema support for evidence-driven upgrades without redesign.
+  - `every_seconds: float` — positive finite interval after the last cast.
+  - `min_health_fraction: float | null` — optional threshold in (0, 1]; unknown or stale health skips the entry.
 - **Execution rules:**
-  - Preserve list order cyclically.
-  - Skip (do not block) ineligible gated entries and evaluate the next step.
+  - Send the most overdue eligible entry first; never-sent entries are due immediately, with list order breaking ties.
+  - Reset cast timestamps at each engagement and skip ineligible health-gated entries.
+  - Pause sustain refreshes while waiting for the current sustain hold to expire before a rotation press.
   - Never emit multiple button actions in one tick.
   - All press durations live in `buttons.yaml`; loadout never hardcodes firmware timings.
 - **Do-NOT guardrails:** no implicit command name remapping, no hardcoded build assumptions, no direct detector reads outside `GameState`.
 - **Complexity:** M.
-- **Acceptance:** with an M1 loadout configured to `gate: none`, combat runs stable timed rotation; with synthetic state fixtures, `resource` and `cooldown` gates correctly suppress/allow only the targeted steps.
+- **Acceptance:** processor tests cover seconds-based timing, release safety, health gating, and priority.
 
 ### F-CBT-3 — Combat entry script (`scripts/run_combat.py`)
 
@@ -534,10 +524,10 @@ M1 scope is defensive combat only (not area-clear): detect target acquisition fr
 
 ### F-CBT-4 — Combat aiming and episodic mode
 
-- **Purpose:** Aim rooted Blazing Scream at nearby minimap clusters and return control safely between fights.
+- **Purpose:** Aim sustained attacks at nearby minimap clusters, optionally step into melee reach, and return control safely between fights.
 - **Layer:** d4_bot combat.
-- **Surface:** `CombatProcessor(..., episodic=True, standalone_survival=False)` exposes `episodic`, `episode_active`, `last_episode_result`, `combat_state`, and counters. A sustain refresh carries an aim (normalised stick vector toward the nearest minimap enemy cluster, plus `move_duration`) only when a nearest cluster with non-zero distance exists and either no aim has been sent this engagement or the bearing differs from the last aim by at least `aim_threshold_degrees`; otherwise the refresh is the plain sustain packet.
-- **Runtime config (`configs/combat.yaml`, shipped):** `loadout_path: loadouts/blazing_scream_warlock.yaml`, `opener_settle_seconds: 1.5`, `idle_clear_seconds: 15.0`, `engagement_timeout_seconds: 60.0`, `kill_verify_extra_ticks: 12`, `max_engagements: 10`, `aim_threshold_degrees: 45.0`, `aim_stick_magnitude: 100`, `aim_move_duration_ms: 200`, `detectors: [target_bar_presence, minimap_enemy_dots, health_globe, screen_mode]`, `history_capacity: 64`, `record_output_dir: frames/combat_run`. The shipped loadout has `name: blazing_scream_warlock`, `opener: [press_rb]`, `engage: [press_left_trigger]`, `sustain: {command: sustain_a, hold_behaviour: aim, refresh_ticks: 15}`, `potion: {command: press_lb}`, `rotation: []`; `sustain_a` has a 500 ms press duration in `buttons.yaml`.
+- **Surface:** `CombatProcessor(..., episodic=True, standalone_survival=False)` exposes `episodic`, `episode_active`, `last_episode_result`, `combat_state`, and counters. With a configured `melee_reach_px`, a distant cluster causes a stick-only step once the prior sustain has expired. Otherwise, a sustain refresh carries an aim (normalised stick vector toward the nearest minimap enemy cluster, plus `move_duration`) only when a nearest cluster with non-zero distance exists and either no aim has been sent this engagement or the bearing differs from the last aim by at least `aim_threshold_degrees`; otherwise the refresh is the plain sustain packet.
+- **Runtime config (`configs/combat.yaml`, shipped):** `loadout_path: loadouts/paladin_melee.yaml`, `opener_settle_seconds: 1.5`, `idle_clear_seconds: 15.0`, `engagement_timeout_seconds: 60.0`, `kill_verify_extra_ticks: 12`, `max_engagements: 10`, `aim_threshold_degrees: 45.0`, `aim_stick_magnitude: 100`, `aim_move_duration_ms: 200`, `detectors: [target_bar_presence, target_bar_fill, minimap_enemy_dots, health_globe, screen_mode]`, `history_capacity: 64`, `record_output_dir: frames/combat_run`. The default Paladin has an empty opener, `engage: [press_y, press_left_trigger]`, `sustain: {command: sustain_x, hold_behaviour: aim, refresh_ticks: 15}`, `potion: {command: press_lb}`, and `melee_reach_px: 12` (placeholder). Its rotation taps A every 5 s, RT every 4 s when health is at least 0.5, and RB every 10 s; timings are placeholders. Switch `loadout_path` to `loadouts/blazing_scream_warlock.yaml` for the previous ranged behaviour; absent or null melee reach disables stepping. `sustain_x` has a 500 ms press duration in `buttons.yaml`.
 - **Outputs/terminals:** Aimed or plain sustain actions; episodic results `cleared` or `timeout`, with counters. Episodic IDLE does not terminate for `combat_clear` or `max_engagements`; `episode_active` remains true until the last sustain expires, and a returning enemy can re-engage during that hold.
 - **Do-NOT guardrails:** No separate release action; aim duration must be shorter than the sustain press and refresh period at most half the press. The loadout loader rejects `hold_behaviour: move` in v1.
 - **Acceptance:** Processor tests cover episodic transitions, aiming and release timing; live T8 checks facing, one Dark Prison cast per engagement and Blazing Scream.

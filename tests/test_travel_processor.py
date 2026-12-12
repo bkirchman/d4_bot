@@ -14,7 +14,7 @@ from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
 
 from d4_bot.combat.config import CombatConfig, load_combat_config
-from d4_bot.combat.loadout import load_combat_loadout
+from d4_bot.combat.loadout import RotationStep, load_combat_loadout
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.health import load_health_config
 from d4_bot.processors.combat import CombatProcessor, CombatState
@@ -28,7 +28,7 @@ CONFIG_DIR = REPO_ROOT / "configs"
 BUTTONS = load_buttons_config(CONFIG_DIR / "buttons.yaml")
 COMMANDS = build_command_registry(BUTTONS)
 COMBAT_CONFIG = load_combat_config(CONFIG_DIR, "s09")
-LOADOUT = load_combat_loadout(COMBAT_CONFIG.loadout_path, set(BUTTONS))
+LOADOUT = load_combat_loadout(CONFIG_DIR / "loadouts" / "blazing_scream_warlock.yaml", set(BUTTONS))
 HEALTH = load_health_config(CONFIG_DIR, "s09")
 TRAVEL = load_travel_config(CONFIG_DIR, "s09")
 
@@ -172,6 +172,22 @@ def test_potion_stops_nav_and_combat_child_steps() -> None:
     rig.tick(1, low=True)
     assert rig.non_fight.steps == steps
     assert rig.travel.counters.potions_used >= 1
+
+
+def test_potion_preempts_rotation_and_travel_reports_casts() -> None:
+    rig = Rig()
+    loadout = replace(LOADOUT, engage=(), rotation=(RotationStep("press_a", 5),))
+    rig.combat = CombatProcessor(
+        None, diff, COMMANDS, loadout, COMBAT_CONFIG, 0, HEALTH.potion_cooldown_s,
+        False, standalone_survival=False, episodic=True,
+    )
+    rig.travel = TravelProcessor(rig.updater, rig.non_fight, rig.combat, rig.survival, TRAVEL, 0)
+    action = rig.tick(0, enemy=True, low=True)
+    assert action is not None and action.payload == COMMANDS.get("press_lb")()
+    assert rig.travel.counters.rotation_casts == 0
+    action = rig.tick(1, enemy=True)
+    assert action is not None and action.payload == COMMANDS.get("press_a")()
+    assert rig.travel.counters.rotation_casts == 1
 
 
 def test_survival_terminals_pass_through() -> None:

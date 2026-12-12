@@ -36,7 +36,7 @@ def _write_config(tmp_path: Path, values: dict) -> None:
 
 def test_real_combat_defaults_and_loadout() -> None:
     config = load_combat_config(CONFIG_DIR, "s09")
-    assert config.loadout_path == (CONFIG_DIR / "loadouts" / "blazing_scream_warlock.yaml").resolve()
+    assert config.loadout_path == (CONFIG_DIR / "loadouts" / "paladin_melee.yaml").resolve()
     assert config.loadout_path.is_file()
     assert config.opener_settle_seconds == 1.5
     assert config.idle_clear_seconds == 15.0
