@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Callable, Mapping, TextIO
+
+from framework.interfaces import Action, FrameProcessor, StampedFrame
+
+from d4_bot.state import GameStateUpdater
+from d4_bot.survival import SurvivalReflex
+
+
+NEUTRAL = {"move_x": 0, "move_y": 0, "move_duration": 1,
+           "aim_x": 0, "aim_y": 0, "aim_duration": 1}
+STAGE_UPDATER = {"TOWN": "town", "FAVORS": "favors", "TURN_IN": "turnin",
+                 "SELECT": "map", "TRAVEL": "field", "CLEAR": "field"}
+
+
+class WhisperLoop(FrameProcessor):
+    def __init__(
+        self, updaters: Mapping[str, GameStateUpdater], factories: Mapping[str, Callable[[], Any]],
+        survival: SurvivalReflex, close_payload: Mapping[str, Any], *, latency_frames: int,
+        loop_margin_frames: int, max_cycles: int, max_wall_seconds: float,
+        max_consecutive_failures: int = 3, no_whisper_wait_seconds: float = 120,
+        log_stream: TextIO,
+    ) -> None:
+        for name, value in (("latency_frames", latency_frames), ("loop_margin_frames", loop_margin_frames)):
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        for name, value in (("max_cycles", max_cycles), ("max_consecutive_failures", max_consecutive_failures)):
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        for name, value, zero in (("max_wall_seconds", max_wall_seconds, False),
+                                  ("no_whisper_wait_seconds", no_whisper_wait_seconds, True)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (not zero and value == 0):
+                raise ValueError(f"invalid {name}")
+        if set(STAGE_UPDATER.values()) - updaters.keys() or set(STAGE_UPDATER) - factories.keys():
+            raise ValueError("missing stage updater or child factory")
+        self.updaters, self.factories, self.survival = updaters, factories, survival
+        self.close_payload = dict(close_payload)
+        self.latency_frames, self.loop_margin_frames = latency_frames, loop_margin_frames
+        self.max_cycles, self.max_wall_seconds = max_cycles, max_wall_seconds
+        self.max_consecutive_failures, self.no_whisper_wait_seconds = max_consecutive_failures, no_whisper_wait_seconds
+        self.log_stream = log_stream
+        self.stage = "TOWN"
+        self.child = factories["TOWN"]()
+        self.outcome: str | None = None
+        self.cycles_completed = self.failures = self.consecutive_failures = self.turnins = 0
+        self.favors: int | None = None
+        self.records: list[dict[str, Any]] = []
+        self._record: dict[str, Any] = {"stages": [], "whisper_title": None, "travel_title": None}
+        self._started: float | None = None
+        self._stage_started: float | None = None
+        self._town_attempts = 0
+        self._neutral_pending = False
+        self._fresh_from = -1
+        self._waiting_since: float | None = None
+        self._close_pending = False
+        self._stop_after_close = False
+        self._last_frame_timestamp: float | None = None
+        self._last_frame: StampedFrame | None = None
+
+    @property
+    def elapsed_s(self) -> float:
+        if self._started is None or self._last_frame_timestamp is None:
+            return 0.0
+        return self._last_frame_timestamp - self._started
+
+    def _transition(self, frame: StampedFrame, target: str, outcome: str, *, reason: str | None = None) -> None:
+        source = self.stage
+        elapsed = frame.timestamp - (self._stage_started if self._stage_started is not None else frame.timestamp)
+        self._record["stages"].append({"stage": source, "outcome": outcome, "seconds": elapsed})
+        completed_cycle = (source == "CLEAR" and outcome == "whisper_complete") or outcome == "max_cycles"
+        event = {"cycle": self.cycles_completed if completed_cycle else self.cycles_completed + 1,
+                 "from": source, "to": target,
+                 "child_outcome": outcome, "favors": self.favors, "elapsed_s": elapsed,
+                 "consecutive_failures": self.consecutive_failures}
+        self.log_stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
+        self.log_stream.flush()
+        self.stage = target
+        self._stage_started = frame.timestamp
+        if target == "STOP":
+            self.outcome = reason or outcome
+            if not (source == "TOWN" and outcome == "max_cycles"):
+                self.records.append(self._record)
+            return
+        self.child = self.factories[target]()
+        self._neutral_pending = True
+
+    def _failure(self) -> bool:
+        self.failures += 1
+        self.consecutive_failures += 1
+        return self.consecutive_failures >= self.max_consecutive_failures
+
+    def stop(self, reason: str) -> None:
+        if self.outcome is None and self._last_frame is not None:
+            self._transition(self._last_frame, "STOP", reason)
+
+    def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Action | None:
+        if self.outcome is not None:
+            return None
+        if self._started is None:
+            self._started = self._stage_started = frame.timestamp
+        self._last_frame_timestamp = frame.timestamp
+        self._last_frame = frame
+        state = self.updaters[STAGE_UPDATER[self.stage]].update(frame)
+        if self.stage == "SELECT" and state.screen_mode == "MAP":
+            self.survival.expect_absence_until(frame.timestamp + max(1.0, self.no_whisper_wait_seconds + 1.0))
+        terminal = self.survival.check_terminal(frame, state)
+        if terminal is not None:
+            self._transition(frame, "STOP", terminal)
+            return None
+        if self.elapsed_s >= self.max_wall_seconds:
+            self._transition(frame, "STOP", "max_wall_seconds")
+            return None
+        if self._close_pending:
+            self._close_pending = False
+            self._waiting_since = frame.timestamp
+            if self._stop_after_close:
+                self._transition(frame, "STOP", self.child.outcome, reason="max_consecutive_failures")
+            if state.screen_mode == "MAP":
+                return Action(frame.frame_id, frame.timestamp, dict(self.close_payload))
+            if self.outcome is not None:
+                return None
+        if self._waiting_since is not None:
+            if frame.timestamp - self._waiting_since >= self.no_whisper_wait_seconds:
+                self._waiting_since = None
+                self.survival.clear_expected_absence()
+                self._transition(frame, "FAVORS", self.child.outcome)
+            return None
+        if self._neutral_pending:
+            self._neutral_pending = False
+            self._fresh_from = frame.frame_id + self.latency_frames + self.loop_margin_frames
+            return Action(frame.frame_id, frame.timestamp, dict(NEUTRAL))
+        if frame.frame_id < self._fresh_from:
+            return None
+        action = self.child.step(frame, state, services)
+        outcome = (self.child.terminal_status if self.stage in ("TRAVEL", "CLEAR") else self.child.outcome)
+        if outcome is None:
+            return action
+        if outcome in ("character_dead", "left_world"):
+            self._transition(frame, "STOP", outcome)
+            return None
+        elif self.stage == "TOWN":
+            if outcome == "in_town":
+                self._town_attempts = 0
+                self._transition(frame, "FAVORS", outcome)
+            else:
+                self._town_attempts += 1
+                self.failures += 1
+                self.consecutive_failures += 1
+                if self._town_attempts >= 2:
+                    self._transition(frame, "STOP", outcome, reason="town_unreachable")
+                elif self.consecutive_failures >= self.max_consecutive_failures:
+                    self._transition(frame, "STOP", outcome, reason="max_consecutive_failures")
+                else:
+                    self._transition(frame, "TOWN", outcome)
+        elif self.stage == "FAVORS" and outcome == "favors_read":
+            self.favors = self.child.favors
+            if self.favors is None:
+                raise RuntimeError("favors_read without a favors value")
+            self._transition(frame, "TURN_IN" if self.favors >= 10 else "SELECT", outcome)
+        elif self.stage == "TURN_IN":
+            if outcome == "turnin_done":
+                self.turnins += 1
+                self._transition(frame, "FAVORS", outcome)
+            else:
+                self.failures += 1
+                self.consecutive_failures += 1
+                self._transition(frame, "STOP", outcome, reason="turnin_failed")
+        elif self.stage == "SELECT" and outcome in ("ready_to_travel", "walk"):
+            record = self.child.record
+            self._record["whisper_title"] = (record.get("whisper") or {}).get("title")
+            self._record["travel_title"] = (record.get("waypoint") or {}).get("travel_title")
+            self._transition(frame, "TRAVEL", outcome)
+        elif self.stage == "SELECT" and not self.child.waypoint_active:
+            self._stop_after_close = self._failure()
+            self._close_pending = True
+        elif self.stage == "TRAVEL" and outcome == "arrived":
+            self._transition(frame, "CLEAR", outcome)
+        elif self.stage == "CLEAR" and outcome == "whisper_complete":
+            self.cycles_completed += 1
+            self.consecutive_failures = 0
+            self._transition(frame, "TOWN", outcome)
+            self.records.append(self._record)
+            self._record = {"stages": [], "whisper_title": None, "travel_title": None}
+            if self.cycles_completed >= self.max_cycles:
+                self._transition(frame, "STOP", "max_cycles")
+        elif self._failure():
+            self._transition(frame, "STOP", outcome, reason="max_consecutive_failures")
+        else:
+            self._transition(frame, "TOWN", outcome)
+        return action

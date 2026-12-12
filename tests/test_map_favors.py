@@ -73,6 +73,23 @@ def test_map_already_open_arms_and_reads_without_open_press() -> None:
     assert len(rig.actions) == 1 and rig.actions[0].payload["button_2"] == 1
 
 
+@pytest.mark.parametrize(("favors", "closes"), [(5, False), (10, True)])
+def test_keep_open_below_threshold(favors: int, closes: bool) -> None:
+    rig = Rig()
+    rig.skill = ReadFavorsSkill(rig.commands, rig.config, rig.survival, 2, keep_open_below=10)
+    rig.tick(0, 0, "MAP", favors)
+    rig.tick(1, 0.1, "MAP", favors)
+    action = rig.tick(2, 0.2, "MAP", favors)
+    if closes:
+        assert action is not None and action.payload["button_2"] == 1
+        rig.tick(4, 0.4, "IN_WORLD")
+    else:
+        assert action is None and not rig.actions
+    assert rig.skill.outcome == "favors_read"
+    assert rig.skill.favors == favors
+    assert rig.survival.expected_absence_until is None
+
+
 @pytest.mark.parametrize("initial", ["UNKNOWN", "IN_WORLD"])
 def test_open_timeout(initial: str) -> None:
     rig = Rig()

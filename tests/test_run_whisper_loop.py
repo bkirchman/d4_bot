@@ -1,0 +1,165 @@
+import io
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from framework.interfaces import Action, StampedFrame
+from test_run_combat import FakeCapture, FakeOutput
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import run_whisper_loop as runner
+
+
+def test_safe_output_allows_registered_and_bounded_steering():
+    output = FakeOutput([])
+    press = {"button_1": 1, "button_1_duration": 80}
+    safe = runner.SafeOutput(output, [press], lambda: 1, 10, 400)
+    safe.execute(Action(1, 1, press))
+    safe.execute(Action(2, 1, {"move_x": 25, "move_y": -50, "move_duration": 200}))
+    with pytest.raises(ValueError, match="unsafe"):
+        safe.execute(Action(3, 1, {"button_3": 1, "button_3_duration": 80}))
+    with pytest.raises(ValueError, match="unsafe"):
+        safe.execute(Action(3, 1, {"move_x": 1, "move_y": 0, "move_duration": 401}))
+    assert len(output.actions) == 2
+
+
+def test_safe_output_deadline_still_allows_neutral():
+    output = FakeOutput([])
+    press = {"button_1": 1, "button_1_duration": 80}
+    safe = runner.SafeOutput(output, [press], lambda: 10, 10, 400)
+    with pytest.raises(runner.DeadlineExceeded):
+        safe.execute(Action(1, 10, press))
+    safe.execute(Action(2, 10, runner.NEUTRAL))
+    assert [action.payload for action in output.actions] == [runner.NEUTRAL]
+
+
+def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
+    now, closed, calls = [100.0], [], []
+    capture = FakeCapture(now, closed, latency=2, frames=200)
+    output, stdout = FakeOutput(closed), io.StringIO()
+
+    def detectors(path, rois, overrides, *, include=None, **kwargs):
+        calls.append((include, kwargs))
+        names = include or ("whisper_silenced", "minimap_enemy_dots")
+        # Combat detectors are checked by name.
+        if include is None:
+            names = tuple(names) + tuple(runner.load_combat_config(ROOT / "configs", "s14").detectors)
+        return {name: SimpleNamespace(text_enabled=True) for name in names}
+
+    class Updater:
+        def __init__(self, detectors, *args):
+            pass
+        def update(self, frame):
+            return SimpleNamespace(screen_mode="IN_WORLD")
+
+    class Town:
+        outcome = None
+        def __init__(self, *args):
+            pass
+        def step(self, frame, state, services):
+            self.outcome = "in_town"
+
+    class Favors:
+        outcome = None
+        favors = 5
+        def __init__(self, *args, **kwargs):
+            assert kwargs["keep_open_below"] == 10
+        def step(self, frame, state, services):
+            self.outcome = "favors_read"
+
+    class Select:
+        outcome = None
+        record = {"title": "Cull A"}
+        def __init__(self, *args, **kwargs):
+            assert kwargs["allow_select"]
+        def step(self, frame, state, services):
+            self.outcome = "selected"
+
+    class Waypoint:
+        outcome = None
+        last_press_kind = None
+        record = {"travel_title": "Town"}
+        def __init__(self, *args, **kwargs):
+            pass
+        def step(self, frame, state, services):
+            self.outcome = "ready_to_travel"
+
+    class Travel:
+        terminal_status = None
+        def __init__(self, *args):
+            pass
+        def step(self, frame, state, services):
+            self.terminal_status = "arrived"
+
+    class Clear(Travel):
+        def step(self, frame, state, services):
+            self.terminal_status = "whisper_complete"
+
+    for name, value in (("GameStateUpdater", Updater), ("TeleportToTownSkill", Town),
+                        ("ReadFavorsSkill", Favors), ("WhisperSelectSkill", Select),
+                        ("WaypointTeleportSkill", Waypoint), ("TravelProcessor", Travel),
+                        ("ClearProcessor", Clear)):
+        monkeypatch.setattr(runner, name, value)
+    monkeypatch.setattr(runner, "NavigationProcessor", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "CombatProcessor", lambda **kwargs: object())
+    monkeypatch.setattr(runner, "PursueMode", lambda *args, **kwargs: object())
+    monkeypatch.setattr(runner, "MinimapPinDetector", lambda *args: object())
+    deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
+                               build_output=lambda path: output, build_detectors=detectors,
+                               build_text_engine=lambda: SimpleNamespace(warmup=lambda: None),
+                               time=lambda: now[0], stdout=stdout)
+    assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run")], deps=deps) == 0
+    assert len(calls) == 5
+    assert calls[0][0] == ("screen_mode", "skill_bar_color")
+    assert calls[1][0] == ("screen_mode", "grim_favors")
+    assert "teleport_dialog" in calls[3][0] and calls[3][1]["phase_gate"]
+    assert calls[4][0] is None
+    assert output.actions[-1].payload == runner.NEUTRAL
+    assert "outcome=max_cycles cycles_completed=1" in stdout.getvalue()
+    assert closed == ["capture", "output"]
+
+
+def test_real_child_factories_share_survival(tmp_path, monkeypatch):
+    now, closed, children = [100.0], [], {}
+    capture = FakeCapture(now, closed, latency=6)
+    output = FakeOutput(closed)
+    combat_detectors = runner.load_combat_config(ROOT / "configs", "s14").detectors
+
+    def detectors(path, rois, overrides, *, include=None, **kwargs):
+        names = include or ("whisper_silenced", "minimap_enemy_dots", *combat_detectors)
+        return {name: SimpleNamespace(text_enabled=True) for name in names}
+
+    class Updater:
+        def __init__(self, *args):
+            pass
+
+    class InspectLoop:
+        outcome = "max_cycles"
+        cycles_completed = 1
+        failures = turnins = 0
+        elapsed_s = 0
+        records = []
+        def __init__(self, updaters, factories, survival, *args, **kwargs):
+            children.update({name: factory() for name, factory in factories.items()})
+            assert children["TOWN"]._survival is survival
+            assert children["FAVORS"]._survival is survival
+            assert children["TURN_IN"]._survival is survival
+            assert children["SELECT"].select.survival is survival
+            assert children["SELECT"].waypoint.survival is survival
+            assert children["TRAVEL"]._survival is survival
+            assert children["CLEAR"]._travel._survival is survival
+
+    monkeypatch.setattr(runner, "GameStateUpdater", Updater)
+    monkeypatch.setattr(runner, "WhisperLoop", InspectLoop)
+    monkeypatch.setattr(runner, "MinimapPinDetector", lambda *args: object())
+    deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
+                               build_output=lambda path: output, build_detectors=detectors,
+                               build_text_engine=lambda: SimpleNamespace(warmup=lambda: None),
+                               time=lambda: now[0], stdout=io.StringIO())
+    assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run")], deps=deps) == 0
+    assert isinstance(children["TRAVEL"], runner.TravelProcessor)
+    assert isinstance(children["CLEAR"], runner.ClearProcessor)
+    assert output.actions[-1].payload == runner.NEUTRAL

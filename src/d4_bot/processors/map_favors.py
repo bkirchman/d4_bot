@@ -22,14 +22,18 @@ class MapFavorsState(str, Enum):
 class ReadFavorsSkill:
     def __init__(
         self, commands: CommandRegistry, config: MapConfig, survival: SurvivalReflex, latency_frames: int,
+        *, keep_open_below: int | None = None,
     ) -> None:
         config.validate_commands(commands)
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative integer")
+        if keep_open_below is not None and (type(keep_open_below) is not int or keep_open_below < 0):
+            raise ValueError("keep_open_below must be a non-negative integer or None")
         self._commands = commands
         self._config = config
         self._survival = survival
         self._latency_frames = latency_frames
+        self._keep_open_below = keep_open_below
         self._state = MapFavorsState.START
         self._outcome: str | None = None
         self._favors: int | None = None
@@ -121,6 +125,10 @@ class ReadFavorsSkill:
                     self._agreeing_reads = 1
                 if self._agreeing_reads >= self._config.favors_reads_required:
                     self._favors = state.grim_favors
+                    if self._keep_open_below is not None and self._favors < self._keep_open_below:
+                        self._survival.clear_expected_absence()
+                        self._finish("favors_read")
+                        return None
                     self._state = MapFavorsState.CLOSING
             if self._state == MapFavorsState.READ and frame.timestamp - self._phase_timestamp >= self._config.read_timeout_seconds:
                 self._read_failed = True

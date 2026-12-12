@@ -158,6 +158,16 @@ effects. The selection criteria are in
 `configs\whisper_select.yaml`, with optional season overrides. Each run needs
 a new or empty recording directory; `--record` also saves frames.
 
+## Whisper loop
+
+`python scripts\run_whisper_loop.py` runs up to one completed whisper or 30
+minutes by default. Override these with `--max-cycles` and `--max-minutes`;
+`--max-consecutive-failures` overrides the configured failure cap. Settings,
+including the wait after an unsuccessful selection, are in
+`configs\whisper_loop.yaml`. Each run requires a new or empty `--record-dir`
+and writes transition events there; `--record` also saves frames and can use
+substantial disk space. Ctrl-C stops and neutralizes controller output.
+
 ## Recurring rituals
 
 - **New season (~12 weeks):** prompt C-6 → `capture_icons.py` → `sNN/overrides.yaml` → flip `active_season` → tuner verification. Never touch base configs or Python.

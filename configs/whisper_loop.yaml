@@ -1,0 +1,5 @@
+whisper_loop:
+  max_cycles: 1
+  max_wall_seconds: 1800
+  max_consecutive_failures: 3
+  no_whisper_wait_seconds: 120

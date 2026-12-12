@@ -28,6 +28,7 @@ from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.navigation_config import load_navigation_config
 from d4_bot.processors.whisper_select import WhisperSelectSkill, WhisperSelectState
 from d4_bot.processors.waypoint_teleport import WaypointTeleportSkill
+from d4_bot.processors.whisper_travel import WhisperToWaypoint
 from d4_bot.state import GameStateUpdater
 from d4_bot.survival import SurvivalReflex
 from d4_bot.town_config import load_town_config
@@ -126,6 +127,7 @@ class RunnerProcessor(FrameProcessor):
         self.pin_reports: list[dict[str, Any]] = []
         self.waypoint = waypoint
         self.waypoint_active = False
+        self.pair = WhisperToWaypoint(skill, waypoint) if waypoint is not None and args.stop_after == "teleport" else None
 
     def process(self, frame: StampedFrame, services: Mapping[str, Any]) -> Action | None:
         if self.started is None:
@@ -142,6 +144,20 @@ class RunnerProcessor(FrameProcessor):
                     self.status = "map_not_open"
             return None
         state = self.updater.update(frame)
+        if self.pair is not None:
+            before = self.skill.state
+            was_waypoint_active = self.pair.waypoint_active
+            action = self.pair.step(frame, state, services)
+            if not was_waypoint_active and self.pair.waypoint_active:
+                self.hover.text_enabled = False
+            if action is not None and was_waypoint_active and self.pair.last_press_kind is not None:
+                self.safe.authorize(frame.frame_id, self.pair.last_press_kind)
+            elif action is not None and action.payload == self.safe.select_payload:
+                if before != WhisperSelectState.SELECT or self.skill.state != WhisperSelectState.VERIFY:
+                    raise ValueError("unsafe select outside SELECT")
+                self.safe.authorize(frame.frame_id, "select")
+            self.status = self.pair.outcome
+            return action
         if self.waypoint_active:
             action = self.waypoint.step(frame, state, services)
             if action is not None and self.waypoint.last_press_kind is not None:
