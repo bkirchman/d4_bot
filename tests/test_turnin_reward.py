@@ -15,6 +15,9 @@ from framework.interfaces import Action
     (("other", "junk", "starred", "junk"), 2),
     (("junk", "other", "other", "junk"), 1),
     (("junk", "junk", "junk", "junk"), 0),
+    (("junk", "other", "starred"), 2),
+    (("junk", "other", "junk"), 1),
+    (("junk", "junk", "junk"), 0),
 ])
 def test_choose_row(rows: tuple, expected: int) -> None:
     assert choose_row(rows) == expected
@@ -37,6 +40,27 @@ def test_invalid_rows_rejected(rows: tuple) -> None:
 def test_invalid_indices_rejected(start: int, target: int) -> None:
     with pytest.raises(ValueError, match="indices"):
         steps_to_row(start, target)
+
+
+def test_three_row_bounds() -> None:
+    assert steps_to_row(0, 2, 3) == 2
+    with pytest.raises(ValueError, match="indices"):
+        steps_to_row(0, 3, 3)
+    with pytest.raises(ValueError, match="row_count"):
+        steps_to_row(0, 0, 5)
+
+
+def test_three_row_navigation_obeys_freshness() -> None:
+    def row_state(frame: int, selected: int) -> GameState:
+        result = RewardDialogResult(True, ("junk", "junk", "starred"), selected, frame)
+        return GameState(frame, 0, False, frame, reward_dialog=result, reward_dialog_frame_id=frame)
+    first = next_reward_action(row_state(10, 0), 3, None)
+    assert isinstance(first, Action) and first.payload["hat_y"] == -1
+    assert next_reward_action(row_state(12, 1), 3, 10) is None
+    second = next_reward_action(row_state(13, 1), 3, 10)
+    assert isinstance(second, Action) and second.payload["hat_y"] == -1
+    accept = next_reward_action(row_state(16, 2), 3, 13)
+    assert isinstance(accept, Action) and accept.payload["button_1"] == 1
 
 
 def state(read: int, highlight: int | None, present: bool = True, frame: int | None = None) -> GameState:

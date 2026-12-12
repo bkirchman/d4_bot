@@ -174,6 +174,8 @@ Turn-in walking defaults to Crow-relative checkpoints in `configs\turnin.yaml`.
 It requires the purple Temis Crow icon shown when favors are ready; failure to
 acquire or track the icon stops the walk rather than following a timed route.
 The retained `timed` mode is a fallback, not the default.
+Turn-in reward detection supports both three- and four-row dialogs; selection
+prefers the first starred reward, then the first other reward, then row zero.
 
 `python scripts\run_whisper_loop.py` runs up to one completed whisper or 30
 minutes by default. Override these with `--max-cycles` and `--max-minutes`;

@@ -42,7 +42,7 @@ def synthetic() -> np.ndarray:
         x, y, w, h = config[key]["crop"]
         image[y:y + h, x:x + w] = cv2.imread(str(ROOT / config[key]["template"]))
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    for index, (x, y, w, h) in enumerate(config["name_rois"]):
+    for index, (x, y, w, h) in enumerate(config["layouts"][0]["name_rois"]):
         if index == 0:
             hsv[y:y + h, x:x + w] = (0, 200, 120)
         hsv[y + 20:y + 30, x + 20:x + 120] = (20, 200, 220) if index % 2 == 0 else (0, 0, 220)
@@ -58,7 +58,7 @@ def measure(image: np.ndarray) -> RewardDialogResult:
 def recolor_names(image: np.ndarray, colors: tuple[int, int, int, int]) -> np.ndarray:
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     config = yaml.safe_load((CONFIG / "detectors" / "reward_dialog.yaml").read_text(encoding="utf-8"))
-    for (x, y, w, h), color in zip(config["name_rois"], colors):
+    for (x, y, w, h), color in zip(config["layouts"][0]["name_rois"], colors):
         area = hsv[y:y + h, x:x + w]
         hue, saturation, value = cv2.split(area)
         orange = (hue >= 14) & (hue <= 26) & (saturation >= 120) & (value >= 150)
@@ -71,6 +71,43 @@ def recolor_names(image: np.ndarray, colors: tuple[int, int, int, int]) -> np.nd
 def test_recorded_dialog_and_non_dialog() -> None:
     assert measure(recorded(1700)) == RewardDialogResult(True, ("starred", "junk", "starred", "junk"), 0, 0)
     assert measure(recorded(2400)) == RewardDialogResult(False, (), None, 0)
+
+
+def test_recorded_three_row_dialog() -> None:
+    path = ROOT / "frames" / "turnin_walk_21" / "frames" / "frame_00001061.jpg"
+    if not path.exists():
+        pytest.skip("three-row recording unavailable")
+    image = cv2.imread(str(path))
+    result = measure(image)
+    assert result.present and len(result.rows) == 3 and result.highlighted_row == 0
+
+
+@pytest.mark.parametrize("title_layout", [0, 1])
+def test_mixed_layout_title_and_footer_are_not_present(title_layout: int) -> None:
+    config = yaml.safe_load((CONFIG / "detectors" / "reward_dialog.yaml").read_text())
+    rois = load_rois(CONFIG / "rois.yaml")
+    image = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    for key, index in (("title", title_layout), ("footer", 1 - title_layout)):
+        base_roi = rois[config[key]["roi"]]
+        target_roi = rois[config["layouts"][index][f"{key}_roi"]]
+        x, y, w, h = config[key]["crop"]
+        x += target_roi[0] - base_roi[0]
+        y += target_roi[1] - base_roi[1]
+        image[y:y + h, x:x + w] = cv2.imread(str(ROOT / config[key]["template"]))
+    assert not measure(image).present
+
+
+@pytest.mark.parametrize("change", ["duplicate", "mismatch", "missing_roi"])
+def test_invalid_layout_configuration(change: str) -> None:
+    config = yaml.safe_load((CONFIG / "detectors" / "reward_dialog.yaml").read_text())
+    if change == "duplicate":
+        config["layouts"][1] = deepcopy(config["layouts"][0])
+    elif change == "mismatch":
+        config["layouts"][1]["background_rois"] = deepcopy(config["layouts"][0]["background_rois"])
+    else:
+        config["layouts"][1]["title_roi"] = "missing"
+    with pytest.raises(ValueError):
+        RewardDialogDetector(config, load_rois(CONFIG / "rois.yaml"), ROOT)
 
 
 def test_templates_match_recorded_crops() -> None:
@@ -133,20 +170,26 @@ def test_highlight_unknown_when_no_row_is_red() -> None:
 ])
 def test_invalid_config_rejected(key: str, value: object) -> None:
     config = yaml.safe_load((CONFIG / "detectors" / "reward_dialog.yaml").read_text(encoding="utf-8"))
-    config[key] = value
+    if key in ("name_rois", "background_rois"):
+        config["layouts"][0][key] = value
+    else:
+        config[key] = value
     with pytest.raises(ValueError, match=key):
         RewardDialogDetector(config, load_rois(CONFIG / "rois.yaml"), ROOT)
 
 
 @pytest.mark.parametrize("key", [
-    "title", "footer", "name_rois", "background_rois", "orange_hue_range", "orange_saturation_min",
+    "title", "footer", "layouts", "name_rois", "background_rois", "orange_hue_range", "orange_saturation_min",
     "orange_value_min", "orange_fraction_min", "gray_saturation_max", "text_value_min",
     "gray_fraction_min", "gray_text_fraction_min", "red_hue_range", "red_saturation_min",
     "red_value_min", "red_fraction_min", "cadence",
 ])
 def test_required_config_keys(key: str) -> None:
     config = yaml.safe_load((CONFIG / "detectors" / "reward_dialog.yaml").read_text(encoding="utf-8"))
-    del config[key]
+    if key in ("name_rois", "background_rois"):
+        del config["layouts"][0][key]
+    else:
+        del config[key]
     with pytest.raises(ValueError, match=key):
         RewardDialogDetector(config, load_rois(CONFIG / "rois.yaml"), ROOT)
 

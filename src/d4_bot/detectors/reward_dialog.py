@@ -26,12 +26,52 @@ class RewardDialogResult:
     frame_id: int
 
 
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    title_roi: Roi
+    title: TemplateMatchDetector
+    footer_roi: Roi
+    footer: TemplateMatchDetector
+    name_rois: tuple[Roi, ...]
+    background_rois: tuple[Roi, ...]
+
+
 class RewardDialogDetector:
     def __init__(self, config: dict[str, Any], rois: dict[str, Roi], root: Path) -> None:
-        self.title_roi, self.title = self._template(config, "title", rois, root)
-        self.footer_roi, self.footer = self._template(config, "footer", rois, root)
-        self.name_rois = self._row_rois(config, "name_rois")
-        self.background_rois = self._row_rois(config, "background_rois")
+        title_roi, title = self._template(config, "title", rois, root)
+        footer_roi, footer = self._template(config, "footer", rois, root)
+        layouts = config.get("layouts")
+        if not isinstance(layouts, list) or len(layouts) != 2:
+            raise ValueError("layouts must contain three- and four-row layouts")
+        parsed = []
+        for layout in layouts:
+            if not isinstance(layout, dict):
+                raise ValueError("layouts must contain mappings")
+            names = self._row_rois(layout, "name_rois")
+            backgrounds = self._row_rois(layout, "background_rois")
+            if len(names) != len(backgrounds):
+                raise ValueError("layout name_rois and background_rois must have equal lengths")
+            matches = []
+            for key, base_roi, base_detector in (("title", title_roi, title), ("footer", footer_roi, footer)):
+                name = layout.get(f"{key}_roi")
+                if not isinstance(name, str) or name not in rois:
+                    raise ValueError(f"{key}_roi must reference a known ROI")
+                roi = self._roi(rois[name], f"{key}_roi")
+                if roi[2:] != base_roi[2:]:
+                    raise ValueError(f"{key}_roi must match template search ROI dimensions")
+                if roi == base_roi:
+                    detector = base_detector
+                else:
+                    spec = dict(config[key])
+                    spec["roi"] = name
+                    cx, cy, cw, ch = self._roi(spec["crop"], f"{key} crop")
+                    spec["crop"] = [cx + roi[0] - base_roi[0], cy + roi[1] - base_roi[1], cw, ch]
+                    _, detector = self._template({key: spec}, key, rois, root)
+                matches.append((roi, detector))
+            parsed.append(_Layout(*matches[0], *matches[1], names, backgrounds))
+        if {len(layout.name_rois) for layout in parsed} != {3, 4}:
+            raise ValueError("layouts must contain exactly one three-row and one four-row layout")
+        self.layouts = tuple(parsed)
         self.orange_hue_range = self._hue(config, "orange_hue_range")
         self.orange_saturation_min = self._integer(config, "orange_saturation_min", 0, 255)
         self.orange_value_min = self._integer(config, "orange_value_min", 0, 255)
@@ -87,8 +127,8 @@ class RewardDialogDetector:
     @classmethod
     def _row_rois(cls, config: dict[str, Any], key: str) -> tuple[Roi, ...]:
         values = config.get(key)
-        if not isinstance(values, list) or len(values) != 4:
-            raise ValueError(f"{key} must contain four ROIs")
+        if not isinstance(values, list) or len(values) not in (3, 4):
+            raise ValueError(f"{key} must contain three or four ROIs")
         return tuple(cls._roi(value, key) for value in values)
 
     @classmethod
@@ -146,18 +186,19 @@ class RewardDialogDetector:
         return "other"
 
     def _measure(self, image: Any) -> tuple[bool, tuple[RewardKind, ...], int | None]:
-        for roi in (self.title_roi, self.footer_roi, *self.name_rois, *self.background_rois):
-            self._crop(image, roi)
-        if not self.title(image) or not self.footer(image):
-            return False, (), None
-        rows = tuple(self._classify(image, roi) for roi in self.name_rois)
-        red_fractions = tuple(
-            float(np.mean(self._red_mask(cv2.cvtColor(self._crop(image, roi), cv2.COLOR_BGR2HSV))))
-            for roi in self.background_rois
-        )
-        index = int(np.argmax(red_fractions))
-        highlighted = index if red_fractions[index] >= self.red_fraction_min else None
-        return True, rows, highlighted
+        for layout in self.layouts:
+            for roi in (layout.title_roi, layout.footer_roi, *layout.name_rois, *layout.background_rois):
+                self._crop(image, roi)
+            if layout.title(image) and layout.footer(image):
+                rows = tuple(self._classify(image, roi) for roi in layout.name_rois)
+                red_fractions = tuple(
+                    float(np.mean(self._red_mask(cv2.cvtColor(self._crop(image, roi), cv2.COLOR_BGR2HSV))))
+                    for roi in layout.background_rois
+                )
+                index = int(np.argmax(red_fractions))
+                highlighted = index if red_fractions[index] >= self.red_fraction_min else None
+                return True, rows, highlighted
+        return False, (), None
 
     @property
     def last_inference_frame_id(self) -> int | None:

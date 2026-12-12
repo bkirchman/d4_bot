@@ -213,7 +213,7 @@ class TurnInSkill:
                     return None
                 if isinstance(result, Action) and not self._accept_sent:
                     assert dialog is not None and dialog.highlighted_row is not None
-                    steps = steps_to_row(dialog.highlighted_row, choose_row(dialog.rows))
+                    steps = steps_to_row(dialog.highlighted_row, choose_row(dialog.rows), len(dialog.rows))
                     self._last_press_frame_id = frame.frame_id
                     if steps == 0:
                         self._accept_sent = True

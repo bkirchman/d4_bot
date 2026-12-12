@@ -115,6 +115,19 @@ def test_missing_crow_stops_turnin_with_neutral() -> None:
     assert rig.skill.outcome == "crow_icon_missing"
 
 
+def test_three_row_reward_selects_third_with_latency() -> None:
+    rig = Rig(latency=2)
+    rows = ("junk", "junk", "starred")
+    rig.reward(rows=rows)
+    first = rig.tick(12, 3.8, dialog=True, rows=rows, highlight=0)
+    assert first is not None and first.payload["hat_y"] == -1
+    assert rig.tick(13, 3.9, dialog=True, rows=rows, highlight=1) is None
+    second = rig.tick(14, 4.0, dialog=True, rows=rows, highlight=1)
+    assert second is not None and second.payload["hat_y"] == -1
+    accept = rig.tick(16, 4.2, dialog=True, rows=rows, highlight=2)
+    assert accept is not None and accept.payload["button_1"] == 1
+
+
 def test_full_walk_segments_before_label() -> None:
     rig = Rig()
     rig.arrived()

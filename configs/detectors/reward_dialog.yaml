@@ -10,16 +10,22 @@ footer:
   template: configs/templates/reward_dialog/footer.png
   crop: [854, 765, 105, 31]
   threshold: 0.80 # placeholder; source frame score 1.0
-name_rois:
-  - [800, 338, 330, 97]
-  - [800, 440, 330, 95]
-  - [800, 545, 330, 95]
-  - [800, 650, 330, 95]
-background_rois:
-  - [800, 338, 330, 97]
-  - [800, 440, 330, 95]
-  - [800, 545, 330, 95]
-  - [800, 650, 330, 95]
+layouts:
+  - title_roi: reward_title
+    footer_roi: reward_footer
+    name_rois: &rows4
+      - [800, 338, 330, 97]
+      - [800, 440, 330, 95]
+      - [800, 545, 330, 95]
+      - [800, 650, 330, 95]
+    background_rois: *rows4
+  - title_roi: reward_title_3
+    footer_roi: reward_footer_3
+    name_rois: &rows3
+      - [800, 389, 330, 97]
+      - [800, 491, 330, 95]
+      - [800, 596, 330, 95]
+    background_rois: *rows3
 orange_hue_range: [14, 26]
 orange_saturation_min: 120
 orange_value_min: 150
