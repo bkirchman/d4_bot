@@ -21,7 +21,8 @@ class WhisperLoop(FrameProcessor):
         self, updaters: Mapping[str, GameStateUpdater], factories: Mapping[str, Callable[[], Any]],
         survival: SurvivalReflex, close_payload: Mapping[str, Any], *, latency_frames: int,
         loop_margin_frames: int, max_cycles: int, max_wall_seconds: float,
-        max_consecutive_failures: int = 3, no_whisper_wait_seconds: float = 120,
+        max_consecutive_failures: int = 3, no_whisper_wait_seconds: float = 300,
+        select_failure_wait_seconds: float = 30,
         log_stream: TextIO,
     ) -> None:
         for name, value in (("latency_frames", latency_frames), ("loop_margin_frames", loop_margin_frames)):
@@ -31,7 +32,8 @@ class WhisperLoop(FrameProcessor):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         for name, value, zero in (("max_wall_seconds", max_wall_seconds, False),
-                                  ("no_whisper_wait_seconds", no_whisper_wait_seconds, True)):
+                                  ("no_whisper_wait_seconds", no_whisper_wait_seconds, True),
+                                  ("select_failure_wait_seconds", select_failure_wait_seconds, True)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (not zero and value == 0):
                 raise ValueError(f"invalid {name}")
         if set(STAGE_UPDATER.values()) - updaters.keys() or set(STAGE_UPDATER) - factories.keys():
@@ -41,6 +43,7 @@ class WhisperLoop(FrameProcessor):
         self.latency_frames, self.loop_margin_frames = latency_frames, loop_margin_frames
         self.max_cycles, self.max_wall_seconds = max_cycles, max_wall_seconds
         self.max_consecutive_failures, self.no_whisper_wait_seconds = max_consecutive_failures, no_whisper_wait_seconds
+        self.select_failure_wait_seconds = select_failure_wait_seconds
         self.log_stream = log_stream
         self.stage = "TOWN"
         self.child = factories["TOWN"]()
@@ -55,6 +58,8 @@ class WhisperLoop(FrameProcessor):
         self._neutral_pending = False
         self._fresh_from = -1
         self._waiting_since: float | None = None
+        self._wait_seconds = 0.0
+        self._wait_world_fresh_from = -1
         self._close_pending = False
         self._stop_after_close = False
         self._last_frame_timestamp: float | None = None
@@ -103,9 +108,14 @@ class WhisperLoop(FrameProcessor):
             self._started = self._stage_started = frame.timestamp
         self._last_frame_timestamp = frame.timestamp
         self._last_frame = frame
-        state = self.updaters[STAGE_UPDATER[self.stage]].update(frame)
-        if self.stage == "SELECT" and state.screen_mode == "MAP":
+        updater = "town" if self._waiting_since is not None else STAGE_UPDATER[self.stage]
+        state = self.updaters[updater].update(frame)
+        if self.stage == "SELECT" and self._waiting_since is None and state.screen_mode == "MAP":
             self.survival.expect_absence_until(frame.timestamp + max(1.0, self.no_whisper_wait_seconds + 1.0))
+        elif (self._waiting_since is not None and state.screen_mode == "IN_WORLD"
+              and state.screen_mode_frame_id is not None
+              and state.screen_mode_frame_id >= self._wait_world_fresh_from):
+            self.survival.clear_expected_absence()
         terminal = self.survival.check_terminal(frame, state)
         if terminal is not None:
             self._transition(frame, "STOP", terminal)
@@ -116,6 +126,7 @@ class WhisperLoop(FrameProcessor):
         if self._close_pending:
             self._close_pending = False
             self._waiting_since = frame.timestamp
+            self._wait_world_fresh_from = frame.frame_id + self.latency_frames + self.loop_margin_frames
             if self._stop_after_close:
                 self._transition(frame, "STOP", self.child.outcome, reason="max_consecutive_failures")
             if state.screen_mode == "MAP":
@@ -123,7 +134,7 @@ class WhisperLoop(FrameProcessor):
             if self.outcome is not None:
                 return None
         if self._waiting_since is not None:
-            if frame.timestamp - self._waiting_since >= self.no_whisper_wait_seconds:
+            if frame.timestamp - self._waiting_since >= self._wait_seconds:
                 self._waiting_since = None
                 self.survival.clear_expected_absence()
                 self._transition(frame, "FAVORS", self.child.outcome)
@@ -138,6 +149,13 @@ class WhisperLoop(FrameProcessor):
         outcome = (self.child.terminal_status if self.stage in ("TRAVEL", "CLEAR") else self.child.outcome)
         if outcome is None:
             return action
+        if self.stage == "SELECT" and outcome not in ("ready_to_travel", "walk"):
+            select = self.child.select
+            event = {"event": "select_end", "outcome": outcome, "visits": select.visits,
+                     "rejects": [{key: item.get(key) for key in ("title", "reason", "position")}
+                                 for item in select.rejects]}
+            self.log_stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
+            self.log_stream.flush()
         if outcome in ("character_dead", "left_world"):
             self._transition(frame, "STOP", outcome)
             return None
@@ -174,7 +192,9 @@ class WhisperLoop(FrameProcessor):
             self._record["travel_title"] = (record.get("waypoint") or {}).get("travel_title")
             self._transition(frame, "TRAVEL", outcome)
         elif self.stage == "SELECT" and not self.child.waypoint_active:
-            self._stop_after_close = self._failure()
+            self._wait_seconds = (self.no_whisper_wait_seconds if outcome == "no_whisper_found"
+                                  else self.select_failure_wait_seconds)
+            self._stop_after_close = False if outcome == "no_whisper_found" else self._failure()
             self._close_pending = True
         elif self.stage == "TRAVEL" and outcome == "arrived":
             self._transition(frame, "CLEAR", outcome)

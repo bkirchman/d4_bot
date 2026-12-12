@@ -1,4 +1,5 @@
 from dataclasses import replace
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,8 +91,8 @@ def test_visit_reject_shift_and_max_visits(monkeypatch, sim, config):
             passed.append(kwargs["reject_positions"])
             self.selector = selector
             self.outcome = None
-            self.level_taps = 4
-            self.rescued = True
+            self.level_taps = sim.config.far_zoom_taps
+            self.rescued = False
         def step(self, frame, state, services):
             self.selector((chosen[len(passed) - 1],))
             self.outcome = "on_target"
@@ -110,6 +111,167 @@ def test_visit_reject_shift_and_max_visits(monkeypatch, sim, config):
     assert skill.outcome == "no_whisper_found"
     assert [r["reason"] for r in skill.rejects] == ["card_changed", "card_changed"]
     assert sim.survival.expected_absence_until is None
+
+
+def test_failed_visit_is_rejected_then_next_selected(monkeypatch, sim, config):
+    passed = []
+    chosen = [icon("whisper_fight", 800, 500), icon("whisper_fight", 850, 500)]
+
+    class Child:
+        outcome = None
+        level_taps = sim.config.far_zoom_taps
+        rescued = False
+        target_position = (700.0, 500.0)
+        def __init__(self, commands, cfg, survival, latency, kind, selector, **kwargs):
+            self.index = len(passed)
+            passed.append(kwargs["reject_positions"])
+            self.selector = selector
+        def step(self, frame, state, services):
+            self.selector((chosen[self.index],))
+            self.outcome = "wrong_card" if self.index == 0 else "on_target"
+        def _fresh_from(self):
+            return 0
+
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, replace(config, max_visits=2), True)
+    step(skill, 0, h=hover(0, title="Cull Missed"))
+    assert skill.reject_positions == [(700, 500)]
+    assert skill.rejects[0]["reason"] == "pan_wrong_card"
+    assert skill.rejects[0]["title"] == "Cull Missed"
+    step(skill, 1)
+    assert passed[1] == ((700, 500),)
+    step(skill, 2, h=hover(2))
+    step(skill, 3, h=hover(3))
+    step(skill, 4, h=hover(4))
+    step(skill, 4 + sim.lag + sim.config.loop_margin_frames)
+    assert skill.outcome == "selected"
+    event = next(e for e in skill.logs if e["event"] == "visit_failed")
+    assert event["child_outcome"] == "wrong_card" and event["reject_count"] == 1
+
+
+@pytest.mark.parametrize("outcome", ["wrong_card", "target_lost", "no_progress", "pan_timeout"])
+def test_failed_rescued_visit_scales_rejects(monkeypatch, sim, config, outcome):
+    chosen = icon("whisper_fight", 800, 500)
+    class Child:
+        level_taps = 4
+        target_position = (700.0, 500.0)
+        outcome = None
+        def __init__(self, commands, cfg, survival, latency, kind, selector, **kwargs):
+            self.selector = selector
+        def step(self, frame, state, services):
+            self.selector((chosen,))
+            self.outcome = outcome
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, config)
+    skill.reject_positions = [(500.0, 400.0)]
+    step(skill, 0)
+    ratio = 1 / math.prod(sim.config.zoom_in_expected_ratios[sim.config.far_zoom_taps:4])
+    cx, cy = sim.config.reticle_center
+    assert skill.reject_positions[0] == pytest.approx((cx + (400 - cx) * ratio, cy + (400 - cy) * ratio))
+    assert skill.reject_positions[1] == pytest.approx((cx + (700 - cx) * ratio, cy + (500 - cy) * ratio))
+    assert skill.rejects[0]["title"] is None
+
+
+@pytest.mark.parametrize(("outcome", "expected"), [("zoom_failed", "pan_failed"), ("map_lost", "map_lost")])
+def test_fatal_pan_outcome(monkeypatch, sim, config, outcome, expected):
+    class Child:
+        def __init__(self, *args, **kwargs):
+            self.outcome = None
+        def step(self, frame, state, services):
+            self.outcome = outcome
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, config)
+    step(skill, 0)
+    assert skill.outcome == expected
+
+
+def test_all_wrong_cards_exhaust_visits(monkeypatch, sim, config):
+    class Child:
+        outcome = None
+        level_taps = sim.config.far_zoom_taps
+        target_position = (700.0, 500.0)
+        def __init__(self, *args, **kwargs):
+            self.selector = kwargs["selector"]
+        def step(self, frame, state, services):
+            self.selector((icon("whisper_fight", 700, 500),))
+            self.outcome = "wrong_card"
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, replace(config, max_visits=2))
+    step(skill, 0)
+    step(skill, 1)
+    assert skill.outcome == "no_whisper_found"
+    assert [r["reason"] for r in skill.rejects] == ["pan_wrong_card"] * 2
+
+
+def test_failed_visit_uses_chosen_when_tracking_unknown(monkeypatch, sim, config):
+    class Child:
+        outcome = None
+        level_taps = sim.config.far_zoom_taps
+        target_position = None
+        def __init__(self, *args, **kwargs):
+            self.selector = kwargs["selector"]
+        def step(self, frame, state, services):
+            self.selector((icon("whisper_fight", 700, 500),))
+            self.outcome = "target_lost"
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, config)
+    step(skill, 0)
+    assert skill.reject_positions == [(700, 500)]
+
+
+def test_failed_visit_without_position_is_bounded(monkeypatch, sim, config):
+    class Child:
+        outcome = None
+        level_taps = sim.config.far_zoom_taps
+        target_position = None
+        def __init__(self, *args, **kwargs):
+            pass
+        def step(self, frame, state, services):
+            self.outcome = "target_lost"
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, replace(config, max_visits=1))
+    step(skill, 0)
+    assert skill.outcome == "no_whisper_found"
+    assert skill.reject_positions == []
+    assert skill.rejects[0]["position"] is None
+
+
+def test_rescued_card_reject_scales_previous_positions(sim, config):
+    skill = make_skill(sim, config)
+    skill.visits = 1
+    skill._chosen = (800, 500)
+    skill._zoom_level_taps = 4
+    skill.reject_positions = [(700, 500)]
+    skill._start_read(StampedFrame(0, 0, None))
+    step(skill, 1, h=hover(1, kind="other"))
+    ratio = 1 / math.prod(sim.config.zoom_in_expected_ratios[sim.config.far_zoom_taps:4])
+    cx, cy = sim.config.reticle_center
+    assert skill.reject_positions[0] == pytest.approx((cx + (700 - cx) * ratio, cy + (500 - cy) * ratio))
+    assert skill.reject_positions[1] == (cx, cy)
+
+
+def test_rescued_on_target_then_reject_scales_previous_positions(monkeypatch, sim, config):
+    class Child:
+        outcome = None
+        level_taps = 4
+        rescued = True
+        def __init__(self, commands, cfg, survival, latency, kind, selector, **kwargs):
+            self.selector = selector
+        def step(self, frame, state, services):
+            self.selector((icon("whisper_fight", 800, 500),))
+            self.outcome = "on_target"
+        def _fresh_from(self):
+            return 0
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = make_skill(sim, config)
+    skill.reject_positions = [(700, 500)]
+    cx, cy = sim.config.reticle_center
+    step(skill, 0)
+    step(skill, 1, h=hover(1, kind="other"))
+    ratio = 1 / math.prod(sim.config.zoom_in_expected_ratios[sim.config.far_zoom_taps:4])
+    assert skill.reject_positions[0] == pytest.approx((cx + (700 - 800) * ratio,
+                                                       cy + (500 - 500) * ratio))
+    assert skill.reject_positions[1] == (cx, cy)
 
 
 def test_rescued_pan_level_is_in_record_and_select_log(monkeypatch, sim, config):

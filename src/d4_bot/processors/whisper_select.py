@@ -72,7 +72,7 @@ class WhisperSelectSkill:
         self.outcome: str | None = None
         self.record: dict[str, Any] | None = None
         self.visits = 0
-        self.reject_positions: list[tuple[int, int]] = []
+        self.reject_positions: list[tuple[float, float]] = []
         self.rejects: list[dict[str, Any]] = []
         self.candidates: list[dict[str, Any]] = []
         self.logs: list[dict[str, Any]] = []
@@ -96,6 +96,8 @@ class WhisperSelectSkill:
         self._accepted_title = ""
         self._zoom_level_taps: int | None = None
         self._rescued = False
+        self._visit_title: str | None = None
+        self._visit_start_frame_id = -1
 
     @property
     def phase(self) -> str:
@@ -145,6 +147,30 @@ class WhisperSelectSkill:
         if self.phase_gate is not None:
             self.phase_gate.active = True
 
+    def _scale_rejects_to_far(self, level_taps: int | None) -> None:
+        if level_taps is None:
+            return
+        far = self.map_pan_config.far_zoom_taps
+        ratios = self.map_pan_config.zoom_in_expected_ratios
+        if not 0 <= level_taps <= len(ratios):
+            raise ValueError(f"unknown map zoom level: {level_taps}")
+        if level_taps == far:
+            return
+        scale = math.prod(ratios[min(far, level_taps):max(far, level_taps)])
+        if level_taps > far:
+            scale = 1 / scale
+        # The zoom pivot is assumed to be the reticle centre.
+        cx, cy = self.map_pan_config.reticle_center
+        self.reject_positions = [(cx + (x - cx) * scale, cy + (y - cy) * scale)
+                                 for x, y in self.reject_positions]
+
+    def _next_visit(self, frame: StampedFrame) -> None:
+        if self.visits >= self.config.max_visits:
+            self._finish(frame, "no_whisper_found")
+        else:
+            self.child = None
+            self.state = WhisperSelectState.VISIT
+
     def _reject(self, frame: StampedFrame, reason: str, minutes: float | None = None) -> None:
         item = {"position": self._chosen, "cost": self._cost, "title": self._agreed.get("title"),
                 "objective": self._agreed.get("objective"), "expiry": self._agreed.get("expiry"),
@@ -152,11 +178,28 @@ class WhisperSelectSkill:
         self.rejects.append(item)
         self.candidates.append(item)
         self.reject_positions.append(tuple(self.map_pan_config.reticle_center))
-        if self.visits >= self.config.max_visits:
-            self._finish(frame, "no_whisper_found")
-        else:
-            self.child = None
-            self.state = WhisperSelectState.VISIT
+        self._scale_rejects_to_far(self._zoom_level_taps)
+        self._next_visit(frame)
+
+    def _reject_visit(self, frame: StampedFrame, child_outcome: str) -> None:
+        assert self.child is not None
+        pos = self.child.target_position
+        if pos is None:
+            pos = self._chosen
+        if pos is not None:
+            if self._chosen is not None:
+                dx, dy = pos[0] - self._chosen[0], pos[1] - self._chosen[1]
+                self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
+            self.reject_positions.append(pos)
+        self._scale_rejects_to_far(self.child.level_taps)
+        item = {"position": pos, "cost": self._cost, "title": self._visit_title,
+                "objective": None, "expiry": None, "expiry_minutes": None,
+                "reason": f"pan_{child_outcome}"}
+        self.rejects.append(item)
+        self.candidates.append(item)
+        self._log(frame, "visit_failed", child_outcome=child_outcome, pos=pos,
+                  reject_count=len(self.rejects), card_title=self._visit_title)
+        self._next_visit(frame)
 
     def _travel(self) -> tuple[str | None, float | None]:
         icons = self._last_icons
@@ -186,17 +229,26 @@ class WhisperSelectSkill:
                 self.visits += 1
                 self._chosen = None
                 self._cost = None
+                self._visit_title = None
+                self._visit_start_frame_id = frame.frame_id
                 self.child = MapPanSkill(
                     self.commands, self.map_pan_config, self.survival, self.latency_frames, "whisper_fight",
                     selector=self._rank, expected_title=self.config.title_prefix,
                     reject_positions=tuple(self.reject_positions), phase_gate=self.phase_gate, log_stream=self.log_stream)
                 self._log(frame, "visit_start", visit=self.visits, rejects=self.reject_positions)
             self._selection_state = state
+            if (state.map_hover is not None and state.map_hover.frame_id >= self._visit_start_frame_id
+                    and state.map_hover.card_kind == "whisper" and state.map_hover.title):
+                self._visit_title = state.map_hover.title
             action = self.child.step(frame, state, services)
             self.survival.expect_absence_until(self._absence_until)
             if self.child.outcome is not None:
                 self._log(frame, "child_outcome", outcome=self.child.outcome)
-                if self.child.outcome != "on_target" or self._chosen is None:
+                if self.child.outcome in ("wrong_card", "target_lost", "no_progress", "pan_timeout"):
+                    self._reject_visit(frame, self.child.outcome)
+                elif self.child.outcome == "map_lost":
+                    self._finish(frame, "map_lost")
+                elif self.child.outcome != "on_target" or self._chosen is None:
                     self._finish(frame, "pan_failed")
                 else:
                     self._zoom_level_taps = self.child.level_taps

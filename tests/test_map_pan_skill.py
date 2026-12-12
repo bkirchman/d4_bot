@@ -20,6 +20,17 @@ import d4_bot.processors.map_pan as pan_module
 from d4_bot.processors.map_pan import MapPanState
 
 
+def test_target_position_returns_copy_or_none():
+    sim = MapSimulator()
+    assert sim.skill.target_position is None
+    sim.skill._position = np.array([700.25, 500.5])
+    position = sim.skill.target_position
+    sim.skill._position[0] = 900
+    assert position == (700.25, 500.5)
+    with pytest.raises(AttributeError):
+        sim.skill.target_position = (1, 2)
+
+
 @pytest.mark.parametrize("distance", [200, 600, 1500])
 @pytest.mark.parametrize("direction", [
     (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),

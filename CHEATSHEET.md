@@ -164,9 +164,11 @@ a new or empty recording directory; `--record` also saves frames.
 minutes by default. Override these with `--max-cycles` and `--max-minutes`;
 `--max-consecutive-failures` overrides the configured failure cap. Settings,
 including the wait after an unsuccessful selection, are in
-`configs\whisper_loop.yaml`. Each run requires a new or empty `--record-dir`
-and writes transition events there; `--record` also saves frames and can use
-substantial disk space. Ctrl-C stops and neutralizes controller output.
+`configs\whisper_loop.yaml`: an exhausted selection waits 300 seconds without
+counting as a failure; other selection failures wait 30 seconds. Each run
+requires a new or empty `--record-dir` and writes transition and selection
+logs there; `--record` also saves frames and can use substantial disk space.
+Ctrl-C stops and neutralizes controller output.
 
 ## Recurring rituals
 

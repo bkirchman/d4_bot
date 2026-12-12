@@ -165,7 +165,7 @@ class MapPanSkill:
     def __init__(
         self, commands: CommandRegistry, config: MapPanConfig, survival: SurvivalReflex,
         latency_frames: int, target_kind: IconKind, selector: Selector | None = None, *,
-        reject_positions: tuple[tuple[int, int], ...] = (), expected_title: str | None = None,
+        reject_positions: tuple[tuple[float, float], ...] = (), expected_title: str | None = None,
         log_stream: TextIO | None = None, phase_gate: PhaseGate | None = None,
         include_city: bool = False,
     ) -> None:
@@ -250,6 +250,12 @@ class MapPanSkill:
     @property
     def selected_kind(self) -> IconKind | None:
         return self._selected_kind
+
+    @property
+    def target_position(self) -> tuple[float, float] | None:
+        if self._position is None:
+            return None
+        return float(self._position[0]), float(self._position[1])
 
     def _log(self, frame: StampedFrame, event: str, payload: dict[str, Any] | None = None, **extra: Any) -> None:
         offset = None if self._position is None else (self._position - self.config.reticle_center).tolist()

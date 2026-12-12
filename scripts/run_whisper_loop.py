@@ -134,7 +134,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
         print(f"REFUSING non-empty run directory: {directory}", file=deps.stdout)
         return 1
     if args.record:
-        print("WARNING: a 30-minute recording is large.", file=deps.stdout)
+        print(f"WARNING: a {max_wall / 60:g}-minute recording is large.", file=deps.stdout)
     buttons = load_buttons_config(config_dir / "buttons.yaml")
     commands = build_command_registry(buttons)
     payloads = [dict(commands.get(name)()) for name in buttons]
@@ -207,12 +207,20 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             capture, log, recorder = open_capture_and_record(
                 stack, deps, config_dir, directory, "whisper_loop.jsonl", args.record,
                 FrameRecorder, check_deadline)
+            select_log = stack.enter_context((directory / "whisper_select.jsonl").open("a", encoding="utf-8"))
             latency = capture.latency_frames
+            select_attempt = 0
             def make_select():
+                nonlocal select_attempt
+                select_attempt += 1
+                select_log.write(json.dumps({"event": "select_attempt", "n": select_attempt}) + "\n")
+                select_log.flush()
                 map_detectors["map_hover"].text_enabled = True
                 gate.active = True
-                s = WhisperSelectSkill(commands, select, pan, survival, latency, allow_select=True, phase_gate=gate)
-                w = WaypointTeleportSkill(commands, waypoint, pan, town, survival, latency, pin, phase_gate=gate)
+                s = WhisperSelectSkill(commands, select, pan, survival, latency, allow_select=True,
+                                       phase_gate=gate, log_stream=select_log)
+                w = WaypointTeleportSkill(commands, waypoint, pan, town, survival, latency, pin,
+                                          phase_gate=gate, log_stream=select_log)
                 return WhisperToWaypoint(s, w, hover=map_detectors["map_hover"])
             def make_combat():
                 return CombatProcessor(updater=None, state_differ=diff, commands=commands, loadout=loadout,
@@ -239,7 +247,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             processor = WhisperLoop(updaters, factories, survival, close_payload, latency_frames=latency,
                                     loop_margin_frames=pan.loop_margin_frames, max_cycles=max_cycles,
                                     max_wall_seconds=max_wall, max_consecutive_failures=max_failures,
-                                    no_whisper_wait_seconds=settings["no_whisper_wait_seconds"], log_stream=log)
+                                    no_whisper_wait_seconds=settings["no_whisper_wait_seconds"],
+                                    select_failure_wait_seconds=settings["select_failure_wait_seconds"],
+                                    log_stream=log)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=max(travel.history_capacity,
                                                                             clear.travel.history_capacity)),
                            clock=deps.time)

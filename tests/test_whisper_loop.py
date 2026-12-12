@@ -16,21 +16,22 @@ class Updater:
 
     def update(self, frame):
         self.calls.append(frame.frame_id)
-        return SimpleNamespace(screen_mode=self.mode)
+        return SimpleNamespace(screen_mode=self.mode, screen_mode_frame_id=frame.frame_id)
 
 
 class Survival:
     def __init__(self):
         self.terminal = None
+        self.expected_absence_until = None
 
     def check_terminal(self, frame, state):
         return self.terminal or ("character_dead" if state.screen_mode == "DEATH" else None)
 
     def expect_absence_until(self, timestamp):
-        pass
+        self.expected_absence_until = timestamp
 
     def clear_expected_absence(self):
-        pass
+        self.expected_absence_until = None
 
 
 class Child:
@@ -39,6 +40,8 @@ class Child:
         self.waypoint_active = waypoint_active
         self.outcome = self.terminal_status = None
         self.record = {"whisper": {"title": "Cull A"}, "waypoint": {"travel_title": "Town"}}
+        self.select = SimpleNamespace(visits=2, rejects=[{"title": "Cull Missed",
+                                      "reason": "pan_wrong_card", "position": (700, 500)}])
         self.frames = []
 
     def step(self, frame, state, services):
@@ -136,21 +139,58 @@ def test_terminal_input_then_neutral_then_latency_gate():
 
 def test_no_whisper_closes_once_and_waits():
     rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
-               "SELECT": [("no_whisper_found",)]}, no_whisper_wait_seconds=5)
+               "SELECT": [("no_whisper_found",)]})
+    rig.loop.consecutive_failures = 2
     rig.updaters["map"].mode = "MAP"
     rig.until(lambda: rig.loop._close_pending)
+    event = json.loads(rig.log.getvalue().splitlines()[-1])
+    assert event == {"event": "select_end", "outcome": "no_whisper_found", "visits": 2,
+                     "rejects": [{"title": "Cull Missed", "reason": "pan_wrong_card",
+                                  "position": [700, 500]}]}
     assert rig.tick().payload == {"button_2": 1, "button_2_duration": 80}
-    for _ in range(4):
-        assert rig.tick() is None
-        assert rig.loop.stage == "SELECT"
-    assert rig.tick() is None
+    started = rig.loop._waiting_since
+    map_calls = len(rig.updaters["map"].calls)
+    assert rig.tick(timestamp=started + 299.9) is None
+    assert rig.loop.stage == "SELECT"
+    assert rig.tick(timestamp=started + 300) is None
     assert rig.loop.stage == "FAVORS"
-    assert rig.loop.failures == 1
+    assert rig.loop.failures == 0 and rig.loop.consecutive_failures == 2
+    assert len(rig.updaters["map"].calls) == map_calls
+    assert len(rig.updaters["town"].calls) == 3
+
+
+def test_select_failure_counts_and_waits_30_seconds():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("pan_failed",)]})
+    rig.updaters["map"].mode = "MAP"
+    rig.until(lambda: rig.loop._close_pending)
+    assert json.loads(rig.log.getvalue().splitlines()[-1])["outcome"] == "pan_failed"
+    assert rig.loop.failures == rig.loop.consecutive_failures == 1
+    assert rig.tick().payload["button_2"] == 1
+    started = rig.loop._waiting_since
+    rig.tick(timestamp=started + 29.9)
+    assert rig.loop.stage == "SELECT"
+    rig.tick(timestamp=started + 30)
+    assert rig.loop.stage == "FAVORS"
+
+
+def test_wait_keeps_absence_until_fresh_world_observation():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("no_whisper_found",)]})
+    rig.updaters["map"].mode = "MAP"
+    rig.until(lambda: rig.loop._close_pending)
+    rig.tick()
+    assert rig.survival.expected_absence_until is not None
+    rig.tick()
+    rig.tick()
+    assert rig.survival.expected_absence_until is not None
+    rig.tick()
+    assert rig.survival.expected_absence_until is None
 
 
 def test_select_failure_cap_still_closes_map():
     rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
-               "SELECT": [("no_whisper_found",)]}, max_consecutive_failures=1)
+               "SELECT": [("pan_failed",)]}, max_consecutive_failures=1)
     rig.updaters["map"].mode = "MAP"
     rig.until(lambda: rig.loop._close_pending)
     assert rig.tick().payload == {"button_2": 1, "button_2_duration": 80}
@@ -214,3 +254,9 @@ def test_wall_timeout_uses_frame_timestamps():
     rig.tick(timestamp=0)
     rig.tick(timestamp=1000)
     assert rig.loop.outcome == "max_wall_seconds"
+
+
+@pytest.mark.parametrize("value", [-1, True, float("nan"), float("inf"), "30"])
+def test_invalid_select_failure_wait(value):
+    with pytest.raises(ValueError, match="select_failure_wait_seconds"):
+        Rig({"TOWN": [("in_town",)]}, select_failure_wait_seconds=value)

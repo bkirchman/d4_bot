@@ -1,4 +1,5 @@
 import io
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,7 +38,7 @@ def test_safe_output_deadline_still_allows_neutral():
 
 
 def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
-    now, closed, calls = [100.0], [], []
+    now, closed, calls, logs = [100.0], [], [], []
     capture = FakeCapture(now, closed, latency=2, frames=200)
     output, stdout = FakeOutput(closed), io.StringIO()
 
@@ -75,6 +76,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
         record = {"title": "Cull A"}
         def __init__(self, *args, **kwargs):
             assert kwargs["allow_select"]
+            logs.append(kwargs["log_stream"])
         def step(self, frame, state, services):
             self.outcome = "selected"
 
@@ -83,7 +85,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
         last_press_kind = None
         record = {"travel_title": "Town"}
         def __init__(self, *args, **kwargs):
-            pass
+            logs.append(kwargs["log_stream"])
         def step(self, frame, state, services):
             self.outcome = "ready_to_travel"
 
@@ -107,11 +109,20 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "CombatProcessor", lambda **kwargs: object())
     monkeypatch.setattr(runner, "PursueMode", lambda *args, **kwargs: object())
     monkeypatch.setattr(runner, "MinimapPinDetector", lambda *args: object())
+    class Recorder:
+        def __init__(self, path):
+            pass
+        def record(self, frame, action):
+            pass
+        def close(self):
+            pass
+    monkeypatch.setattr(runner, "FrameRecorder", Recorder)
     deps = runner.Dependencies(build_capture=lambda path: (capture, StampedFrame(-1, 100, None)),
                                build_output=lambda path: output, build_detectors=detectors,
                                build_text_engine=lambda: SimpleNamespace(warmup=lambda: None),
                                time=lambda: now[0], stdout=stdout)
-    assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run")], deps=deps) == 0
+    assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run"),
+                        "--record", "--max-minutes", "20"], deps=deps) == 0
     assert len(calls) == 5
     assert calls[0][0] == ("screen_mode", "skill_bar_color")
     assert calls[1][0] == ("screen_mode", "grim_favors")
@@ -119,6 +130,12 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
     assert calls[4][0] is None
     assert output.actions[-1].payload == runner.NEUTRAL
     assert "outcome=max_cycles cycles_completed=1" in stdout.getvalue()
+    assert "WARNING: a 20-minute recording is large." in stdout.getvalue()
+    select_log = tmp_path / "run" / "whisper_select.jsonl"
+    assert logs[0] is logs[1]
+    assert logs[0].name == str(select_log)
+    assert [json.loads(line) for line in select_log.read_text().splitlines()] == [
+        {"event": "select_attempt", "n": 1}]
     assert closed == ["capture", "output"]
 
 
@@ -151,6 +168,9 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
             assert children["SELECT"].waypoint.survival is survival
             assert children["TRAVEL"]._survival is survival
             assert children["CLEAR"]._travel._survival is survival
+            second = factories["SELECT"]()
+            assert second.select.log_stream is children["SELECT"].select.log_stream
+            assert second.waypoint.log_stream is children["SELECT"].select.log_stream
 
     monkeypatch.setattr(runner, "GameStateUpdater", Updater)
     monkeypatch.setattr(runner, "WhisperLoop", InspectLoop)
@@ -162,4 +182,7 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
     assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run")], deps=deps) == 0
     assert isinstance(children["TRAVEL"], runner.TravelProcessor)
     assert isinstance(children["CLEAR"], runner.ClearProcessor)
+    lines = (tmp_path / "run" / "whisper_select.jsonl").read_text().splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"event": "select_attempt", "n": 1}, {"event": "select_attempt", "n": 2}]
     assert output.actions[-1].payload == runner.NEUTRAL
