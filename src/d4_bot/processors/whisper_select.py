@@ -98,6 +98,7 @@ class WhisperSelectSkill:
         self._rescued = False
         self._visit_title: str | None = None
         self._visit_start_frame_id = -1
+        self._on_target_far: tuple[float, float] | None = None
 
     @property
     def phase(self) -> str:
@@ -147,22 +148,26 @@ class WhisperSelectSkill:
         if self.phase_gate is not None:
             self.phase_gate.active = True
 
-    def _scale_rejects_to_far(self, level_taps: int | None) -> None:
+    def _position_at_far(self, pos: tuple[float, float], level_taps: int | None) -> tuple[float, float]:
         if level_taps is None:
-            return
+            return pos
         far = self.map_pan_config.far_zoom_taps
         ratios = self.map_pan_config.zoom_in_expected_ratios
         if not 0 <= level_taps <= len(ratios):
             raise ValueError(f"unknown map zoom level: {level_taps}")
         if level_taps == far:
-            return
+            return pos
         scale = math.prod(ratios[min(far, level_taps):max(far, level_taps)])
         if level_taps > far:
             scale = 1 / scale
         # The zoom pivot is assumed to be the reticle centre.
         cx, cy = self.map_pan_config.reticle_center
-        self.reject_positions = [(cx + (x - cx) * scale, cy + (y - cy) * scale)
-                                 for x, y in self.reject_positions]
+        return cx + (pos[0] - cx) * scale, cy + (pos[1] - cy) * scale
+
+    def _move_rejects(self, pos_far: tuple[float, float]) -> None:
+        if self._chosen is not None:
+            dx, dy = pos_far[0] - self._chosen[0], pos_far[1] - self._chosen[1]
+            self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
 
     def _next_visit(self, frame: StampedFrame) -> None:
         if self.visits >= self.config.max_visits:
@@ -177,8 +182,10 @@ class WhisperSelectSkill:
                 "expiry_minutes": minutes, "reason": reason}
         self.rejects.append(item)
         self.candidates.append(item)
-        self.reject_positions.append(tuple(self.map_pan_config.reticle_center))
-        self._scale_rejects_to_far(self._zoom_level_taps)
+        if self._on_target_far is not None:
+            self.reject_positions.append(self._on_target_far)
+        else:
+            self.reject_positions.append(tuple(self.map_pan_config.reticle_center))
         self._next_visit(frame)
 
     def _reject_visit(self, frame: StampedFrame, child_outcome: str) -> None:
@@ -186,12 +193,12 @@ class WhisperSelectSkill:
         pos = self.child.target_position
         if pos is None:
             pos = self._chosen
-        if pos is not None:
-            if self._chosen is not None:
-                dx, dy = pos[0] - self._chosen[0], pos[1] - self._chosen[1]
-                self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
-            self.reject_positions.append(pos)
-        self._scale_rejects_to_far(self.child.level_taps)
+            pos_far = pos
+        else:
+            pos_far = self._position_at_far(pos, self.child.level_taps)
+        if pos_far is not None:
+            self._move_rejects(pos_far)
+            self.reject_positions.append(pos_far)
         item = {"position": pos, "cost": self._cost, "title": self._visit_title,
                 "objective": None, "expiry": None, "expiry_minutes": None,
                 "reason": f"pan_{child_outcome}"}
@@ -229,6 +236,7 @@ class WhisperSelectSkill:
                 self.visits += 1
                 self._chosen = None
                 self._cost = None
+                self._on_target_far = None
                 self._visit_title = None
                 self._visit_start_frame_id = frame.frame_id
                 self.child = MapPanSkill(
@@ -253,9 +261,11 @@ class WhisperSelectSkill:
                 else:
                     self._zoom_level_taps = self.child.level_taps
                     self._rescued = self.child.rescued
-                    cx, cy = self.map_pan_config.reticle_center
-                    dx, dy = cx - self._chosen[0], cy - self._chosen[1]
-                    self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
+                    pos = self.child.target_position
+                    if pos is None:
+                        pos = tuple(self.map_pan_config.reticle_center)
+                    self._on_target_far = self._position_at_far(pos, self.child.level_taps)
+                    self._move_rejects(self._on_target_far)
                     self._fresh_from = self.child._fresh_from()
                     self._select_fresh_from = self._fresh_from
                     self._start_read(frame)

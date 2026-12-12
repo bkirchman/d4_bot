@@ -257,6 +257,15 @@ class MapPanSkill:
             return None
         return float(self._position[0]), float(self._position[1])
 
+    def return_to_far(self) -> None:
+        if self.outcome != "on_target" or self.level_taps == self.config.far_zoom_taps:
+            raise ValueError("return_to_far requires an on-target result away from FAR")
+        self._outcome = None
+        self._state = MapPanState.ZOOM_BACK
+        self._zoom_direction = "out"
+        self._confirm_count = 0
+        self._last_confirm_id = None
+
     def _log(self, frame: StampedFrame, event: str, payload: dict[str, Any] | None = None, **extra: Any) -> None:
         offset = None if self._position is None else (self._position - self.config.reticle_center).tolist()
         entry = {
@@ -820,6 +829,22 @@ class MapPanSkill:
                   and hover.card_rect is not None and hover.card_kind is not None
                   and not self._card_matches(state, candidates)))):
             return self._rescue_start(frame, hover)
+        distance = float(np.linalg.norm(self._position - self.config.reticle_center))
+        fine_card = (self.state == MapPanState.FINE
+                     and self.config.near_radius_px < distance <= self.config.fine_card_accept_radius_px
+                     and self._card_matches(state, candidates))
+        if fine_card and hover is not None:
+            if hover.frame_id != self._last_confirm_id:
+                self._last_confirm_id = hover.frame_id
+                self._confirm_count += 1
+                self._log(frame, "decision", confirm_frame_id=hover.frame_id, confirm_count=self._confirm_count)
+            if self._confirm_count >= self.config.confirm_reads:
+                self._log(frame, "decision", card_accept=True)
+                return self._finish(frame, "on_target")
+            return None
+        if self.state == MapPanState.FINE:
+            self._confirm_count = 0
+            self._last_confirm_id = None
         if self._no_progress >= self.config.max_no_progress and self.state != MapPanState.CONFIRM:
             return self._finish(frame, "no_progress")
         if self.state != MapPanState.CONFIRM and self._wrong_card_snapped(state):

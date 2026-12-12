@@ -157,6 +157,8 @@ titles are not required. Set timeouts in the `waypoint_teleport` section of
 effects. The selection criteria are in
 `configs\whisper_select.yaml`, with optional season overrides. Each run needs
 a new or empty recording directory; `--record` also saves frames.
+Matching cards can be accepted at NEAR zoom within `fine_card_accept_radius_px`
+in `configs\map_pan.yaml`; the waypoint pan returns to FAR before travel.
 
 ## Whisper loop
 

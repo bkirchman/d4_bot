@@ -24,6 +24,7 @@ class Pan:
     outcome = None
     last_input_frame_id = 1
     selected_kind = "waypoint"
+    level_taps = 1
 
     def __init__(self, *args, **kwargs):
         assert kwargs["include_city"]
@@ -33,6 +34,22 @@ class Pan:
 
     def _fresh_from(self):
         return 5
+
+
+def test_near_pan_returns_to_far_before_card(rig):
+    skill = make(rig)
+    skill.child.level_taps = rig[1].far_zoom_taps + 1
+    skill.child.rescued = False
+    called = []
+    def back():
+        called.append(True)
+        skill.child.outcome = None
+    skill.child.return_to_far = back
+    tick(skill, 0, 0)
+    assert called == [True] and skill.state == "pan"
+    skill.child.level_taps = rig[1].far_zoom_taps
+    tick(skill, 1, .1)
+    assert skill.state == "card"
 
 
 class Pin:

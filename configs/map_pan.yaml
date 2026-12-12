@@ -36,6 +36,7 @@ map_pan:
   gain: 0.7
   coarse_radius_px: 200
   near_radius_px: 12
+  fine_card_accept_radius_px: 25 # Accept a matching card without zooming back when a magnet holds the cursor nearby.
   snap_jump_factor: 3.0
   max_pushes: 40
   max_seconds: 90

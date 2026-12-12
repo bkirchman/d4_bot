@@ -109,6 +109,7 @@ class MapPanConfig:
     # Opt-in: pause map_hover/map_icons/screen_mode while the map moves (stop-and-look).
     phase_gate: bool = False
     rescue_zoom_taps: int | None = None
+    fine_card_accept_radius_px: float = 25.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.phase_gate, bool):
@@ -131,6 +132,9 @@ class MapPanConfig:
             raise ValueError("map pan config gain must be at most 1 and snap_jump_factor greater than 1")
         if self.near_radius_px > self.coarse_radius_px:
             raise ValueError("map pan config near_radius_px must not exceed coarse_radius_px")
+        _number(self.fine_card_accept_radius_px, "fine_card_accept_radius_px")
+        if not self.near_radius_px <= self.fine_card_accept_radius_px <= self.neighbours_radius_px:
+            raise ValueError("fine_card_accept_radius_px must be between near_radius_px and neighbours_radius_px")
         for name in ("far_zoom_taps", "target_lost_reads", "map_lost_reads", "confirm_reads",
                      "wrong_card_max_pushes", "wrong_card_max_ms", "burst_ms", "resend_ms", "stick_magnitude"):
             _integer(getattr(self, name), name)
@@ -240,7 +244,8 @@ def load_map_pan_config(config_dir: str | Path, season: str) -> MapPanConfig:
                 "zoom_unstable_mad", "card_mask_margin_px", "card_mask_band", "card_band_confirm_reads",
                 "zoom_moved_ratio_delta", "zoom_moved_stage1_inliers", "target_identity_radius_px",
                 "push_undershoot", "ramp_min_s", "dead_reckoning_error_fraction", "phase_gate",
-                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance", "rescue_zoom_taps"}
+                "zoom_tap_ratio_expected", "zoom_tap_ratio_tolerance", "rescue_zoom_taps",
+                "fine_card_accept_radius_px"}
     keys = tuple(name for name in MapPanConfig.__dataclass_fields__ if name not in ("far", "near") and name not in optional)
     for key in keys:
         if key not in values:

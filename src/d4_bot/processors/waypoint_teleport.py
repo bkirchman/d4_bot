@@ -80,6 +80,8 @@ class WaypointTeleportSkill:
                 self._log(frame, "pan_outcome", outcome=self.child.outcome, selected_kind=self._travel_kind)
                 if self.child.outcome != "on_target" or self._travel_kind not in ("waypoint", "city"):
                     self._finish(frame, "pan_failed")
+                elif self.child.level_taps != self.pan.far_zoom_taps:
+                    self.child.return_to_far()
                 else:
                     self._fresh_from = self.child._fresh_from()
                     self._started = frame.timestamp

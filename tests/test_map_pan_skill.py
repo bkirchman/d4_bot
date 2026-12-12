@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import math
 import sys
+from types import SimpleNamespace
 
 from pathlib import Path
 
@@ -14,8 +15,9 @@ import pytest
 from framework.interfaces import StampedFrame
 from map_sim import MapSimulator, SimIcon
 from d4_bot.detectors.map_hover import MapHoverResult
-from d4_bot.detectors.map_icons import IconKind
+from d4_bot.detectors.map_icons import Candidate, IconKind, MapIconsResult
 from d4_bot.detectors.map_pan import MapPanResult, ScaleMeasurement
+from d4_bot.state import GameState
 import d4_bot.processors.map_pan as pan_module
 from d4_bot.processors.map_pan import MapPanState
 
@@ -31,6 +33,84 @@ def test_target_position_returns_copy_or_none():
         sim.skill.target_position = (1, 2)
 
 
+def fine_rig():
+    sim = MapSimulator()
+    skill = sim.skill
+    skill._state = MapPanState.FINE
+    skill.level = "NEAR"
+    skill.level_taps = sim.config.far_zoom_taps + sim.config.near_zoom_taps
+    skill._position = np.array(sim.config.reticle_center, dtype=float) + [15, 0]
+    skill._selected_kind = "whisper_fight"
+    skill.expected_title = "Cull"
+    skill._no_progress = sim.config.max_no_progress
+    skill._observe_stability = lambda frame, state: None
+    return sim, skill
+
+
+def fine_step(sim, skill, frame_id, *, kind="whisper", title="Cull Fallen", hover_id=None):
+    cx, cy = sim.config.reticle_center
+    read = frame_id if hover_id is None else hover_id
+    hover = None if kind is None else MapHoverResult(True, 1, kind, (0, 0, 1, 1), 1, 0, 1, 1,
+                                                     False, title, None, None, read)
+    candidate = Candidate("whisper_fight", "plain", cx + 15, cy, 1.0, False)
+    state = GameState(frame_id, frame_id / 60, False, frame_id, screen_mode="MAP",
+                      screen_mode_frame_id=frame_id, map_hover=hover,
+                      map_icons=MapIconsResult((candidate,), frame_id))
+    return skill.step(StampedFrame(frame_id, frame_id / 60, None), state,
+                      {"capture": SimpleNamespace(fps=60)})
+
+
+def test_fine_card_accepts_at_near_level_and_requires_distinct_reads():
+    sim, skill = fine_rig()
+    fine_step(sim, skill, 1)
+    assert skill.outcome is None and skill._confirm_count == 1
+    fine_step(sim, skill, 2, hover_id=1)
+    assert skill.outcome is None and skill._confirm_count == 1
+    fine_step(sim, skill, 3)
+    assert skill.outcome == "on_target"
+    assert skill.level_taps == sim.config.far_zoom_taps + sim.config.near_zoom_taps
+    assert any(e.get("card_accept") is True for e in skill.logs)
+
+
+def test_fine_mismatching_card_uses_wrong_card_logic():
+    sim, skill = fine_rig()
+    skill._no_progress = 0
+    action = fine_step(sim, skill, 1, kind="other")
+    assert action is not None and skill.outcome is None
+    assert any(e["event"] == "wrong_card" for e in skill.logs)
+
+
+def test_fine_without_card_keeps_no_progress():
+    sim, skill = fine_rig()
+    fine_step(sim, skill, 1, kind=None)
+    assert skill.outcome == "no_progress"
+
+
+def test_fine_card_stops_matching_then_no_progress():
+    sim, skill = fine_rig()
+    fine_step(sim, skill, 1)
+    fine_step(sim, skill, 2, kind=None)
+    assert skill.outcome == "no_progress"
+
+
+def test_return_to_far_rearms_completed_child():
+    sim, skill = fine_rig()
+    fine_step(sim, skill, 1)
+    fine_step(sim, skill, 2)
+    skill.return_to_far()
+    assert skill.outcome is None and skill.state == MapPanState.ZOOM_BACK
+    assert skill.level_taps == 2 and skill._confirm_count == 0
+
+
+def test_real_near_accept_can_return_to_far():
+    sim = MapSimulator((math.sqrt(20000), -math.sqrt(20000)))
+    assert sim.run() == "on_target"
+    assert sim.skill.level_taps == 2 and not sim.skill.rescued
+    sim.skill.return_to_far()
+    assert sim.run() == "on_target"
+    assert sim.skill.level_taps == sim.config.far_zoom_taps == sim.zoom_level
+
+
 @pytest.mark.parametrize("distance", [200, 600, 1500])
 @pytest.mark.parametrize("direction", [
     (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
@@ -39,7 +119,8 @@ def test_targets_in_all_directions(distance: float, direction: tuple[int, int]) 
     norm = math.hypot(*direction)
     sim = MapSimulator((distance * direction[0] / norm, distance * direction[1] / norm))
     assert sim.run() == "on_target"
-    assert sim.zoom_level == 1 and sim.lock == "target" and sim.open
+    assert sim.zoom_level == sim.skill.level_taps and sim.zoom_level in (1, 2)
+    assert sim.lock == "target" and sim.open
     assert sim.now / sim.fps < sim.config.max_seconds
     pushes = [entry for entry in sim.skill.logs if entry["event"] == "push"]
     assert len(pushes) < sim.config.max_pushes
@@ -211,7 +292,8 @@ def test_tighter_near_radius_without_decoy() -> None:
     for radius in (40, 12):
         sim = MapSimulator((600, 0))
         sim.grab_radius = 5
-        sim.skill.config = replace(sim.config, near_radius_px=radius)
+        sim.skill.config = replace(sim.config, near_radius_px=radius,
+                                   fine_card_accept_radius_px=max(radius, sim.config.fine_card_accept_radius_px))
         assert sim.run() == "on_target" and not sim.skill.rescued
         assert not any(e["event"] == "rescue_start" for e in sim.skill.logs)
         exit_fine = next(e for e in sim.skill.logs if e["phase"] == "zoom_back" and e["event"] == "decision")
@@ -1038,7 +1120,8 @@ def test_phase_gate_off_keeps_detectors_ungated() -> None:
 def test_near_radius_uses_single_tap_and_evaluates_after_it() -> None:
     sim = MapSimulator((600, 0), phase_gate=True)
     pushes, decisions = _watch(sim)
-    sim.skill.config = replace(sim.config, near_radius_px=80)
+    sim.skill.config = replace(sim.config, near_radius_px=80, fine_card_accept_radius_px=80,
+                               neighbours_radius_px=80)
     assert sim.run() == "on_target"
     taps = [p for p in pushes if p["tap"]]
     assert taps
