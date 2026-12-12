@@ -126,6 +126,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
     assert len(calls) == 6
     assert calls[0][0] == ("screen_mode", "skill_bar_color")
     assert calls[1][0] == ("screen_mode", "grim_favors")
+    assert "minimap_crow" in calls[2][0]
     assert "teleport_dialog" in calls[3][0] and "map_legend" in calls[3][0] and calls[3][1]["phase_gate"]
     assert calls[4][0] is None
     assert calls[5][0] == ("interact_prompt",)

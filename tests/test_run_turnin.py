@@ -24,7 +24,7 @@ def setup(tmp_path: Path, *, favors: bool = False):
     directory = tmp_path / "configs"
     directory.mkdir()
     for name in ("turnin.yaml", "town.yaml", "map.yaml", "hardware.yaml", "buttons.yaml",
-                 "rois.yaml", "health.yaml", "survival.yaml"):
+                 "rois.yaml", "health.yaml", "survival.yaml", "map_pan.yaml"):
         shutil.copy2(ROOT / "configs" / name, directory / name)
     values = yaml.safe_load((directory / "turnin.yaml").read_text())
     use_test_walk_segments(values)
@@ -54,6 +54,7 @@ def setup(tmp_path: Path, *, favors: bool = False):
 @pytest.mark.parametrize(("outcome", "code"), [
     ("turnin_done", 0), ("teleport_failed", 2), ("prompt_not_found", 5),
     ("reward_dialog_missing", 5), ("reward_not_accepted", 5), ("timeout", 5),
+    ("crow_icon_missing", 5), ("icon_lost", 5), ("walk_blocked", 5),
 ])
 def test_exit_codes_and_final_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, code: int) -> None:
     directory, capture, output, selected, closed, stdout, deps = setup(tmp_path)
@@ -75,7 +76,7 @@ def test_exit_codes_and_final_reason(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert runner.main(["--config-dir", str(directory), "--start-delay", "0", "--verbose"], deps=deps) == code
     assert f"TURNIN outcome={outcome} reason=teleport" in stdout.getvalue()
     assert "label=None" in stdout.getvalue() and "highlight=None" in stdout.getvalue()
-    assert selected == [("screen_mode", "skill_bar_color", "interact_label", "reward_dialog")]
+    assert selected == [("screen_mode", "skill_bar_color", "interact_label", "reward_dialog", "minimap_crow")]
     assert closed == ["output", "capture"]
 
 
@@ -130,7 +131,7 @@ def test_favors_detector_only_when_enabled(tmp_path: Path) -> None:
     capture.failure_at = 0
     capture.failure = KeyboardInterrupt()
     assert runner.main(["--config-dir", str(directory), "--start-delay", "0"], deps=deps) == 130
-    assert selected == [("screen_mode", "skill_bar_color", "interact_label", "reward_dialog", "grim_favors")]
+    assert selected == [("screen_mode", "skill_bar_color", "interact_label", "reward_dialog", "minimap_crow", "grim_favors")]
 
 
 def test_parse_args() -> None:

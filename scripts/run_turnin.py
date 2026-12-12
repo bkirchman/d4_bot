@@ -25,6 +25,7 @@ from d4_bot.capture import build_capture, build_output, load_hardware_config
 from d4_bot.commands import build_command_registry, load_buttons_config
 from d4_bot.detectors import build_detectors, load_rois, load_season_overrides
 from d4_bot.health import load_health_config
+from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.processors.turnin import TurnInSkill, TurnInState
 from d4_bot.state import GameState, GameStateUpdater
 from d4_bot.survival import SurvivalReflex, load_survival_config
@@ -36,7 +37,7 @@ DEFAULT_START_DELAY_SECONDS = 3.0
 EXIT_CODES = {
     "turnin_done": 0, "teleport_failed": 2, "prompt_not_found": 5,
     "reward_dialog_missing": 5, "reward_not_accepted": 5, "mount_failed": 5, "timeout": 5,
-    "crow_not_reached": 5,
+    "crow_not_reached": 5, "crow_icon_missing": 5, "icon_lost": 5, "walk_blocked": 5,
     "character_dead": 3, "left_world": 4, "interrupted": 130,
 }
 
@@ -136,6 +137,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     hardware = load_hardware_config(config_dir)
     season = args.season or str(hardware["active_season"])
     config = load_turnin_config(config_dir, season)
+    margin = load_map_pan_config(config_dir, season).loop_margin_frames
     town_config = load_town_config(config_dir, season)
     record_dir = (args.record_dir.resolve() if args.record_dir is not None
                   else (REPO_ROOT / "frames" / "turnin_run").resolve())
@@ -148,7 +150,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     survival_config = load_survival_config(config_dir, season)
     rois = load_rois(config_dir / "rois.yaml")
     overrides = load_season_overrides(config_dir, season)
-    include = ("screen_mode", "skill_bar_color", "interact_label", "reward_dialog")
+    include = ("screen_mode", "skill_bar_color", "interact_label", "reward_dialog", "minimap_crow")
     if config.favors_check:
         include += ("grim_favors",)
     detectors = deps.build_detectors(config_dir / "detectors", rois, overrides, include=include)
@@ -163,7 +165,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             cleanup.callback(_close_device, capture)
             output = DryRunOutput(deps.stdout) if args.dry_run else deps.build_output(config_dir)
             cleanup.callback(_close_device, output)
-            skill = TurnInSkill(commands, config, town_config, survival, capture.latency_frames)
+            crow = detectors.get("minimap_crow")
+            reset_crow = getattr(crow, "reset", None)
+            skill = TurnInSkill(commands, config, town_config, survival, capture.latency_frames, margin, reset_crow)
             processor = TurnInProcessor(updater, survival, skill, args.start_delay, deps.stdout)
             recorder = FrameRecorder(output_dir=record_dir) if args.record else None
             if recorder is not None:

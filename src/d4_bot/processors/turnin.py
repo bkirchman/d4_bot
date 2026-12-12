@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
@@ -29,7 +29,8 @@ class TurnInState(str, Enum):
 class TurnInSkill:
     def __init__(
         self, commands: CommandRegistry, config: TurnInConfig, town_config: TownConfig,
-        survival: SurvivalReflex, latency_frames: int,
+        survival: SurvivalReflex, latency_frames: int, loop_margin_frames: int = 0,
+        reset_crow: Callable[[], None] | None = None,
     ) -> None:
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative integer")
@@ -38,6 +39,10 @@ class TurnInSkill:
         self._config = config
         self._survival = survival
         self._latency = latency_frames
+        if type(loop_margin_frames) is not int or loop_margin_frames < 0:
+            raise ValueError("loop_margin_frames must be a non-negative integer")
+        self._loop_margin = loop_margin_frames
+        self._reset_crow = reset_crow
         self._teleport = TeleportToTownSkill(commands, town_config, survival, latency_frames)
         self._verify = (
             ReadFavorsSkill(commands, config.map_config, survival, latency_frames)
@@ -111,6 +116,8 @@ class TurnInSkill:
                     self._mount_press_timestamp = frame.timestamp
                     return self._action(frame, self._config.mount.command)
                 self._state = TurnInState.WALK
+                if self._reset_crow is not None:
+                    self._reset_crow()
                 self._walk = WalkState(arrival_start_timestamp=frame.timestamp, arrival_start_frame_id=frame.frame_id)
             elif self._teleport.outcome is not None:
                 self._finish("teleport_failed")
@@ -124,6 +131,8 @@ class TurnInSkill:
                      and self._mount_press_frame_id + self._latency <= read_id <= frame.frame_id)
             if state.mounted and fresh and elapsed <= self._config.mount.confirm_seconds + 1e-9:
                 self._state = TurnInState.WALK
+                if self._reset_crow is not None:
+                    self._reset_crow()
                 self._walk = WalkState(arrival_start_timestamp=frame.timestamp, arrival_start_frame_id=frame.frame_id)
             elif elapsed >= self._config.mount.confirm_seconds - 1e-9:
                 if (not state.mounted and state.screen_mode == "IN_WORLD" and fresh
@@ -136,7 +145,7 @@ class TurnInSkill:
             return None
 
         if self._state == TurnInState.WALK:
-            action, self._walk = next_walk_action(state, self._walk, self._config.walk, self._latency)
+            action, self._walk = next_walk_action(state, self._walk, self._config.walk, self._latency, self._loop_margin)
             if isinstance(action, Action):
                 if self._walk.phase == "arrived":
                     self._neutral_frame_id = frame.frame_id
@@ -146,6 +155,8 @@ class TurnInSkill:
                 self._finish("prompt_not_found")
             elif action == "creep_exhausted":
                 self._finish("crow_not_reached")
+            elif action in ("crow_icon_missing", "icon_lost", "walk_blocked"):
+                self._finish(action)
             elif action == "arrived":
                 self._state = TurnInState.INTERACT
             return None

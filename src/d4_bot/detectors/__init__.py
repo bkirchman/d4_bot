@@ -20,6 +20,7 @@ from framework.contrib.detection import (
 from framework.contrib.ml import YoloDetector
 
 from .minimap_pin import MinimapPinDetector
+from .minimap_crow import MinimapCrowDetector
 from .minimap_enemy_dots import MinimapEnemyDotsDetector
 from .bordered_bar import CadencedBorderedBarDetector
 from .cadence import CadencedDetector
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "interact_prompt", "map_hover", "map_icons", "map_pan", "map_legend",
+    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "interact_prompt", "map_hover", "map_icons", "map_pan", "map_legend", "minimap_crow",
 )
 
 
@@ -70,7 +71,7 @@ def build_detectors(
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
         # Map detectors are reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog", "interact_prompt")]
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog", "interact_prompt", "minimap_crow")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -113,6 +114,13 @@ def build_detectors(
             if roi is None:
                 raise ValueError(f"detector config '{cfg_path}' missing required key 'roi'")
             detectors[detector_name] = MinimapEnemyDotsDetector(roi, cfg)
+            continue
+
+        if detector_type == "minimap_crow":
+            roi = _resolve_roi(cfg, rois, cfg_path)
+            if roi is None:
+                raise ValueError("minimap_crow requires an ROI")
+            detectors[detector_name] = MinimapCrowDetector(roi, cfg, config_dir.parent)
             continue
 
         if detector_type == "reward_dialog":

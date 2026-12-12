@@ -9,6 +9,7 @@ import yaml
 
 from d4_bot.detectors import build_detectors, load_rois
 from d4_bot.detectors.interact_label import InteractLabelDetector, InteractLabelResult
+from d4_bot.detectors.minimap_crow import MinimapCrowResult
 from d4_bot.state import GameState
 from d4_bot.turnin_walk import WalkState, load_walk_config, next_walk_action
 from framework.interfaces import Action, StampedFrame
@@ -21,13 +22,102 @@ CONFIG = ROOT / "configs"
 
 def config():
     cfg = load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml")
-    return replace(cfg, segments=TEST_WALK_SEGMENTS, creep=replace(cfg.creep, enabled=False))
+    return replace(cfg, mode="timed", segments=TEST_WALK_SEGMENTS, creep=replace(cfg.creep, enabled=False))
 
 
 def test_shipped_turnin_config_walk_segments_validate() -> None:
     config = load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml")
     assert config.segments
     assert all(-180 <= segment.heading_deg <= 180 and segment.seconds > 0 for segment in config.segments)
+
+
+@pytest.mark.parametrize("speed", [0.6, 1.6])
+def test_crow_walk_at_different_speeds(speed):
+    cfg = replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"), settle_seconds=0)
+    walk = WalkState()
+    x, y = -100.0, 15.0
+    pending = None
+    reached = set()
+    for frame in range(6000):
+        t = frame / 60
+        if pending and t >= pending[0]:
+            _, px, py, duration = pending
+            x -= px / 100 * 32 * speed * duration / 1000
+            y -= py / 100 * 32 * speed * duration / 1000
+            pending = None
+        crow = MinimapCrowResult(x, y, .9, frame)
+        snapshot = GameState(frame, t, False, frame, minimap_crow=crow)
+        action, walk = next_walk_action(snapshot, walk, cfg, 6, 3)
+        reached.add(walk.segment_index)
+        if walk.phase == "creep":
+            break
+        assert walk.phase not in ("walk_blocked", "icon_lost", "crow_icon_missing")
+        if isinstance(action, Action):
+            assert pending is None
+            p = action.payload
+            pending = (t + p["move_duration"] / 1000, p["move_x"], p["move_y"], p["move_duration"])
+    assert walk.phase == "creep" and set(range(1, len(cfg.checkpoints) + 1)) <= reached
+    fresh = walk.last_command_frame_id + 9
+    action, walk = next_walk_action(state(fresh, t + 1, fresh), walk, cfg, 6, 3)
+    assert isinstance(action, Action) and walk.phase == "arrived"
+
+
+def test_crow_stall_tries_both_offsets_then_fails():
+    cfg = replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"),
+                  settle_seconds=0, progress_window_seconds=.5)
+    walk = WalkState()
+    vectors = set()
+    for i in range(200):
+        s = GameState(i, i / 20, False, i, minimap_crow=MinimapCrowResult(-100, 15, .9, i))
+        action, walk = next_walk_action(s, walk, cfg, 2, 1)
+        if isinstance(action, Action) and action.payload["move_x"]:
+            vectors.add((action.payload["move_x"], action.payload["move_y"]))
+        if walk.phase == "walk_blocked":
+            break
+    assert walk.phase == "walk_blocked" and len(vectors) == 3
+
+
+def test_crow_missing_and_freshness_guards():
+    cfg = replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"),
+                  settle_seconds=0, icon_lost_seconds=.5)
+    walk = WalkState()
+    _, walk = next_walk_action(state(0, 0), walk, cfg, 3, 2)
+    action, walk = next_walk_action(state(10, .5), walk, cfg, 3, 2)
+    assert isinstance(action, Action) and walk.phase == "crow_icon_missing"
+    walk = WalkState()
+    s = GameState(10, 0, False, 10, minimap_crow=MinimapCrowResult(-100, 15, .9, 10))
+    action, walk = next_walk_action(s, walk, cfg, 3, 2)
+    assert isinstance(action, Action)
+    stale = GameState(15, .3, False, 15, minimap_crow=MinimapCrowResult(-90, 15, .9, 14))
+    assert next_walk_action(stale, walk, cfg, 3, 2)[0] is None
+    action, walk = next_walk_action(state(30, .6), walk, cfg, 3, 2)
+    assert isinstance(action, Action) and walk.phase == "icon_lost"
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("mode", "unknown"), ("checkpoints", []), ("checkpoints", [{"dx": 0, "dy": 0, "radius_px": 0}]),
+    ("min_progress_px", 0), ("progress_window_seconds", -1), ("icon_lost_seconds", float("nan")),
+])
+def test_invalid_crow_walk_config(tmp_path, key, value):
+    data = yaml.safe_load((CONFIG / "turnin.yaml").read_text())
+    data["walk"][key] = value
+    path = tmp_path / "turnin.yaml"
+    path.write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError):
+        load_walk_config(path, CONFIG / "buttons.yaml")
+
+
+def test_crow_at_center_without_label_eventually_fails():
+    cfg = replace(load_walk_config(CONFIG / "turnin.yaml", CONFIG / "buttons.yaml"),
+                  settle_seconds=0, progress_window_seconds=.5)
+    walk = WalkState(phase="creep", arrival_start_timestamp=0, arrival_start_frame_id=0,
+                     creep_start_timestamp=0)
+    for i in range(100):
+        s = GameState(i, i / 10, False, i, minimap_crow=MinimapCrowResult(0, 0, .9, i))
+        _, walk = next_walk_action(s, walk, cfg, 0)
+        if walk.phase == "walk_blocked":
+            break
+    assert walk.phase == "walk_blocked"
 
 
 def state(frame: int, timestamp: float, read: int | None = None, present: bool = True) -> GameState:

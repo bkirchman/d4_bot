@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
+from d4_bot.detectors.minimap_crow import MinimapCrowResult
 from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
@@ -76,6 +77,7 @@ class GameState:
     interact_label: InteractLabelResult | None = None
     interact_label_frame_id: int | None = None
     interact_prompt: InteractPromptResult | None = None
+    minimap_crow: MinimapCrowResult | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -316,6 +318,11 @@ class GameStateUpdater:
             map_legend = None
 
         interact_label = detector_results.get("interact_label")
+        minimap_crow = detector_results.get("minimap_crow")
+        if minimap_crow is not None and not isinstance(minimap_crow, MinimapCrowResult):
+            raise TypeError("Detector 'minimap_crow' must return MinimapCrowResult or None")
+        if screen_mode != "IN_WORLD":
+            minimap_crow = None
         if interact_label is not None and not isinstance(interact_label, InteractLabelResult):
             raise TypeError("Detector 'interact_label' must return InteractLabelResult or None")
         interact_label_frame_id = interact_label.frame_id if interact_label is not None else None
@@ -399,4 +406,5 @@ class GameStateUpdater:
             interact_label=interact_label,
             interact_label_frame_id=interact_label_frame_id,
             interact_prompt=interact_prompt,
+            minimap_crow=minimap_crow,
         )

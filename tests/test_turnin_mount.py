@@ -28,7 +28,8 @@ class MountRig:
     def __init__(self, *, enabled: bool = True, retries: int = 1, latency: int = 2) -> None:
         self.commands = build_command_registry(load_buttons_config(CONFIG / "buttons.yaml"))
         config = load_turnin_config(CONFIG, "s09")
-        self.config = replace(config, mount=replace(config.mount, enabled=enabled, retry_presses=retries))
+        self.config = replace(config, walk=replace(config.walk, mode="timed"),
+                              mount=replace(config.mount, enabled=enabled, retry_presses=retries))
         survival = SurvivalReflex(self.commands, None, 0, 3)
         self.skill = TurnInSkill(
             self.commands, self.config, TownConfig("teleport_favorite", 10, 20, 1, 3, 35), survival, latency,

@@ -170,6 +170,11 @@ the teleport runner closes the map and walks instead.
 
 ## Whisper loop
 
+Turn-in walking defaults to Crow-relative checkpoints in `configs\turnin.yaml`.
+It requires the purple Temis Crow icon shown when favors are ready; failure to
+acquire or track the icon stops the walk rather than following a timed route.
+The retained `timed` mode is a fallback, not the default.
+
 `python scripts\run_whisper_loop.py` runs up to one completed whisper or 30
 minutes by default. Override these with `--max-cycles` and `--max-minutes`;
 `--max-consecutive-failures` overrides the configured failure cap. Settings,

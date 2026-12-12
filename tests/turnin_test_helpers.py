@@ -18,4 +18,5 @@ TEST_CREEP_CONFIG = CreepConfig(
 
 
 def use_test_walk_segments(data: dict[str, Any]) -> None:
+    data["walk"]["mode"] = "timed"
     data["walk"]["segments"] = [asdict(segment) for segment in TEST_WALK_SEGMENTS]

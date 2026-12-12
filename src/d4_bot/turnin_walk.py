@@ -19,6 +19,13 @@ class WalkSegment:
 
 
 @dataclass(frozen=True, slots=True)
+class CrowCheckpoint:
+    dx: float
+    dy: float
+    radius_px: float
+
+
+@dataclass(frozen=True, slots=True)
 class CreepConfig:
     enabled: bool
     heading_deg: float
@@ -37,6 +44,11 @@ class WalkConfig:
     burst_ms: int
     resend_seconds: float
     creep: CreepConfig
+    mode: str
+    checkpoints: tuple[CrowCheckpoint, ...]
+    min_progress_px: float
+    progress_window_seconds: float
+    icon_lost_seconds: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +61,14 @@ class WalkState:
     last_issue_timestamp: float | None = None
     creep_start_timestamp: float | None = None
     creep_step_count: int = 0
-    phase: Literal["settle", "walk", "creep", "extra", "arrived", "not_found", "creep_exhausted"] = "settle"
+    phase: Literal["settle", "walk", "creep", "extra", "arrived", "not_found", "creep_exhausted",
+                   "walk_blocked", "icon_lost", "crow_icon_missing"] = "settle"
+    crow_seen: bool = False
+    crow_last_seen_timestamp: float | None = None
+    crow_last_read_id: int = -1
+    progress_start_timestamp: float | None = None
+    progress_start_distance: float | None = None
+    progress_retry: int = 0
 
 
 def _number(config: dict[str, Any], key: str, *, minimum: float, inclusive: bool = True) -> float:
@@ -65,6 +84,20 @@ def load_walk_config(path: str | Path, buttons_path: str | Path) -> WalkConfig:
     if not isinstance(data, dict) or not isinstance(data.get("walk"), dict):
         raise ValueError("walk must be a mapping")
     walk = data["walk"]
+    mode = walk.get("mode")
+    if mode not in ("timed", "crow"):
+        raise ValueError("walk mode must be timed or crow")
+    raw_checkpoints = walk.get("checkpoints")
+    if not isinstance(raw_checkpoints, list) or not raw_checkpoints:
+        raise ValueError("checkpoints must be a non-empty list")
+    checkpoints = []
+    for item in raw_checkpoints:
+        if not isinstance(item, dict):
+            raise ValueError("checkpoints must contain mappings")
+        checkpoints.append(CrowCheckpoint(
+            _number(item, "dx", minimum=-10000), _number(item, "dy", minimum=-10000),
+            _number(item, "radius_px", minimum=0, inclusive=False),
+        ))
     segments_data = walk.get("segments")
     if not isinstance(segments_data, list) or not segments_data:
         raise ValueError("segments must be a non-empty list")
@@ -117,7 +150,10 @@ def load_walk_config(path: str | Path, buttons_path: str | Path) -> WalkConfig:
     return WalkConfig(
         tuple(segments), _number(walk, "extra_seconds", minimum=0),
         _number(walk, "settle_seconds", minimum=0), magnitude, duration, burst_ms, resend_seconds,
-        creep_config,
+        creep_config, mode, tuple(checkpoints),
+        _number(walk, "min_progress_px", minimum=0, inclusive=False),
+        _number(walk, "progress_window_seconds", minimum=0, inclusive=False),
+        _number(walk, "icon_lost_seconds", minimum=0, inclusive=False),
     )
 
 
@@ -128,13 +164,15 @@ def _neutral(state: GameState, config: WalkConfig) -> Action:
 
 
 def next_walk_action(
-    state: GameState, walk_state: WalkState, config: WalkConfig, latency_frames: int,
-) -> tuple[Action | None | Literal["arrived", "not_found", "creep_exhausted"], WalkState]:
+    state: GameState, walk_state: WalkState, config: WalkConfig, latency_frames: int, loop_margin_frames: int = 0,
+) -> tuple[Action | None | str, WalkState]:
     if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
         raise ValueError("latency_frames must be a non-negative integer")
+    if type(loop_margin_frames) is not int or loop_margin_frames < 0:
+        raise ValueError("loop_margin_frames must be a non-negative integer")
     if not math.isfinite(state.timestamp):
         raise ValueError("frame timestamp must be finite")
-    if walk_state.phase in ("arrived", "not_found", "creep_exhausted"):
+    if walk_state.phase in ("arrived", "not_found", "creep_exhausted", "walk_blocked", "icon_lost", "crow_icon_missing"):
         return walk_state.phase, walk_state
     if walk_state.arrival_start_timestamp is None:
         walk_state = replace(walk_state, arrival_start_timestamp=state.timestamp, arrival_start_frame_id=state.frame_id)
@@ -142,7 +180,7 @@ def next_walk_action(
     if state.timestamp < walk_state.arrival_start_timestamp:
         raise ValueError("frame timestamp precedes arrival")
 
-    if walk_state.phase == "creep":
+    if walk_state.phase == "creep" and config.mode == "timed":
         assert walk_state.creep_start_timestamp is not None
         if state.timestamp < walk_state.creep_start_timestamp:
             raise ValueError("frame timestamp precedes creep start")
@@ -164,6 +202,8 @@ def next_walk_action(
         if state.timestamp - walk_state.arrival_start_timestamp < config.settle_seconds:
             return None, walk_state
         walk_state = replace(walk_state, phase="walk")
+    if config.mode == "crow":
+        return _next_crow_action(state, walk_state, config, latency_frames, loop_margin_frames)
     if walk_state.phase == "walk":
         start = walk_state.segment_start_timestamp
         if start is not None:
@@ -178,6 +218,7 @@ def next_walk_action(
                     raise ValueError("frame timestamp precedes last burst")
                 if state.timestamp - walk_state.last_issue_timestamp < config.resend_seconds - 1e-9:
                     return None, walk_state
+
         if walk_state.segment_index < len(config.segments):
             segment = config.segments[walk_state.segment_index]
             angle = math.radians(segment.heading_deg)
@@ -222,3 +263,70 @@ def next_walk_action(
         walk_state = replace(walk_state, phase="not_found")
         return "not_found", walk_state
     return None, walk_state
+
+
+def _next_crow_action(
+    state: GameState, walk: WalkState, config: WalkConfig, latency: int, margin: int,
+) -> tuple[Action | None, WalkState]:
+    if walk.crow_last_seen_timestamp is None:
+        walk = replace(walk, crow_last_seen_timestamp=state.timestamp)
+    if walk.last_command_frame_id is not None:
+        assert walk.last_issue_timestamp is not None
+        if state.frame_id < walk.last_command_frame_id + latency + margin:
+            return None, walk
+        duration = config.creep.burst_ms if walk.phase == "creep" else config.burst_ms
+        if state.timestamp < walk.last_issue_timestamp + duration / 1000:
+            return None, walk
+    crow = state.minimap_crow
+    earliest = (walk.last_command_frame_id + latency + margin if walk.last_command_frame_id is not None
+                else walk.arrival_start_frame_id)
+    if (crow is None or earliest is None or not earliest <= crow.frame_id <= state.frame_id
+            or crow.frame_id <= walk.crow_last_read_id):
+        if state.timestamp - walk.crow_last_seen_timestamp >= config.icon_lost_seconds:
+            reason = "icon_lost" if walk.crow_seen else "crow_icon_missing"
+            return _neutral(state, config), replace(walk, phase=reason, last_command_frame_id=state.frame_id)
+        return None, walk
+    walk = replace(walk, crow_seen=True, crow_last_seen_timestamp=state.timestamp, crow_last_read_id=crow.frame_id)
+    if walk.phase == "walk":
+        checkpoint = config.checkpoints[walk.segment_index]
+        dx, dy = checkpoint.dx - crow.dx, checkpoint.dy - crow.dy
+        distance = math.hypot(dx, dy)
+        if distance <= checkpoint.radius_px:
+            index = walk.segment_index + 1
+            walk = replace(walk, segment_index=index, progress_start_timestamp=None,
+                           progress_start_distance=None, progress_retry=0)
+            if index == len(config.checkpoints):
+                walk = replace(walk, phase="creep", creep_start_timestamp=state.timestamp)
+                dx, dy = -crow.dx, -crow.dy
+            else:
+                target = config.checkpoints[index]
+                dx, dy = target.dx - crow.dx, target.dy - crow.dy
+            distance = math.hypot(dx, dy)
+    else:
+        dx, dy = -crow.dx, -crow.dy
+        distance = math.hypot(dx, dy)
+    offset = 0
+    if walk.progress_start_timestamp is None:
+        walk = replace(walk, progress_start_timestamp=state.timestamp, progress_start_distance=distance)
+    else:
+        assert walk.progress_start_distance is not None
+        if walk.progress_start_distance - distance >= config.min_progress_px:
+            walk = replace(walk, progress_start_timestamp=state.timestamp, progress_start_distance=distance,
+                           progress_retry=0)
+        elif state.timestamp - walk.progress_start_timestamp >= config.progress_window_seconds:
+            if walk.progress_retry >= 2:
+                return _neutral(state, config), replace(walk, phase="walk_blocked", last_command_frame_id=state.frame_id)
+            walk = replace(walk, progress_retry=walk.progress_retry + 1,
+                           progress_start_timestamp=state.timestamp, progress_start_distance=distance)
+            offset = 45 if walk.progress_retry == 1 else -45
+    if walk.phase == "creep" and distance < 1 and not offset:
+        return None, walk
+    angle = math.atan2(-dy, -dx)
+    angle += math.radians(offset)
+    duration = config.creep.burst_ms if walk.phase == "creep" else config.burst_ms
+    payload = {"move_x": round(math.cos(angle) * config.stick_magnitude),
+               "move_y": round(math.sin(angle) * config.stick_magnitude), "move_duration": duration}
+    return Action(state.frame_id, state.timestamp, payload), replace(
+        walk, last_command_frame_id=state.frame_id, last_issue_timestamp=state.timestamp,
+        creep_step_count=walk.creep_step_count + (walk.phase == "creep"),
+    )

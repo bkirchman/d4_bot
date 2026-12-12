@@ -26,7 +26,7 @@ class Rig:
     def __init__(self, *, verify: bool = False, latency: int = 2) -> None:
         self.commands = build_command_registry(load_buttons_config(CONFIG / "buttons.yaml"))
         config = load_turnin_config(CONFIG, "s09")
-        config = replace(config, walk=replace(config.walk, segments=TEST_WALK_SEGMENTS,
+        config = replace(config, walk=replace(config.walk, mode="timed", segments=TEST_WALK_SEGMENTS,
                                               creep=replace(config.walk.creep, enabled=False)))
         config = replace(config, mount=replace(config.mount, enabled=False))
         if verify:
@@ -99,6 +99,20 @@ def test_happy_path_exact_actions_and_freshness() -> None:
         {"hat_x": 0, "hat_y": -1, "hat_duration": 80},
         {"button_1": 1, "button_1_duration": 80},
     ]
+
+
+def test_missing_crow_stops_turnin_with_neutral() -> None:
+    rig = Rig()
+    rig.skill._config = replace(rig.config, walk=replace(rig.config.walk, mode="crow", icon_lost_seconds=1))
+    resets = []
+    rig.skill._reset_crow = lambda: resets.append(True)
+    rig.arrived()
+    assert resets == [True]
+    assert rig.tick(5, 3.2) is None
+    action = rig.tick(70, 4.2)
+    assert action is not None and action.payload["move_x"] == action.payload["move_y"] == 0
+    assert rig.tick(71, 4.3) is None
+    assert rig.skill.outcome == "crow_icon_missing"
 
 
 def test_full_walk_segments_before_label() -> None:

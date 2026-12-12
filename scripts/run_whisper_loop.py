@@ -165,11 +165,13 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     for name, include in (
         ("town", ("screen_mode", "skill_bar_color")),
         ("favors", ("screen_mode", "grim_favors")),
-        ("turnin", ("screen_mode", "skill_bar_color", "interact_label", "reward_dialog")
+        ("turnin", ("screen_mode", "skill_bar_color", "interact_label", "reward_dialog", "minimap_crow")
                    + (("grim_favors",) if turnin.favors_check else ())),
     ):
-        updaters[name] = GameStateUpdater(
-            deps.build_detectors(detector_dir, rois, overrides, include=include), health)
+        detectors = deps.build_detectors(detector_dir, rois, overrides, include=include)
+        if name == "turnin":
+            turnin_detectors = detectors
+        updaters[name] = GameStateUpdater(detectors, health)
     text = deps.build_text_engine()
     text.warmup()
     gate = PhaseGate()
@@ -245,7 +247,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             factories = {
                 "TOWN": lambda: TeleportToTownSkill(commands, town, survival, latency),
                 "FAVORS": lambda: ReadFavorsSkill(commands, favors, survival, latency, keep_open_below=10),
-                "TURN_IN": lambda: TurnInSkill(commands, turnin, town, survival, latency),
+                "TURN_IN": lambda: TurnInSkill(commands, turnin, town, survival, latency, pan.loop_margin_frames,
+                                                getattr(turnin_detectors["minimap_crow"], "reset", None)),
                 "SELECT": make_select, "TRAVEL": make_travel, "CLEAR": make_clear,
             }
             processor = WhisperLoop(updaters, factories, survival, close_payload, latency_frames=latency,

@@ -1,0 +1,8 @@
+type: minimap_crow
+roi: minimap
+template: configs/templates/minimap_crow/temis.png
+center: [1750, 155]
+arrival_offset: [-102, 14]
+first_gate_px: 15
+track_gate_px: 12
+threshold: 0.4
