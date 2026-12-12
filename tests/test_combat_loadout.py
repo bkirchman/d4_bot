@@ -95,7 +95,7 @@ def test_paladin_melee_loadout() -> None:
     )
     assert loadout.potion is not None and loadout.potion.command == "press_lb"
     assert loadout.sustain == SustainSpec("sustain_x", 15, "aim")
-    assert loadout.melee_reach_px == 12
+    assert loadout.melee_reach_px == 25
 
 
 def _write_loadout(tmp_path: Path, data: dict) -> Path:

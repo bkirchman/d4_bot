@@ -32,7 +32,7 @@ BUTTONS = load_buttons_config(CONFIG_DIR / "buttons.yaml")
 CONFIG = load_combat_config(CONFIG_DIR, "s09")
 LOADOUT = load_combat_loadout(CONFIG_DIR / "loadouts" / "blazing_scream_warlock.yaml", set(BUTTONS))
 PALADIN = load_combat_loadout(CONFIG.loadout_path, set(BUTTONS))
-MELEE_ONLY = replace(PALADIN, engage=(), rotation=(), sustain=SustainSpec("sustain_a", 15))
+MELEE_ONLY = replace(PALADIN, engage=(), rotation=(), sustain=SustainSpec("sustain_a", 15), melee_reach_px=12)
 COOLDOWN = load_health_config(CONFIG_DIR, "s09").potion_cooldown_s
 
 
@@ -723,7 +723,7 @@ def test_paladin_engage_then_rotation_before_sustain_and_potion_preempts() -> No
 
 
 def test_rotation_waits_for_x_release_then_precedes_step() -> None:
-    loadout = replace(PALADIN, engage=(), rotation=(RotationStep("press_a", 1),))
+    loadout = replace(PALADIN, engage=(), rotation=(RotationStep("press_a", 1),), melee_reach_px=12)
     rig = _aim_rig(loadout=loadout)
     near, far = ClusterBearing(6, -8, 10, 1), ClusterBearing(12, -16, 20, 1)
     rig.expect(_aim_tick(rig, 0, timestamp=0, cluster=near), "press_a")
