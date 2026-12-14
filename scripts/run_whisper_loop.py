@@ -83,6 +83,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-consecutive-failures", type=_positive_int)
     parser.add_argument("--record", action="store_true")
     parser.add_argument("--record-dir", type=Path)
+    parser.add_argument("--record-max-frames", type=_positive_int, default=20000,
+                        help="record every frame up to this limit (default: 20000); the loop continues")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--start-delay", type=_seconds, default=3.0)
     return parser.parse_args(argv)
@@ -268,11 +270,16 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 import time
                 time.sleep(args.start_delay)
             loop.start()
+            recorded_frames = 0
             while processor.outcome is None:
                 check_deadline()
                 frame, action = loop.step()
-                if recorder is not None:
+                if recorder is not None and recorded_frames < args.record_max_frames:
                     recorder.record(frame, action)
+                    recorded_frames += 1
+                    if recorded_frames == args.record_max_frames:
+                        print(f"WARNING: recording reached --record-max-frames={args.record_max_frames}; "
+                              "frame/action recording stops, the loop and stage logs continue.", file=deps.stdout)
                 if args.verbose and action is not None:
                     print(f"[f={frame.frame_id}] ACTION {action.payload}", file=deps.stdout)
             status = processor.outcome

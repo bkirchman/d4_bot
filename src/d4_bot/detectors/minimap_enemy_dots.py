@@ -41,6 +41,7 @@ class _Band:
     saturation_min: int
     value_min: int
     icon_min_area: int | None = None
+    mean_value_min: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,10 @@ class MinimapEnemyDotsDetector:
                 icon_min_area=(
                     self._integer(band, "icon_min_area", self.min_area + 1, self.max_area)
                     if band.get("icon_min_area") is not None else None
+                ),
+                mean_value_min=(
+                    self._integer(band, "mean_value_min", 0, 255)
+                    if band.get("mean_value_min") is not None else None
                 ),
             ))
         engage_bands = config.get("engage_bands")
@@ -157,7 +162,7 @@ class MinimapEnemyDotsDetector:
                     np.array((lower, band.saturation_min, band.value_min), dtype=np.uint8),
                     np.array((upper, 255, 255), dtype=np.uint8),
                 )
-            count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+            count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
             band_blobs: list[DotBlob] = []
             for index in range(1, count):
                 area = int(stats[index, cv2.CC_STAT_AREA])
@@ -165,6 +170,12 @@ class MinimapEnemyDotsDetector:
                     if band.icon_min_area is not None and area >= band.icon_min_area:
                         icons_ignored += 1
                         continue
+                    if band.mean_value_min is not None:
+                        left, top, w, h = stats[index, :4]
+                        component = labels[top:top + h, left:left + w] == index
+                        mean_value = hsv[top:top + h, left:left + w, 2][component].mean()
+                        if mean_value < band.mean_value_min:
+                            continue
                     band_blobs.append(DotBlob(
                         dx=float(centroids[index][0] - self.center[0]),
                         dy=float(centroids[index][1] - self.center[1]),

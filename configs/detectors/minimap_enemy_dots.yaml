@@ -10,6 +10,7 @@ bands:
     hue_range: [172, 8] # wraps through 0
     saturation_min: 150
     value_min: 150
+    mean_value_min: 160 # DOTS-1: red_area_01 terrain 151.1-155.8; combat_run_17 / clear_run_09 objective blobs >=164
 engage_bands: [orange, red] # bands that count toward present / dots_in_radius
 min_area: 6
 max_area: 60

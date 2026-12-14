@@ -184,8 +184,17 @@ including the wait after an unsuccessful selection, are in
 `configs\whisper_loop.yaml`: an exhausted selection waits 300 seconds without
 counting as a failure; other selection failures wait 30 seconds. Each run
 requires a new or empty `--record-dir` and writes transition and selection
-logs there; `--record` also saves frames and can use substantial disk space.
+logs there; `--record` also saves every frame and its action, up to
+`--record-max-frames` (default 20000), and can use substantial disk space.
+At the recording cap, the loop and stage logs continue without frame/action recording.
 Ctrl-C stops and neutralizes controller output.
+
+Red minimap dots optionally use per-band `mean_value_min` in
+`configs\detectors\minimap_enemy_dots.yaml` (mean V over the HSV component).
+The red-only gate rejects dim Helltide terrain specks; orange is unchanged.
+`python scripts\diag_enemy_dots.py frames\red_area_01 frames\combat_run_17`
+prints baseline red-blob area, centre HSV, mean V and 3-6 px ring contrast/HSV,
+plus min/median/max summaries. The diagnostic disables this gate to show rejected blobs.
 
 The loop and `run_clear.py` write wall recovery and clear outcomes to
 `clear.jsonl`. CLEAR uses its own navigation overrides and wall-exclusion cap;

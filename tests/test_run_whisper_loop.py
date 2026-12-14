@@ -37,9 +37,10 @@ def test_safe_output_deadline_still_allows_neutral():
     assert [action.payload for action in output.actions] == [runner.NEUTRAL]
 
 
-def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("record_limit", [20000, 3])
+def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch, record_limit):
     now, closed, calls, logs = [100.0], [], [], []
-    capture = FakeCapture(now, closed, latency=2, frames=200)
+    capture = FakeCapture(now, closed, latency=2, frames=2200)
     output, stdout = FakeOutput(closed), io.StringIO()
 
     def detectors(path, rois, overrides, *, include=None, **kwargs):
@@ -98,7 +99,8 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
 
     class Clear(Travel):
         def step(self, frame, state, services):
-            self.terminal_status = "whisper_complete"
+            if frame.frame_id >= 2100:
+                self.terminal_status = "whisper_complete"
 
     for name, value in (("GameStateUpdater", Updater), ("TeleportToTownSkill", Town),
                         ("ReadFavorsSkill", Favors), ("WhisperSelectSkill", Select),
@@ -109,11 +111,12 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "CombatProcessor", lambda **kwargs: object())
     monkeypatch.setattr(runner, "PursueMode", lambda *args, **kwargs: object())
     monkeypatch.setattr(runner, "MinimapPinDetector", lambda *args: object())
+    recorded = []
     class Recorder:
         def __init__(self, path):
             pass
         def record(self, frame, action):
-            pass
+            recorded.append(frame.frame_id)
         def close(self):
             pass
     monkeypatch.setattr(runner, "FrameRecorder", Recorder)
@@ -121,8 +124,18 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
                                build_output=lambda path: output, build_detectors=detectors,
                                build_text_engine=lambda: SimpleNamespace(warmup=lambda: None),
                                time=lambda: now[0], stdout=stdout)
-    assert runner.main(["--start-delay", "0", "--record-dir", str(tmp_path / "run"),
-                        "--record", "--max-minutes", "20"], deps=deps) == 0
+    args = ["--start-delay", "0", "--record-dir", str(tmp_path / "run"),
+            "--record", "--max-minutes", "20"]
+    if record_limit != 20000:
+        args += ["--record-max-frames", str(record_limit)]
+    assert runner.main(args, deps=deps) == 0
+    assert recorded == list(range(len(recorded)))
+    if record_limit == 3:
+        assert len(recorded) == 3
+        assert "recording reached --record-max-frames=3" in stdout.getvalue()
+    else:
+        assert len(recorded) == 2101
+        assert "recording reached" not in stdout.getvalue()
     assert len(calls) == 6
     assert calls[0][0] == ("screen_mode", "skill_bar_color")
     assert calls[1][0] == ("screen_mode", "grim_favors")
@@ -139,6 +152,14 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch):
     assert [json.loads(line) for line in select_log.read_text().splitlines()] == [
         {"event": "select_attempt", "n": 1}]
     assert closed == ["capture", "output"]
+
+
+def test_record_max_frames_default_and_validation():
+    assert runner.parse_args([]).record_max_frames == 20000
+    assert runner.parse_args(["--record-max-frames", "2100"]).record_max_frames == 2100
+    for value in ("0", "-1", "1.5"):
+        with pytest.raises(SystemExit):
+            runner.parse_args(["--record-max-frames", value])
 
 
 def test_real_child_factories_share_survival(tmp_path, monkeypatch):

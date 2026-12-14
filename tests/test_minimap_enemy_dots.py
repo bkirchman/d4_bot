@@ -148,6 +148,51 @@ def test_icon_filter_band_settings_and_non_engaging_count() -> None:
     assert not result.present
 
 
+@pytest.mark.parametrize("value", [True, False, -1, 256, 160.5, "160"])
+def test_invalid_mean_value_min(value: object) -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[1]["mean_value_min"] = value
+    with pytest.raises(ValueError, match="mean_value_min"):
+        _detector(bands=bands)
+
+
+@pytest.mark.parametrize("value", [None, "absent"])
+def test_mean_value_gate_optional_and_red_only(value: object) -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    if value == "absent":
+        bands[1].pop("mean_value_min")
+    else:
+        bands[1]["mean_value_min"] = value
+    hsv = np.zeros((210, 290, 3), dtype=np.uint8)
+    hsv[100:103, 140:143] = (5, 180, 155)
+    hsv[100:103, 150:153] = (15, 180, 165)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    baseline = _detector(bands=bands).detect(image)
+    filtered = _detector().detect(image)
+    assert baseline.by_band["red"].dots_total == 1
+    assert filtered.by_band["red"].dots_total == 0
+    assert baseline.by_band["orange"] == filtered.by_band["orange"]
+    assert [dot for dot in baseline.dots if dot.band == "orange"] == list(filtered.dots)
+    assert filtered.nearest_cluster is not None
+    assert filtered.nearest_cluster.dx == 6
+    assert filtered.dots_total == filtered.dots_in_radius == filtered.est_in_radius == 1
+    assert all(count == 1 for count in filtered.diagnostic_counts.values())
+
+
+def test_mean_value_gate_uses_component_mean_and_inclusive_boundary() -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[1]["mean_value_min"] = 160
+    hsv = np.zeros((210, 290, 3), dtype=np.uint8)
+    hsv[100:103, 140:143] = (0, 255, 160)
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    assert _detector(bands=bands).detect(image).by_band["red"].dots_total == 1
+    hsv[101, 141, 2] = 159
+    image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    assert _detector(bands=bands).detect(image).by_band["red"].dots_total == 0
+    bands[1]["mean_value_min"] = None
+    assert _detector(bands=bands).detect(image).by_band["red"].dots_total == 1
+
+
 def test_cadence_uses_real_frame_parity_and_returns_none_on_skipped_ticks() -> None:
     detector = _detector()
     assert detector.update(StampedFrame(3, 0, _image())) is None
@@ -378,6 +423,46 @@ def test_real_frame_orange_enemies_and_no_red() -> None:
     result = detector.detect(_real_frame("combat_run_19", 500))
     assert result.by_band["orange"].dots_total >= 5
     assert result.by_band["red"].dots_total == 0
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("run,frames,before,after", [
+    ("red_area_01", 100, 192, 0),
+    ("combat_run_17", 993, 21846, 21846),
+    ("clear_run_09", 1308, 20446, 20304),
+])
+def test_red_terrain_gate_recording_replay(run: str, frames: int, before: int, after: int) -> None:
+    paths = sorted((ROOT / "frames" / run / "frames").glob("frame_*.jpg"))
+    if not paths:
+        pytest.skip(f"recording not present: {run}")
+    assert len(paths) == frames
+    roi = tuple(load_rois(ROOT / "configs" / "rois.yaml")["minimap"])
+    baseline_bands = [dict(band) for band in CONFIG["bands"]]
+    baseline_bands[1].pop("mean_value_min")
+    baseline = MinimapEnemyDotsDetector(roi, {**CONFIG, "bands": baseline_bands})
+    filtered = MinimapEnemyDotsDetector(roi, CONFIG)
+    counts = [0, 0]
+    for path in paths:
+        image = cv2.imread(str(path))
+        assert image is not None
+        old, new = baseline.detect(image), filtered.detect(image)
+        old_red = [dot for dot in old.dots if dot.band == "red"]
+        new_red = [dot for dot in new.dots if dot.band == "red"]
+        counts[0] += len(old_red)
+        counts[1] += len(new_red)
+        assert old.by_band["orange"] == new.by_band["orange"]
+        assert [d for d in old.dots if d.band == "orange"] == [d for d in new.dots if d.band == "orange"]
+        if run == "red_area_01":
+            assert not new_red, path.name
+        elif run == "combat_run_17":
+            assert old == new, path.name
+        else:
+            for dot in old_red:
+                if dot not in new_red:
+                    # The red minimap border appears after the objective completes.
+                    assert int(path.stem.split("_")[-1]) >= 1247
+                    assert min(roi[2] / 2 - abs(dot.dx), roi[3] / 2 - abs(dot.dy)) <= 2
+    assert counts == [before, after]
 
 
 def test_builder_include_and_season_override() -> None:
