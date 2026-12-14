@@ -257,6 +257,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     loop_margin_frames=pan.loop_margin_frames, max_cycles=max_cycles,
                                     max_wall_seconds=max_wall, max_consecutive_failures=max_failures,
                                     no_whisper_wait_seconds=settings["no_whisper_wait_seconds"],
+                                    unread_retry_seconds=settings["unread_retry_seconds"],
                                     select_failure_wait_seconds=settings["select_failure_wait_seconds"],
                                     world_return_seconds=settings["world_return_seconds"],
                                     world_return_timeout_seconds=settings["world_return_timeout_seconds"],

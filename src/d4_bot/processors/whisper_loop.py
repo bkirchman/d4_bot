@@ -23,6 +23,7 @@ class WhisperLoop(FrameProcessor):
         loop_margin_frames: int, max_cycles: int, max_wall_seconds: float,
         max_consecutive_failures: int = 3, no_whisper_wait_seconds: float = 300,
         select_failure_wait_seconds: float = 30,
+        unread_retry_seconds: float = 15,
         world_return_seconds: float = 1.0, world_return_timeout_seconds: float = 30.0,
         clear_log_stream: TextIO | None = None,
         log_stream: TextIO,
@@ -35,6 +36,7 @@ class WhisperLoop(FrameProcessor):
                 raise ValueError(f"{name} must be a positive integer")
         for name, value, zero in (("max_wall_seconds", max_wall_seconds, False),
                                   ("no_whisper_wait_seconds", no_whisper_wait_seconds, True),
+                                  ("unread_retry_seconds", unread_retry_seconds, False),
                                   ("select_failure_wait_seconds", select_failure_wait_seconds, True)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (not zero and value == 0):
                 raise ValueError(f"invalid {name}")
@@ -50,6 +52,8 @@ class WhisperLoop(FrameProcessor):
         self.max_cycles, self.max_wall_seconds = max_cycles, max_wall_seconds
         self.max_consecutive_failures, self.no_whisper_wait_seconds = max_consecutive_failures, no_whisper_wait_seconds
         self.select_failure_wait_seconds = select_failure_wait_seconds
+        self.unread_retry_seconds = unread_retry_seconds
+        self._unread_retries = 0
         self.world_return_seconds = world_return_seconds
         self.world_return_timeout_seconds = world_return_timeout_seconds
         self._world_wait_started: float | None = None
@@ -267,6 +271,7 @@ class WhisperLoop(FrameProcessor):
                 self.consecutive_failures += 1
                 self._transition(frame, "STOP", outcome, reason="turnin_failed")
         elif self.stage == "SELECT" and outcome in ("ready_to_travel", "walk"):
+            self._unread_retries = 0
             self._cycle_silenced = False
             record = self.child.record
             self._record["whisper_title"] = (record.get("whisper") or {}).get("title")
@@ -275,6 +280,19 @@ class WhisperLoop(FrameProcessor):
         elif self.stage == "SELECT":
             self._wait_seconds = (self.no_whisper_wait_seconds if outcome == "no_whisper_found"
                                   else self.select_failure_wait_seconds)
+            rejects = self.child.select.rejects
+            unread = outcome == "no_whisper_found" and bool(rejects) and (
+                all(item.get("reason") == "expiry_unread" for item in rejects)
+                or (not any(item.get("expiry_minutes") is not None for item in rejects)
+                    and not any(item.get("reason") in ("expiry_short", "title", "objective") for item in rejects)))
+            if unread and self._unread_retries < 3:
+                self._unread_retries += 1
+                self._wait_seconds = self.unread_retry_seconds
+                self.log_stream.write(json.dumps({"event": "unread_retry", "attempt": self._unread_retries,
+                                                  "wait_seconds": self._wait_seconds}) + "\n")
+                self.log_stream.flush()
+            else:
+                self._unread_retries = 0
             self._stop_after_close = False if outcome == "no_whisper_found" else self._failure()
             self._close_pending = True
         elif self.stage == "TRAVEL" and outcome == "arrived":

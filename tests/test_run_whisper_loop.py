@@ -183,6 +183,7 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
         elapsed_s = 0
         records = []
         def __init__(self, updaters, factories, survival, *args, **kwargs):
+            assert kwargs["unread_retry_seconds"] == 15
             children.update({name: factory() for name, factory in factories.items()})
             assert children["TOWN"]._survival is survival
             assert children["FAVORS"]._survival is survival

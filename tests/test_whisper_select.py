@@ -71,6 +71,66 @@ def test_optional_expiry(config):
     assert decide("Cull A", "Slay A: 0/1", None, replace(config, require_expiry=False)) == (True, "accepted", None)
 
 
+@pytest.mark.parametrize("expiry,minutes", [
+    ("Whisper expires in Minutes", None),
+    ("Whisper expires in Hour Minutes", 60),
+    ("Whisper expires in Hour 1 Minute", 61),
+    ("Whisper expires in 56 Minutes", 56),
+    ("Whisper expires in 2 Hours 5 Minutes", 125),
+    ("1 Minute", 1), ("7 Minutes", 7), ("45 Seconds", .75),
+    ("Minutes", None), (" HOUR  MINUTES ", 60), ("2Hours 5Minutes", 125),
+])
+def test_live_expiry_parsing(config, expiry, minutes):
+    accepted = minutes is not None and minutes >= config.min_expiry_minutes
+    reason = "accepted" if accepted else "expiry_unread" if minutes is None else "expiry_short"
+    assert decide("Cull A", "Slay A: 0/1", expiry, config) == (accepted, reason, minutes)
+
+
+@pytest.mark.parametrize("later_digits", [True, False])
+def test_digitless_expiry_reader_does_not_agree_before_timeout(sim, config, later_digits):
+    import itertools
+    import numpy as np
+    from framework.contrib.text import ReadPolicy, TextReader, TextRegion
+
+    class Engine:
+        def __init__(self):
+            self.values = iter(["Whisper expires in Minutes"] * 6 + ["Whisper expires in 56 Minutes"] * 2)
+
+        def read(self, image, allowlist):
+            return next(self.values), 1.0
+
+    clock = itertools.count()
+    reader = TextReader(Engine(), {"expiry": TextRegion("expiry", (0, 0, 1, 1), ())},
+                        ReadPolicy(2, 50), clock=lambda: float(next(clock)))
+    skill = make_skill(sim, replace(config, max_visits=1))
+    skill.visits = 1
+    skill._start_read(StampedFrame(0, 0, None))
+    for i in range(1, 7):
+        reading = reader.read(StampedFrame(i, i / 10, np.full((1, 1, 3), i, dtype=np.uint8)), "expiry")
+        step(skill, i, h=hover(i, expiry=reading.text))
+        assert skill.state == WhisperSelectState.READ
+        assert "expiry" not in skill._agreed
+    if later_digits:
+        for i in (7, 8):
+            reading = reader.read(StampedFrame(i, i / 10, np.full((1, 1, 3), i, dtype=np.uint8)), "expiry")
+            step(skill, i, h=hover(i, expiry=reading.text))
+        assert skill.outcome == "accepted_dry"
+        assert skill.record["expiry_minutes"] == 56
+    else:
+        step(skill, 50, timestamp=config.read_timeout_seconds)
+        assert skill.outcome == "no_whisper_found"
+        assert skill.rejects[0]["reason"] == "expiry_unread"
+
+
+def test_digitless_hour_expiry_can_agree(sim, config):
+    skill = make_skill(sim, config)
+    skill._start_read(StampedFrame(0, 0, None))
+    for i in (1, 2):
+        step(skill, i, h=hover(i, expiry="Whisper expires in Hour Minutes"))
+    assert skill.outcome == "accepted_dry"
+    assert skill.record["expiry_minutes"] == 60
+
+
 def test_ranking_same_read_and_no_travel(sim, config):
     skill = make_skill(sim, config)
     a, b = icon("whisper_fight", 10, 0), icon("whisper_fight", 50, 0)

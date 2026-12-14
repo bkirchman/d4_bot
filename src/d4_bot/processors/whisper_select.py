@@ -28,11 +28,16 @@ def decide(title: str | None, objective: str | None, expiry: str | None,
            config: WhisperSelectConfig) -> tuple[bool, str, float | None]:
     minutes = None
     if expiry:
-        match = re.search(r"(\d+(?:\.\d+)?)\s*(seconds?|minutes?|hours?)\b", normalize(expiry))
-        if match:
-            number = float(match.group(1))
-            unit = match.group(2)
-            minutes = number / 60 if unit.startswith("second") else number * 60 if unit.startswith("hour") else number
+        normalized = normalize(expiry)
+        hour = re.search(r"\b(?:(\d+(?:\.\d+)?)\s*)?hours?\b", normalized)
+        if hour:
+            minute = re.search(r"(\d+(?:\.\d+)?)\s*minutes?\b", normalized)
+            minutes = float(hour.group(1) or 1) * 60 + (float(minute.group(1)) if minute else 0)
+        else:
+            match = re.search(r"(\d+(?:\.\d+)?)\s*(seconds?|minutes?)\b", normalized)
+            if match:
+                number = float(match.group(1))
+                minutes = number / 60 if match.group(2).startswith("second") else number
     if not title or not normalize(title).startswith(normalize(config.title_prefix)):
         return False, "title", minutes
     if not objective or re.search(config.objective_pattern, normalize(objective)) is None:
@@ -343,7 +348,8 @@ class WhisperSelectSkill:
                         key = normalize(value)
                         count, _ = self._fields[name].get(key, (0, value))
                         self._fields[name][key] = (count + 1, value)
-                        if count + 1 >= self.config.field_agree_reads:
+                        usable = name != "expiry" or re.search(r"\d|\bhours?\b", key) is not None
+                        if usable and count + 1 >= self.config.field_agree_reads:
                             self._agreed[name] = value
                         self._log(frame, "field_read", field=name, value=value, count=count + 1,
                                   hover_frame_id=hover.frame_id)

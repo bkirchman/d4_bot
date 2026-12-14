@@ -44,7 +44,8 @@ class Child:
         self.outcome = self.terminal_status = None
         self.record = {"whisper": {"title": "Cull A"}, "waypoint": {"travel_title": "Town"}}
         self.select = SimpleNamespace(visits=2, rejects=[{"title": "Cull Missed",
-                                      "reason": "pan_wrong_card", "position": (700, 500)}])
+                                      "reason": "pan_wrong_card", "position": (700, 500),
+                                      "expiry_minutes": 12}])
         self.frames = []
 
     def step(self, frame, state, services):
@@ -175,6 +176,74 @@ def test_select_failure_counts_and_waits_30_seconds():
     assert rig.loop.stage == "SELECT"
     rig.tick(timestamp=started + 30)
     assert rig.loop.stage == "FAVORS"
+
+
+@pytest.mark.parametrize("rejects,wait", [
+    ([{"reason": "expiry_unread", "expiry_minutes": None}] * 2, 15),
+    ([{"reason": "expiry_unread"}, {"reason": "pan_target_lost"}], 15),
+    ([{"reason": "pan_wrong_card"}, {"reason": "pan_target_lost"}], 15),
+    ([{"reason": "expiry_unread"}, {"reason": "expiry_short", "expiry_minutes": 1}], 300),
+    ([{"reason": "expiry_unread"}, {"reason": "title"}], 300),
+    ([{"reason": "expiry_unread"}, {"reason": "objective"}], 300),
+    ([{"reason": "pan_target_lost", "expiry_minutes": 12}], 300),
+    ([], 300),
+])
+def test_unread_retry_closes_waits_then_reopens_via_favors(rejects, wait):
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5), ("favors_read", 5)],
+               "SELECT": [("no_whisper_found",), ("ready_to_travel",)]})
+    rig.updaters["map"].mode = "MAP"
+    rig.until(lambda: rig.loop.stage == "SELECT")
+    old = rig.loop.child
+    old.select.rejects = rejects
+    rig.until(lambda: rig.loop._close_pending)
+    assert rig.loop._wait_seconds == wait
+    assert rig.tick().payload == {"button_2": 1, "button_2_duration": 80}
+    started = rig.loop._waiting_since
+    frames = list(old.frames)
+    assert rig.tick(timestamp=started + wait - .01) is None
+    assert rig.loop.stage == "SELECT" and old.frames == frames
+    assert rig.tick(timestamp=started + wait) is None
+    assert rig.loop.stage == "FAVORS"
+    rig.i = int(started + wait) + 1
+    assert rig.tick().payload == NEUTRAL
+    rig.until(lambda: rig.loop.stage == "SELECT")
+    assert rig.loop.child is not old
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    assert rig.loop._unread_retries == 0
+    assert rig.loop.failures == rig.loop.consecutive_failures == 0
+
+
+def test_three_unread_retries_then_normal_backoff():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)] * 6,
+               "SELECT": [("no_whisper_found",)] * 5})
+    rig.updaters["map"].mode = "MAP"
+    for wait in (15, 15, 15, 300, 15):
+        rig.until(lambda: rig.loop.stage == "SELECT")
+        rig.loop.child.select.rejects = [{"reason": "expiry_unread"}]
+        rig.until(lambda: rig.loop._close_pending)
+        assert rig.loop._wait_seconds == wait
+        assert rig.tick().payload["button_2"] == 1
+        rig.i += wait
+        rig.tick()
+        assert rig.loop.stage == "FAVORS"
+    events = [json.loads(line) for line in rig.log.getvalue().splitlines()]
+    assert [event["attempt"] for event in events if event.get("event") == "unread_retry"] == [1, 2, 3, 1]
+    assert rig.loop.failures == rig.loop.consecutive_failures == 0
+
+
+@pytest.mark.parametrize("value", [0, -1, True, None, "15", float("inf"), float("nan")])
+def test_invalid_unread_retry_seconds(value):
+    with pytest.raises(ValueError, match="unread_retry_seconds"):
+        Rig({"TOWN": [("in_town",)]}, unread_retry_seconds=value)
+
+
+def test_unread_retry_seconds_override():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("no_whisper_found",)]}, unread_retry_seconds=7)
+    rig.until(lambda: rig.loop.stage == "SELECT")
+    rig.loop.child.select.rejects = [{"reason": "expiry_unread"}]
+    rig.until(lambda: rig.loop._close_pending)
+    assert rig.loop._wait_seconds == 7
 
 
 def test_wait_keeps_absence_until_fresh_world_observation():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -220,10 +221,46 @@ def test_non_cull_whisper_keeps_visual_kind(real_text_engine: TextEngine) -> Non
     assert result.title and "Scavenger" in result.title
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("number,before,after", [
+    *[(n, "7 Minutes", "7 Minutes") for n in (1216, 1217, 1218, 1219, 1756, 1757, 2170, 2171, 2172)],
+    *[(n, "56 Minutes", "56 Minutes") for n in (2788, 2789)],
+    *[(n, "Hour 7 Minutes", "1 Hour 7 Minutes") for n in (14854, 14855)],
+    *[(n, None, None) for n in (34174, 34175, 53413, 53414)],
+])
+def test_loop10_expiry_upscale_replay(number, before, after, real_text_engine):
+    image = recorded(number, ROOT / "frames" / "loop_10" / "frames")
+    results = []
+    for native in (True, False):
+        config = settings()
+        config["cadence"] = 1
+        config["text"] = {"enabled": True, "cadence": 1}
+        d = detector(config, text_engine=real_text_engine, season="s14")
+        reader = d._text_reader
+        assert reader is not None
+        if native:
+            region = reader._regions["expiry"]
+            reader._regions["expiry"] = replace(region, profile=tuple(
+                step for step in region.profile if step[0] != "upscale"))
+        clock = iter(float(i) for i in range(100))
+        reader._clock = lambda: next(clock)
+        result = d.update(StampedFrame(number, number / 60, image))
+        assert result is not None and result.card_kind == "whisper"
+        results.append(result)
+    if before is not None:
+        assert results[0].expiry == f"Whisper expires in {before}"
+    if after is not None:
+        assert results[1].expiry == f"Whisper expires in {after}"
+    else:
+        assert results[1].expiry and any(char.isdigit() for char in results[1].expiry)
+    assert results[0].title == results[1].title
+    assert results[0].objective == results[1].objective
+
+
 def test_title_proof_promotes_other_and_reads_whisper_regions() -> None:
     class Engine:
         def read(self, image: np.ndarray, allowlist: str | None) -> tuple[str, float]:
-            return {40: "  cUlL  X", 75: "Slay X: 0/10", 35: "Whisper expires in 10 Minutes"}[image.shape[0]], 1.0
+            return {40: "  cUlL  X", 75: "Slay X: 0/10", 70: "Whisper expires in 10 Minutes"}[image.shape[0]], 1.0
     config = settings()
     config["text"] = {"enabled": True, "cadence": 1}
     d = detector(config, text_engine=Engine(), season="s14")
@@ -534,11 +571,11 @@ def test_enabled_text_reads_anchored_regions() -> None:
     d._text_reader._clock = lambda: next(times)
     first = d.update(StampedFrame(0, 0, recorded(5815)))
     assert first is not None and (first.title, first.objective, first.expiry) == (
-        "line 40", "line 75", "line 35",
+        "line 40", "line 75", "line 70",
     )
     moved = d.update(StampedFrame(3, 0, recorded(1799)))
     assert moved is not None and moved.title == "line 40" and moved.objective == "line 75"
-    assert (40, 360) in engine.shapes and (75, 360) in engine.shapes and (35, 360) in engine.shapes
+    assert (40, 360) in engine.shapes and (75, 360) in engine.shapes and (70, 720) in engine.shapes
     reads = len(engine.shapes)
     d.text_enabled = False
     no_text = d.update(StampedFrame(6, 0, recorded(5815)))

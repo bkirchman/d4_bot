@@ -95,7 +95,7 @@ class MapHoverDetector:
                 "title": TextRegion("title", (0, 0, 360, 40), profile),
                 "other_title": TextRegion("other_title", (0, 0, 360, 40), profile),
                 "objective": TextRegion("objective", (0, 0, 360, 75), profile),
-                "expiry": TextRegion("expiry", (0, 0, 360, 35), profile),
+                "expiry": TextRegion("expiry", (0, 0, 360, 35), (("upscale", {"factor": 2}),) + profile),
             }
             self._text_reader = TextReader(text_engine, regions, text_config.policy)
             vocabulary = load_vocabulary(root / "configs" / "vocab" / "waypoints.yaml")
