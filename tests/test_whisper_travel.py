@@ -36,3 +36,18 @@ def test_walk_closes_then_waits_for_fresh_world():
     assert pair.outcome is None
     tick(5, "IN_WORLD")
     assert pair.outcome == "walk"
+
+def test_seed_bearing_from_far_positions():
+    import pytest
+    def pair(select_record, waypoint_record):
+        select = SimpleNamespace(record=select_record)
+        return WhisperToWaypoint(select, SimpleNamespace(record=waypoint_record))
+    teleport = pair({"travel_mode": "teleport", "whisper_far": [918.0, 540.0]}, {"travel_far": [905.0, 613.0]})
+    assert teleport.seed_bearing == (13.0, -73.0)
+    assert teleport.record["seed_length"] == pytest.approx(74.15, abs=0.01)
+    walk = pair({"travel_mode": "walk", "whisper_far": [918.0, 540.0], "player_far": [900.0, 560.0]},
+                {"travel_far": [0.0, 0.0]})
+    assert walk.seed_bearing == (18.0, -20.0)
+    assert pair({"travel_mode": "teleport", "whisper_far": [1.0, 1.0]}, {"travel_far": None}).seed_bearing is None
+    assert pair({"travel_mode": "walk", "whisper_far": None, "player_far": [1.0, 1.0]}, {}).seed_bearing is None
+    assert pair(None, {}).record["seed_bearing"] is None

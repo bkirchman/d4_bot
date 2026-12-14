@@ -34,6 +34,7 @@ from d4_bot.health import load_health_config
 from d4_bot.map_config import load_map_config
 from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.navigation_config import load_navigation_config, _validate_required_navigation_keys
+from d4_bot.objective_tracker import ObjectiveTrackerReader
 from d4_bot.processors.clear import ClearProcessor
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.map_favors import ReadFavorsSkill
@@ -184,6 +185,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     updaters["map"] = GameStateUpdater(map_detectors, health)
     field_detectors = deps.build_detectors(detector_dir, rois, overrides)
     field_detectors.update(deps.build_detectors(detector_dir, rois, overrides, include=("interact_prompt",)))
+    field_detectors["objective_tracker"] = ObjectiveTrackerReader(config_dir, season, text)
     for name in ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat.detectors):
         if name not in field_detectors:
             raise ValueError(f"field detector not present: '{name}'")
@@ -238,14 +240,16 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 nav = NavigationProcessor(updater=None, state_differ=diff, commands=commands,
                                           latency_frames=latency, config=navigation)
                 return TravelProcessor(None, nav, make_combat(), survival, travel, latency,
-                                       stop_on_whisper_complete=True, silenced_confirm_reads=clear.silenced_confirm_reads)
-            def make_clear():
+                                       stop_on_whisper_complete=True, silenced_confirm_reads=clear.silenced_confirm_reads,
+                                       objective_fresh_seconds=clear.objective_fresh_seconds, log_stream=clear_log)
+            def make_clear(seed_bearing=None):
                 pursue = PursueMode(commands, latency, {**navigation, **clear.navigation_overrides}, clear.pursue_stop_radius_px,
                                     stall_exclusion_seconds=clear.stall_exclusion_seconds,
                                     stall_exclusion_degrees=clear.stall_exclusion_degrees,
                                     max_wall_exclusions=clear.max_wall_exclusions, log_stream=clear_log)
                 arbiter = TravelProcessor(None, pursue, make_combat(), survival, clear.travel, latency)
-                return ClearProcessor(None, arbiter, clear, log_stream=clear_log)
+                return ClearProcessor(None, arbiter, clear, log_stream=clear_log, seed_bearing=seed_bearing,
+                                      latency_frames=latency, loop_margin_frames=pan.loop_margin_frames)
             factories = {
                 "TOWN": lambda: TeleportToTownSkill(commands, town, survival, latency),
                 "FAVORS": lambda: ReadFavorsSkill(commands, favors, survival, latency, keep_open_below=10),
@@ -258,6 +262,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     max_wall_seconds=max_wall, max_consecutive_failures=max_failures,
                                     no_whisper_wait_seconds=settings["no_whisper_wait_seconds"],
                                     unread_retry_seconds=settings["unread_retry_seconds"],
+                                    pin_lost_restart=settings.get("pin_lost_restart", True),
+                                    max_consecutive_pin_lost=settings.get("max_consecutive_pin_lost", 5),
+                                    seed_walk_enabled=clear.seed_walk_enabled,
+                                    silenced_confirm_reads=clear.silenced_confirm_reads,
+                                    objective_fresh_seconds=clear.objective_fresh_seconds,
                                     select_failure_wait_seconds=settings["select_failure_wait_seconds"],
                                     world_return_seconds=settings["world_return_seconds"],
                                     world_return_timeout_seconds=settings["world_return_timeout_seconds"],

@@ -8,6 +8,7 @@ from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.state import GameStateUpdater
 from d4_bot.survival import SurvivalReflex
+from d4_bot.processors.whisper_completion import WhisperCompletion
 
 
 NEUTRAL = {"move_x": 0, "move_y": 0, "move_duration": 1,
@@ -24,6 +25,9 @@ class WhisperLoop(FrameProcessor):
         max_consecutive_failures: int = 3, no_whisper_wait_seconds: float = 300,
         select_failure_wait_seconds: float = 30,
         unread_retry_seconds: float = 15,
+        pin_lost_restart: bool = True, max_consecutive_pin_lost: int = 5,
+        seed_walk_enabled: bool = False,
+        silenced_confirm_reads: int = 3, objective_fresh_seconds: float = 5.0,
         world_return_seconds: float = 1.0, world_return_timeout_seconds: float = 30.0,
         clear_log_stream: TextIO | None = None,
         log_stream: TextIO,
@@ -31,7 +35,11 @@ class WhisperLoop(FrameProcessor):
         for name, value in (("latency_frames", latency_frames), ("loop_margin_frames", loop_margin_frames)):
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
-        for name, value in (("max_cycles", max_cycles), ("max_consecutive_failures", max_consecutive_failures)):
+        for name, value in (("pin_lost_restart", pin_lost_restart), ("seed_walk_enabled", seed_walk_enabled)):
+            if type(value) is not bool:
+                raise ValueError(f"{name} must be a boolean")
+        for name, value in (("max_cycles", max_cycles), ("max_consecutive_failures", max_consecutive_failures),
+                            ("max_consecutive_pin_lost", max_consecutive_pin_lost)):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         for name, value, zero in (("max_wall_seconds", max_wall_seconds, False),
@@ -54,12 +62,17 @@ class WhisperLoop(FrameProcessor):
         self.select_failure_wait_seconds = select_failure_wait_seconds
         self.unread_retry_seconds = unread_retry_seconds
         self._unread_retries = 0
+        self.pin_lost_restart = pin_lost_restart
+        self.max_consecutive_pin_lost = max_consecutive_pin_lost
+        self.seed_walk_enabled = seed_walk_enabled
+        self.pin_lost_streak = 0
         self.world_return_seconds = world_return_seconds
         self.world_return_timeout_seconds = world_return_timeout_seconds
         self._world_wait_started: float | None = None
         self._world_seen_since: float | None = None
         self._world_last_read = -1
         self._cycle_silenced = False
+        self._cycle_completion = WhisperCompletion(silenced_confirm_reads, objective_fresh_seconds, log_stream)
         self.log_stream = log_stream
         self.clear_log_stream = clear_log_stream
         self.stage = "TOWN"
@@ -89,7 +102,8 @@ class WhisperLoop(FrameProcessor):
             return 0.0
         return self._last_frame_timestamp - self._started
 
-    def _transition(self, frame: StampedFrame, target: str, outcome: str, *, reason: str | None = None) -> None:
+    def _transition(self, frame: StampedFrame, target: str, outcome: str, *, reason: str | None = None,
+                    seed_bearing: tuple[float, float] | None = None) -> None:
         source = self.stage
         elapsed = frame.timestamp - (self._stage_started if self._stage_started is not None else frame.timestamp)
         self._record["stages"].append({"stage": source, "outcome": outcome, "seconds": elapsed})
@@ -97,7 +111,16 @@ class WhisperLoop(FrameProcessor):
         event = {"cycle": self.cycles_completed if completed_cycle else self.cycles_completed + 1,
                  "from": source, "to": target,
                  "child_outcome": outcome, "favors": self.favors, "elapsed_s": elapsed,
-                 "consecutive_failures": self.consecutive_failures}
+                 "consecutive_failures": self.consecutive_failures,
+                 "pin_lost_streak": self.pin_lost_streak}
+        if outcome == "whisper_complete":
+            event["completion_reason"] = getattr(self.child, "completion_reason", None) or self._cycle_completion.reason
+            self._record["stages"][-1]["completion_reason"] = event["completion_reason"]
+            if self.clear_log_stream is not None and source == "TRAVEL":
+                self.clear_log_stream.write(json.dumps({"event": "travel_outcome", "frame_id": frame.frame_id,
+                                                        "outcome": outcome,
+                                                        "completion_reason": event["completion_reason"]}) + "\n")
+                self.clear_log_stream.flush()
         self.log_stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
         self.log_stream.flush()
         self.stage = target
@@ -107,13 +130,21 @@ class WhisperLoop(FrameProcessor):
             if not (source == "TOWN" and outcome == "max_cycles"):
                 self.records.append(self._record)
             return
-        self.child = self.factories[target]()
+        self.child = (self.factories[target]() if seed_bearing is None
+                      else self.factories[target](seed_bearing=seed_bearing))
         self._neutral_pending = True
 
     def _failure(self) -> bool:
         self.failures += 1
         self.consecutive_failures += 1
         return self.consecutive_failures >= self.max_consecutive_failures
+
+    def _restart_pin_lost(self, frame: StampedFrame, outcome: str) -> None:
+        self.pin_lost_streak += 1
+        if self.pin_lost_streak >= self.max_consecutive_pin_lost:
+            self._transition(frame, "STOP", outcome, reason="pin_lost_repeated")
+        else:
+            self._transition(frame, "TOWN", outcome)
 
     def _wait_for_world(self, frame: StampedFrame) -> Action:
         self._world_wait_started = frame.timestamp
@@ -138,7 +169,7 @@ class WhisperLoop(FrameProcessor):
         self._last_frame = frame
         updater = "town" if self._waiting_since is not None else STAGE_UPDATER[self.stage]
         state = self.updaters[updater].update(frame)
-        if self.stage in ("TRAVEL", "CLEAR") and getattr(state, "whisper_silenced", False):
+        if self.stage in ("TRAVEL", "CLEAR") and self._cycle_completion.update(state):
             self._cycle_silenced = True
         if self._world_wait_started is not None:
             if state.screen_mode == "DEATH":
@@ -236,6 +267,7 @@ class WhisperLoop(FrameProcessor):
                                  for item in select.rejects]}
             if self.child.waypoint_active:
                 event["waypoint"] = self.child.record.get("waypoint")
+                event["seed_bearing"] = self.child.record.get("seed_bearing")
             self.log_stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
             self.log_stream.flush()
         if outcome in ("character_dead", "left_world"):
@@ -270,13 +302,21 @@ class WhisperLoop(FrameProcessor):
                 self.failures += 1
                 self.consecutive_failures += 1
                 self._transition(frame, "STOP", outcome, reason="turnin_failed")
-        elif self.stage == "SELECT" and outcome in ("ready_to_travel", "walk"):
+        elif self.stage == "SELECT" and outcome == "arrived_no_pin" and (
+                not self.seed_walk_enabled or self.pin_lost_restart):
+            self._restart_pin_lost(frame, outcome)
+        elif self.stage == "SELECT" and (outcome in ("ready_to_travel", "walk") or (
+                outcome == "arrived_no_pin" and self.child.record.get("seed_bearing") is not None)):
             self._unread_retries = 0
             self._cycle_silenced = False
+            self._cycle_completion.reset()
             record = self.child.record
             self._record["whisper_title"] = (record.get("whisper") or {}).get("title")
             self._record["travel_title"] = (record.get("waypoint") or {}).get("travel_title")
-            self._transition(frame, "TRAVEL", outcome)
+            if outcome == "arrived_no_pin":
+                self._transition(frame, "CLEAR", outcome, seed_bearing=tuple(record["seed_bearing"]))
+            else:
+                self._transition(frame, "TRAVEL", outcome)
         elif self.stage == "SELECT":
             self._wait_seconds = (self.no_whisper_wait_seconds if outcome == "no_whisper_found"
                                   else self.select_failure_wait_seconds)
@@ -296,8 +336,12 @@ class WhisperLoop(FrameProcessor):
             self._stop_after_close = False if outcome == "no_whisper_found" else self._failure()
             self._close_pending = True
         elif self.stage == "TRAVEL" and outcome == "arrived":
+            self.pin_lost_streak = 0
             self._transition(frame, "CLEAR", outcome)
+        elif self.stage == "TRAVEL" and outcome in ("guide_lost", "pin_not_reached"):
+            self._restart_pin_lost(frame, outcome)
         elif self.stage in ("TRAVEL", "CLEAR") and outcome == "whisper_complete":
+            self.pin_lost_streak = 0
             self.cycles_completed += 1
             self.consecutive_failures = 0
             self._cycle_silenced = False

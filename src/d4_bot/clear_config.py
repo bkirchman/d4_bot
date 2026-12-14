@@ -21,8 +21,13 @@ class ClearConfig:
     stall_exclusion_degrees: float
     max_wall_exclusions: int = 8
     navigation_overrides: dict = field(default_factory=dict)
+    seed_walk_max_seconds: float = 12.0
+    objective_fresh_seconds: float = 5.0
+    seed_walk_enabled: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.seed_walk_enabled) is not bool:
+            raise ValueError("clear config 'seed_walk_enabled' must be a boolean")
         value = self.respawn_wait_seconds
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError("clear config 'respawn_wait_seconds' must be a finite number greater than 0")
@@ -38,8 +43,14 @@ class ClearConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"clear config '{name}' must be a finite positive number")
+        value = self.seed_walk_max_seconds
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError("clear config 'seed_walk_max_seconds' must be a finite number greater than 0")
         if self.stall_exclusion_degrees > 180:
             raise ValueError("clear config 'stall_exclusion_degrees' must be at most 180")
+        value = self.objective_fresh_seconds
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError("clear config 'objective_fresh_seconds' must be a finite positive number")
         if type(self.max_wall_exclusions) is not int or self.max_wall_exclusions < 0:
             raise ValueError("clear config 'max_wall_exclusions' must be a non-negative integer")
         if not isinstance(self.navigation_overrides, dict):
@@ -68,7 +79,8 @@ def load_clear_config(config_dir: str | Path, season: str) -> ClearConfig:
     if not isinstance(values, dict):
         raise ValueError("clear config 'clear' must be a mapping")
     keys = ("respawn_wait_seconds", "pursue_stop_radius_px", "silenced_confirm_reads", "record_output_dir", "travel",
-            "stall_exclusion_seconds", "stall_exclusion_degrees", "max_wall_exclusions", "navigation_overrides")
+            "stall_exclusion_seconds", "stall_exclusion_degrees", "max_wall_exclusions", "navigation_overrides",
+            "seed_walk_max_seconds", "objective_fresh_seconds", "seed_walk_enabled")
     for key in keys:
         if key not in values:
             raise ValueError(f"clear config missing required key '{key}'")

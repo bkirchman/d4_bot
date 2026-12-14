@@ -26,6 +26,8 @@ class Pan:
     selected_kind = "waypoint"
     level_taps = 1
     target_position = None
+    selected_position = (950.0, 600.0)
+    selected_level_taps = 1
 
     def __init__(self, *args, **kwargs):
         assert kwargs["include_city"]
@@ -192,7 +194,7 @@ def test_cancel_requires_two_fresh_reads(rig):
     assert action.payload["button_2"] == 1 and skill.outcome == "dialog_cancelled"
 
 
-@pytest.mark.parametrize("visible,outcome", [(True, "ready_to_travel"), (False, "pin_missing")])
+@pytest.mark.parametrize("visible,outcome", [(True, "ready_to_travel"), (False, "arrived_no_pin")])
 @pytest.mark.parametrize("colored,mounted", [(True, False), (False, False), (None, True)])
 def test_full_transition_and_pin(rig, visible, outcome, colored, mounted):
     skill = make(rig)
@@ -245,6 +247,16 @@ def test_real_pan_includes_nearer_city():
     assert sim.run() == "on_target"
     assert sim.lock == "target"
     assert sim.skill.selected_kind == "city"
+    assert sim.skill.selected_position is not None and sim.skill.selected_level_taps is not None
+
+
+@pytest.mark.parametrize("level,expected", [(1, (950.0, 600.0)), (2, None)])
+def test_record_keeps_far_travel_point_from_pan_selection(rig, level, expected):
+    skill = make(rig)
+    skill.child.selected_level_taps = level
+    assert rig[1].far_zoom_taps == 1
+    tick(skill, 0, 0)
+    assert skill.record["travel_far"] == expected
 
 
 def test_pan_with_city_enabled_does_not_assume_kind_from_card_alone():

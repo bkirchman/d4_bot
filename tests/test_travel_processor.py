@@ -111,6 +111,26 @@ def test_whisper_completion_optional(enabled: bool) -> None:
     assert rig.travel.terminal_status == ("whisper_complete" if enabled else None)
 
 
+@pytest.mark.parametrize("counts,banner,expected", [
+    ((48, 150), True, None), (None, True, "banner"),
+    ((150, 150), True, "banner_tracker"), ((150, 150), False, "tracker"),
+])
+def test_travel_uses_tracker_completion_rule(counts, banner, expected):
+    from d4_bot.objective_tracker import ObjectiveTrackerResult
+
+    rig = Rig()
+    travel = TravelProcessor(None, rig.non_fight, rig.combat, rig.survival, TRAVEL, 0,
+                             stop_on_whisper_complete=True)
+    for i in range(3):
+        tracker = None if counts is None else ObjectiveTrackerResult(*counts, "Slay Demons", i, i / 2)
+        state = GameState(i, i / 2, False, i, screen_mode="IN_WORLD",
+                          whisper_silenced=banner, whisper_silenced_frame_id=i,
+                          objective_tracker=tracker, objective_tracker_frame_id=i)
+        travel.step(StampedFrame(i, i / 2, None), state, {"capture": SimpleNamespace(fps=60)})
+    assert travel.terminal_status == ("whisper_complete" if expected else None)
+    assert travel.completion_reason == expected
+
+
 def test_construction_rejects_non_episodic_combat_and_dwell_below_latency() -> None:
     updater = ScriptedUpdater()
     non_fight = FakeNonFight()

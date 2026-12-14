@@ -218,6 +218,9 @@ class MapPanSkill:
         # Zoom level index counted in rig levels from the saturated (most zoomed-out) end.
         self.level_taps = 0
         self.rescued = False
+        # Target as first chosen at SELECT, before any pan, and the zoom level it was seen at.
+        self.selected_position: tuple[float, float] | None = None
+        self.selected_level_taps: int | None = None
         self._rescue_scale = 1.0
         self._position: np.ndarray | None = None
         self._last_icons_id: int | None = None
@@ -815,6 +818,9 @@ class MapPanSkill:
                 raise ValueError("selector returned a candidate outside the eligible set")
             self._selected_kind = chosen.kind
             self._position = np.array([chosen.cx, chosen.cy], dtype=np.float64)
+            if self.selected_position is None:
+                self.selected_position = (float(chosen.cx), float(chosen.cy))
+                self.selected_level_taps = self.level_taps
             self._state = MapPanState.COARSE
             self._log(frame, "decision", selected_kind=chosen.kind)
         candidate = self._associate(candidates, frame.frame_id)

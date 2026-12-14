@@ -62,6 +62,17 @@ class PursueMode:
         self.pursuing_ticks = 0
         self.pursuing = False
         self.last_bearing: tuple[float, float, float] | None = None
+        self._seed: SteeringVector | None = None
+
+    def set_seed(self, bearing: tuple[float, float] | None) -> None:
+        """Walk this map-px bearing (north-up, y down, as minimap offsets) while no red target exists."""
+        if bearing is None:
+            self._seed = None
+            return
+        length = math.hypot(bearing[0], bearing[1])
+        if not math.isfinite(length) or length == 0:
+            raise ValueError("seed bearing must be a finite non-zero vector")
+        self._seed = SteeringVector(bearing[0] / length, bearing[1] / length)
 
     @property
     def is_suspended(self) -> bool:
@@ -157,10 +168,11 @@ class PursueMode:
             return None
         self.ticks += 1
         cluster = self._target(state, frame.timestamp)
-        self.pursuing = cluster is not None and cluster.distance > self._stop_radius
+        seeding = self._seed is not None and cluster is None
+        self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding
         if self.pursuing:
             self.pursuing_ticks += 1
-        steering = None
+        steering = self._seed if seeding else None
         if self.pursuing and cluster is not None:
             stale_after = self._driver.direction_stale_after_frame_id()
             if state.enemy_nearby_frame_id is not None and (
@@ -210,7 +222,10 @@ class PursueMode:
             return None
         action = self._driver.emit_on_cadence(frame, services, lambda: (steering, False, 0, False))
         if action is not None:
-            assert cluster is not None
-            self.last_bearing = (cluster.dx, cluster.dy, cluster.distance)
+            if cluster is not None:
+                self.last_bearing = (cluster.dx, cluster.dy, cluster.distance)
+            else:
+                assert steering is not None
+                self.last_bearing = (steering.x, steering.y, 1.0)
             self.bursts_sent += 1
         return action

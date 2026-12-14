@@ -27,6 +27,9 @@ profiles:
     - name: grayscale
       params: {}
 regions:
+  objective_tracker:
+    roi: [1540, 330, 365, 250] # includes the Cull line when an event tracker shifts it down
+    profile: plain
   target_bar:
     roi: [660, 10, 600, 100]
     profile: plain

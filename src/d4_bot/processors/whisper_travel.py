@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from framework.interfaces import Action, StampedFrame
@@ -27,7 +28,21 @@ class WhisperToWaypoint:
 
     @property
     def record(self) -> dict[str, Any]:
-        return {"whisper": self.select.record, "waypoint": self.waypoint.record}
+        seed = self.seed_bearing
+        return {"whisper": self.select.record, "waypoint": self.waypoint.record,
+                "seed_bearing": seed, "seed_length": None if seed is None else math.hypot(*seed)}
+
+    @property
+    def seed_bearing(self) -> tuple[float, float] | None:
+        """Whisper minus travel point (player in walk mode), FAR map px, north-up with y down."""
+        whisper = self.select.record or {}
+        target = whisper.get("whisper_far")
+        origin = (whisper.get("player_far") if whisper.get("travel_mode") == "walk"
+                  else self.waypoint.record.get("travel_far"))
+        if target is None or origin is None:
+            return None
+        bearing = (float(target[0] - origin[0]), float(target[1] - origin[1]))
+        return None if bearing == (0.0, 0.0) else bearing
 
     def step(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
         self.last_press_kind = None

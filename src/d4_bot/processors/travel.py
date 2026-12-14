@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Mapping, Protocol
+from typing import Any, Mapping, Protocol, TextIO
 
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
@@ -58,6 +58,7 @@ class TravelProcessor(FrameProcessor):
         config: TravelConfig,
         latency_frames: int,
         *, stop_on_whisper_complete: bool = False, silenced_confirm_reads: int = 3,
+        objective_fresh_seconds: float = 5.0, log_stream: TextIO | None = None,
     ) -> None:
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative int")
@@ -82,7 +83,8 @@ class TravelProcessor(FrameProcessor):
         self._latency_frames = latency_frames
         if not isinstance(stop_on_whisper_complete, bool):
             raise ValueError("stop_on_whisper_complete must be a boolean")
-        self._completion = WhisperCompletion(silenced_confirm_reads) if stop_on_whisper_complete else None
+        self._completion = (WhisperCompletion(silenced_confirm_reads, objective_fresh_seconds, log_stream)
+                            if stop_on_whisper_complete else None)
 
         self._mode = TravelMode.STARTING
         self._terminal_status: str | None = None
@@ -108,6 +110,10 @@ class TravelProcessor(FrameProcessor):
         return self._mode
 
     @property
+    def non_fight(self) -> NonFightMode:
+        return self._non_fight
+
+    @property
     def status(self) -> str:
         return self._terminal_status if self._terminal_status is not None else "running"
 
@@ -118,6 +124,10 @@ class TravelProcessor(FrameProcessor):
     @property
     def terminal_status(self) -> str | None:
         return self._terminal_status
+
+    @property
+    def completion_reason(self) -> str | None:
+        return self._completion.reason if self._completion is not None else None
 
     @property
     def counters(self) -> TravelCounters:

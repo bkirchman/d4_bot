@@ -2,6 +2,8 @@ whisper_loop:
   max_cycles: 1
   max_wall_seconds: 1800
   max_consecutive_failures: 3
+  pin_lost_restart: true # reset a missing arrival pin by returning to town and re-selecting
+  max_consecutive_pin_lost: 5 # separate streak/cap; pin loss does not count as a failure
   no_whisper_wait_seconds: 300
   unread_retry_seconds: 15
   select_failure_wait_seconds: 30

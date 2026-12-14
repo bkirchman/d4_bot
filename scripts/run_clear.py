@@ -15,6 +15,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from framework.contrib.recording import FrameRecorder
+from framework.contrib.text import EasyOcrEngine
 from framework.interfaces import StampedFrame
 from framework.loop import BotLoop
 from framework.temporal import FrameHistory
@@ -28,6 +29,7 @@ from d4_bot.detectors import load_rois, load_season_overrides
 from d4_bot.enemy import load_enemy_config
 from d4_bot.health import load_health_config
 from d4_bot.navigation_config import load_navigation_config, _validate_required_navigation_keys
+from d4_bot.objective_tracker import ObjectiveTrackerReader
 from d4_bot.processors.clear import ClearProcessor
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.pursue import PursueMode
@@ -102,6 +104,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     for name in ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat_config.detectors):
         if name not in detectors:
             raise ValueError(f"clear detector not present: '{name}'")
+    text = EasyOcrEngine()
+    text.warmup()
+    detectors["objective_tracker"] = ObjectiveTrackerReader(config_dir, season, text)
     updater = GameStateUpdater(detectors, health_config, enemy_config)
     with ExitStack() as cleanup:
         record_dir.mkdir(parents=True, exist_ok=True)

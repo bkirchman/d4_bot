@@ -18,6 +18,7 @@ from d4_bot.detectors.map_pan import MapPanResult
 from d4_bot.detectors.map_legend import MapLegendResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
+from d4_bot.objective_tracker import ObjectiveTrackerResult
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
@@ -78,6 +79,8 @@ class GameState:
     interact_label_frame_id: int | None = None
     interact_prompt: InteractPromptResult | None = None
     minimap_crow: MinimapCrowResult | None = None
+    objective_tracker: ObjectiveTrackerResult | None = None
+    objective_tracker_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -274,6 +277,13 @@ class GameStateUpdater:
             if whisper_silenced is not None else None
         )
 
+        objective_tracker = detector_results.get("objective_tracker")
+        if objective_tracker is not None and not isinstance(objective_tracker, ObjectiveTrackerResult):
+            raise TypeError("Reader 'objective_tracker' must return ObjectiveTrackerResult or None")
+        objective_tracker_frame_id = getattr(self._detectors.get("objective_tracker"), "last_inference_frame_id", None)
+        if screen_mode != "IN_WORLD":
+            objective_tracker = None
+
         reward_dialog = detector_results.get("reward_dialog")
         if reward_dialog is not None and not isinstance(reward_dialog, RewardDialogResult):
             raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
@@ -392,6 +402,8 @@ class GameStateUpdater:
             in_town_frame_id=in_town_frame_id,
             whisper_silenced=whisper_silenced,
             whisper_silenced_frame_id=whisper_silenced_frame_id,
+            objective_tracker=objective_tracker,
+            objective_tracker_frame_id=objective_tracker_frame_id,
             reward_dialog=reward_dialog,
             reward_dialog_frame_id=reward_dialog_frame_id,
             teleport_dialog=teleport_dialog,

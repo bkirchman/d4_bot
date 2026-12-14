@@ -394,6 +394,7 @@ class WhisperSelectSkill:
                            "nearest_travel_kind": kind, "nearest_travel_distance": distance,
                            "travel_mode": "walk" if walk else "teleport",
                            "d_player": player_distance, "d_travel": travel_distance,
+                           "whisper_far": target_far, "player_far": self.player_far,
                            "zoom_level_taps": self._zoom_level_taps, "rescued": self._rescued}
             self._accepted_title = title
             if not self.allow_select:

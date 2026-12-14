@@ -80,6 +80,29 @@ def test_red_direction_controls_stick(x: int, y: int, axis: str, value: int) -> 
     assert mode.bursts_sent == 1
 
 
+def test_seed_walk_uses_red_stick_conversion_and_yields_to_red() -> None:
+    seeded, red = _mode(), _mode()
+    seeded.set_seed((13.0, -73.0))
+    walk = _tick(seeded, 0, _state(0))
+    chase = _tick(red, 0, _state(0, 13.0, -73.0))
+    assert walk is not None and chase is not None
+    assert (walk.payload["move_x"], walk.payload["move_y"]) == (chase.payload["move_x"], chase.payload["move_y"]) == (18, -98)
+    action = _tick(seeded, 1, _state(1, 50))
+    assert action is not None and (action.payload["move_x"], action.payload["move_y"]) == (100, 0)
+    seeded.set_seed(None)
+    assert _tick(seeded, 2, _state(2)) is None
+    with pytest.raises(ValueError):
+        seeded.set_seed((0, 0))
+
+
+def test_seed_walk_runs_existing_stuck_recovery() -> None:
+    mode = _mode()
+    mode.set_seed((0.0, -1.0))
+    for i in range(12):
+        _tick(mode, i, _state(i, moving=False))
+    assert mode.stuck_event_count > 0
+
+
 def test_missing_or_orange_or_close_target_stands() -> None:
     mode = _mode()
     state = _state(0, 50, band="orange")

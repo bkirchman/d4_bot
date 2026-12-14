@@ -15,6 +15,9 @@ def test_shipped_clear_config() -> None:
     assert (config.respawn_wait_seconds, config.pursue_stop_radius_px, config.silenced_confirm_reads) == (20, 30, 3)
     assert config.travel.travel_timeout_seconds == 300
     assert config.navigation_overrides["stuck_window_seconds"] == 1.5
+    assert config.seed_walk_max_seconds == 12
+    assert config.seed_walk_enabled is False
+    assert config.objective_fresh_seconds == 5
     assert config.travel.record_output_dir == config.record_output_dir == "frames/clear_run"
 
 
@@ -24,6 +27,10 @@ def test_shipped_clear_config() -> None:
     ("silenced_confirm_reads", 0), ("silenced_confirm_reads", True), ("record_output_dir", "  "),
     ("travel", None),
     ("max_wall_exclusions", -1), ("navigation_overrides", {"stuck_window_seconds": 0}),
+    ("seed_walk_max_seconds", 0), ("seed_walk_max_seconds", float("inf")),
+    ("seed_walk_enabled", 0), ("seed_walk_enabled", 1), ("seed_walk_enabled", "false"),
+    ("objective_fresh_seconds", 0), ("objective_fresh_seconds", float("nan")),
+    ("objective_fresh_seconds", True),
     ("navigation_overrides", {"recovery_reapproach_offsets_degrees": [180]}),
 ])
 def test_clear_config_rejects_invalid_values(key: str, value: object) -> None:

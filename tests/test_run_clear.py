@@ -21,6 +21,17 @@ from d4_bot.state import GameState
 from test_run_travel import FakeCapture
 
 
+@pytest.fixture(autouse=True)
+def fake_text_engine(monkeypatch):
+    class Engine:
+        def warmup(self):
+            pass
+
+        def read(self, image, allowlist):
+            return "", 0.0
+    monkeypatch.setattr(runner, "EasyOcrEngine", Engine)
+
+
 @pytest.mark.parametrize("status,expected", list(runner.EXIT_CODES.items()))
 def test_exit_codes_and_clear_summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str, expected: int) -> None:
     output = io.StringIO()
@@ -34,6 +45,8 @@ def test_exit_codes_and_clear_summary(tmp_path: Path, monkeypatch: pytest.Monkey
 
     class FakeClear:
         def __init__(self, updater, travel, config, **kwargs):
+            assert "objective_tracker" in updater._detectors
+            assert isinstance(updater._detectors["objective_tracker"], runner.ObjectiveTrackerReader)
             self.travel = travel
             self.is_terminal = False
             self.status = "running"

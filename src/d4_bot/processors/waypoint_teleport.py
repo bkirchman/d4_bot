@@ -81,7 +81,9 @@ class WaypointTeleportSkill:
                 self.record.update(pan_outcome=self.child.outcome, selected_kind=self._travel_kind,
                                    offsets=(None if position is None else
                                             (position[0] - self.pan.reticle_center[0],
-                                             position[1] - self.pan.reticle_center[1])))
+                                             position[1] - self.pan.reticle_center[1])),
+                                   travel_far=(self.child.selected_position
+                                               if self.child.selected_level_taps == self.pan.far_zoom_taps else None))
                 self._log(frame, "pan_outcome", outcome=self.child.outcome, selected_kind=self._travel_kind)
                 if self.child.outcome != "on_target" or self._travel_kind not in ("waypoint", "city"):
                     self._finish(frame, "pan_failed")
@@ -184,6 +186,7 @@ class WaypointTeleportSkill:
                     and read >= self._fresh_from and result.pin_visible):
                 self._finish(frame, "ready_to_travel")
             elif frame.timestamp - self._started >= self.config.pin_timeout_seconds:
-                self._finish(frame, "pin_missing")
+                # Only reached after the transition arrived: the whisper is too close for a pin or route.
+                self._finish(frame, "arrived_no_pin")
             return None
         raise RuntimeError(f"unknown waypoint teleport state: {self.state}")

@@ -1,6 +1,7 @@
 import io
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -53,7 +54,11 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch, record_limi
 
     class Updater:
         def __init__(self, detectors, *args):
-            pass
+            if "objective_tracker" in detectors:
+                assert "whisper_silenced" in detectors
+                assert isinstance(detectors["objective_tracker"], runner.ObjectiveTrackerReader)
+            else:
+                assert "objective_tracker" not in detectors
         def update(self, frame):
             return SimpleNamespace(screen_mode="IN_WORLD")
 
@@ -162,11 +167,23 @@ def test_record_max_frames_default_and_validation():
             runner.parse_args(["--record-max-frames", value])
 
 
-def test_real_child_factories_share_survival(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart,seed_enabled,pin_cap", [(True, False, 5), (False, True, 2)])
+def test_real_child_factories_share_survival(tmp_path, monkeypatch, restart, seed_enabled, pin_cap):
     now, closed, children = [100.0], [], {}
     capture = FakeCapture(now, closed, latency=6)
     output = FakeOutput(closed)
     combat_detectors = runner.load_combat_config(ROOT / "configs", "s14").detectors
+    load_settings = runner.load_layered_config
+    load_clear = runner.load_clear_config
+
+    def settings(path):
+        config = load_settings(path)
+        config["whisper_loop"].update(pin_lost_restart=restart, max_consecutive_pin_lost=pin_cap)
+        return config
+
+    monkeypatch.setattr(runner, "load_layered_config", settings)
+    monkeypatch.setattr(runner, "load_clear_config",
+                        lambda *args: replace(load_clear(*args), seed_walk_enabled=seed_enabled))
 
     def detectors(path, rois, overrides, *, include=None, **kwargs):
         names = include or ("whisper_silenced", "minimap_enemy_dots", "interact_prompt", *combat_detectors)
@@ -184,6 +201,10 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
         records = []
         def __init__(self, updaters, factories, survival, *args, **kwargs):
             assert kwargs["unread_retry_seconds"] == 15
+            assert kwargs["pin_lost_restart"] is restart
+            assert kwargs["max_consecutive_pin_lost"] == pin_cap
+            assert kwargs["seed_walk_enabled"] is seed_enabled
+            assert kwargs["objective_fresh_seconds"] == 5
             children.update({name: factory() for name, factory in factories.items()})
             assert children["TOWN"]._survival is survival
             assert children["FAVORS"]._survival is survival
@@ -192,6 +213,9 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch):
             assert children["SELECT"].waypoint.survival is survival
             assert children["TRAVEL"]._survival is survival
             assert children["CLEAR"]._travel._survival is survival
+            assert children["CLEAR"]._completion.objective_fresh_seconds == 5
+            assert children["CLEAR"]._config.seed_walk_enabled is seed_enabled
+            assert children["TRAVEL"]._completion.objective_fresh_seconds == 5
             second = factories["SELECT"]()
             assert second.select.log_stream is children["SELECT"].select.log_stream
             assert second.waypoint.log_stream is children["SELECT"].select.log_stream

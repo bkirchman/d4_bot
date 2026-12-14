@@ -50,6 +50,7 @@ def test_shipped_text_config_and_vocabulary() -> None:
     )
     assert dict(config.profiles)["digits"] == (("grayscale", {}),)
     assert {name: (region.roi, region.allowlist) for name, region in config.regions.items()} == {
+        "objective_tracker": ((1540, 330, 365, 250), None),
         "target_bar": ((660, 10, 600, 100), None),
         "zone": ((1655, 8, 150, 30), None),
         "difficulty": ((1760, 288, 105, 28), None),

@@ -197,6 +197,21 @@ Expiry OCR alone uses 2x cubic upscaling. Digitless expiry reads without an hour
 word never satisfy field agreement; reads continue until the configured timeout.
 Hour words default to one hour when their digit is missing, plus any read minutes.
 
+Missing arrival pins restart from TOWN and re-select by default. SELECT `arrived_no_pin`
+and TRAVEL `guide_lost`/`pin_not_reached` increment `pin_lost_streak`, not failures;
+`whisper_loop.max_consecutive_pin_lost` (default 5) stops with `pin_lost_repeated`.
+TRAVEL `arrived` or whisper completion resets the streak. Seed walking is disabled
+by `clear.seed_walk_enabled: false`; to opt back into the old arrival seed walk,
+enable it and set `whisper_loop.pin_lost_restart: false`.
+
+TRAVEL/CLEAR also read the right-side `objective_tracker` region from `configs\text.yaml`
+using its plain profile at the text-policy rate (currently 2 Hz). A fresh incomplete
+Slay counter vetoes unrelated silenced banners; `clear.objective_fresh_seconds`
+(default 5) controls freshness. Unreadable/missing/stale counters retain banner-only
+completion, and two distinct completed tracker reads finish even without a banner.
+`clear.jsonl` and `whisper_loop.jsonl` log `silenced_ignored` counts and
+`completion_reason` (`banner`, `tracker`, or `banner_tracker`).
+
 Red minimap dots optionally use per-band `mean_value_min` in
 `configs\detectors\minimap_enemy_dots.yaml` (mean V over the HSV component).
 The red-only gate rejects dim Helltide terrain specks; orange is unchanged.

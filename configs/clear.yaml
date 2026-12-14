@@ -4,10 +4,13 @@ clear:
   stall_exclusion_seconds: 60.0 # PLACEHOLDER: how long a stalled cluster's bearing is ignored
   stall_exclusion_degrees: 45.0 # PLACEHOLDER: half-angle of the ignored cone, minimap bearing (dx, dy, y down)
   max_wall_exclusions: 8
+  seed_walk_enabled: false # opt in only: arrival without a pin normally restarts from town
+  seed_walk_max_seconds: 12.0 # arrival without a pin: walk the select's whisper bearing until red is seen or this elapses
   navigation_overrides:
     recovery_reapproach_offsets_degrees: [60, -60, 120, -120]
     stuck_window_seconds: 1.5
   silenced_confirm_reads: 3 # distinct whisper_silenced detector frames in a row reading True (popup visible ~80 reads)
+  objective_fresh_seconds: 5.0 # a recent incomplete Cull tracker vetoes unrelated silenced banners
   record_output_dir: frames/clear_run
   travel: # same keys and meaning as configs/travel.yaml, tuned separately for CLEAR
     min_navigate_dwell_ticks: 12 # PLACEHOLDER: must be >= latency_frames

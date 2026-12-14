@@ -13,10 +13,16 @@ class Updater:
     def __init__(self):
         self.calls = []
         self.mode = "IN_WORLD"
+        self.tracker = None
+        self.banner = None
 
     def update(self, frame):
         self.calls.append(frame.frame_id)
-        return SimpleNamespace(screen_mode=self.mode, screen_mode_frame_id=frame.frame_id)
+        return SimpleNamespace(screen_mode=self.mode, screen_mode_frame_id=frame.frame_id,
+                               frame_id=frame.frame_id, timestamp=frame.timestamp,
+                               whisper_silenced=self.banner, whisper_silenced_frame_id=frame.frame_id,
+                               objective_tracker=self.tracker,
+                               objective_tracker_frame_id=self.tracker.frame_id if self.tracker is not None else frame.frame_id)
 
 
 class Survival:
@@ -38,11 +44,12 @@ class Survival:
 
 
 class Child:
-    def __init__(self, stage, outcome, favors=None, waypoint_active=False):
+    def __init__(self, stage, outcome, favors=None, waypoint_active=False, seed=None):
         self.stage, self.result, self.favors = stage, outcome, favors
         self.waypoint_active = waypoint_active
         self.outcome = self.terminal_status = None
-        self.record = {"whisper": {"title": "Cull A"}, "waypoint": {"travel_title": "Town"}}
+        self.record = {"whisper": {"title": "Cull A"}, "waypoint": {"travel_title": "Town"}, "seed_bearing": seed}
+        self.kwargs = {}
         self.select = SimpleNamespace(visits=2, rejects=[{"title": "Cull Missed",
                                       "reason": "pan_wrong_card", "position": (700, 500),
                                       "expiry_minutes": 12}])
@@ -58,15 +65,16 @@ class Child:
 
 
 class Rig:
-    def __init__(self, scripted, **kwargs):
+    def __init__(self, scripted, *, survival=None, **kwargs):
         self.queues = {stage: deque(values) for stage, values in scripted.items()}
         self.children = defaultdict(list)
         self.updaters = {name: Updater() for name in ("town", "favors", "turnin", "map", "field")}
-        self.survival = Survival()
+        self.survival = survival or Survival()
         def factory(stage):
-            def create():
+            def create(**factory_kwargs):
                 values = self.queues[stage].popleft() if self.queues.get(stage) else ("unused",)
                 child = Child(stage, *values)
+                child.kwargs = factory_kwargs
                 self.children[stage].append(child)
                 return child
             return create
@@ -283,6 +291,116 @@ def test_waypoint_failure_closes_and_waits():
     assert rig.loop.stage == "FAVORS"
 
 
+def test_arrived_no_pin_with_seed_skips_travel_to_clear():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("arrived_no_pin", None, True, (13.0, -73.0))], "CLEAR": [("whisper_complete",)]},
+              seed_walk_enabled=True, pin_lost_restart=False)
+    rig.until(lambda: rig.loop.stage == "CLEAR")
+    assert not rig.children["TRAVEL"]
+    assert rig.children["CLEAR"][0].kwargs == {"seed_bearing": (13.0, -73.0)}
+    assert json.loads(rig.log.getvalue().splitlines()[-2])["seed_bearing"] == [13.0, -73.0]
+    rig.until(lambda: rig.loop.outcome is not None)
+    assert rig.loop.outcome == "max_cycles" and rig.loop.cycles_completed == 1 and rig.loop.failures == 0
+
+
+@pytest.mark.parametrize("seed", [None, (13.0, -73.0)])
+@pytest.mark.parametrize("settings", [{}, {"seed_walk_enabled": True},
+                                      {"pin_lost_restart": False}])
+def test_arrived_no_pin_restarts_town_without_failure(seed, settings):
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("arrived_no_pin", None, True, seed)]}, **settings)
+    rig.loop.consecutive_failures = 2
+    rig.until(lambda: rig.loop.pin_lost_streak == 1)
+    assert rig.loop.stage == "TOWN" and not rig.children["CLEAR"]
+    assert not rig.children["TRAVEL"] and not rig.loop._close_pending
+    assert rig.loop.failures == 0 and rig.loop.consecutive_failures == 2
+    events = [json.loads(line) for line in rig.log.getvalue().splitlines()]
+    assert events[-2]["event"] == "select_end"
+    assert events[-1]["child_outcome"] == "arrived_no_pin"
+    assert events[-1]["pin_lost_streak"] == 1
+    assert rig.tick().payload == NEUTRAL
+    rig.tick()
+    rig.tick()
+    assert not rig.children["TOWN"][-1].frames
+    rig.tick()
+    assert rig.children["TOWN"][-1].frames
+
+
+@pytest.mark.parametrize("outcome", ["arrived_no_pin", "guide_lost", "pin_not_reached"])
+def test_repeated_pin_loss_stops_without_failures(outcome):
+    rig = Rig({"TOWN": [("in_town",)] * 5, "FAVORS": [("favors_read", 5)] * 5,
+               "SELECT": [(outcome if outcome == "arrived_no_pin" else "ready_to_travel",)] * 5,
+               "TRAVEL": [(outcome,)] * 5})
+    rig.until(lambda: rig.loop.outcome is not None)
+    assert rig.loop.outcome == "pin_lost_repeated"
+    assert rig.loop.pin_lost_streak == 5
+    assert rig.loop.failures == rig.loop.consecutive_failures == 0
+
+
+def test_mixed_pin_losses_share_configured_cap():
+    rig = Rig({"TOWN": [("in_town",)] * 2, "FAVORS": [("favors_read", 5)] * 2,
+               "SELECT": [("arrived_no_pin",), ("ready_to_travel",)],
+               "TRAVEL": [("guide_lost",)]}, max_consecutive_pin_lost=2)
+    rig.loop.consecutive_failures = 2
+    rig.until(lambda: rig.loop.outcome is not None)
+    assert rig.loop.outcome == "pin_lost_repeated" and rig.loop.pin_lost_streak == 2
+    assert rig.loop.failures == 0 and rig.loop.consecutive_failures == 2
+
+
+def test_opted_in_seed_walk_without_bearing_keeps_failure_wait():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("arrived_no_pin", None, True)]},
+              seed_walk_enabled=True, pin_lost_restart=False)
+    rig.until(lambda: rig.loop._close_pending)
+    assert rig.loop.failures == rig.loop.consecutive_failures == 1
+    assert rig.loop.pin_lost_streak == 0
+    assert not rig.children["CLEAR"]
+
+
+@pytest.mark.parametrize("stage,outcome", [("TRAVEL", "arrived"),
+                                          ("TRAVEL", "whisper_complete"),
+                                          ("CLEAR", "whisper_complete")])
+def test_progress_resets_pin_lost_streak(stage, outcome):
+    rig = Rig({"TOWN": [("in_town",)] * 2, "FAVORS": [("favors_read", 5)] * 2,
+               "SELECT": [("arrived_no_pin",), ("ready_to_travel",)],
+               "TRAVEL": [(outcome if stage == "TRAVEL" else "arrived",)],
+               "CLEAR": [("whisper_complete",)]})
+    rig.until(lambda: rig.loop.pin_lost_streak == 1)
+    rig.until(lambda: rig.loop.stage == stage)
+    rig.loop.pin_lost_streak = 2
+    rig.until(lambda: rig.loop.stage != stage)
+    assert rig.loop.pin_lost_streak == 0
+
+
+@pytest.mark.parametrize("key,value", [
+    ("pin_lost_restart", 1), ("pin_lost_restart", "false"),
+    ("seed_walk_enabled", 0), ("seed_walk_enabled", None),
+    ("max_consecutive_pin_lost", True), ("max_consecutive_pin_lost", 0),
+    ("max_consecutive_pin_lost", -1), ("max_consecutive_pin_lost", 1.5),
+])
+def test_invalid_pin_loss_config(key, value):
+    with pytest.raises(ValueError, match=key):
+        Rig({}, **{key: value})
+
+
+def test_select_failure_wait_in_world_does_not_leave_world():
+    from d4_bot.commands import build_command_registry
+    from d4_bot.survival import SurvivalReflex
+
+    survival = SurvivalReflex(build_command_registry({}), None, 0, 3.0)
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("dialog_not_seen", None, True)]}, survival=survival)
+    for updater in rig.updaters.values():
+        updater.mode = "IN_WORLD"
+    rig.until(lambda: rig.loop._close_pending)
+    start = rig.i
+    while rig.loop.stage == "SELECT" and rig.i - start < 40 * 60:
+        assert rig.tick(timestamp=start + (rig.i - start) / 60) is None
+    assert rig.loop.stage == "FAVORS" and rig.loop.outcome is None
+    assert survival.terminal_reason is None
+    assert all(json.loads(line).get("to") != "STOP" for line in rig.log.getvalue().splitlines())
+
+
 def test_town_closes_map_before_child():
     rig = Rig({"TOWN": [("in_town",)]})
     rig.updaters["town"].mode = "MAP"
@@ -305,7 +423,7 @@ def test_town_failure_retries_once():
 
 def test_three_failures_stop():
     rig = Rig({"TOWN": [("in_town",)] * 3, "FAVORS": [("favors_read", 5)] * 3,
-               "SELECT": [("ready_to_travel",)] * 3, "TRAVEL": [("pin_not_reached",)] * 3})
+               "SELECT": [("ready_to_travel",)] * 3, "TRAVEL": [("stuck_unrecoverable",)] * 3})
     rig.until(lambda: rig.loop.outcome is not None)
     assert rig.loop.outcome == "max_consecutive_failures"
     assert rig.loop.failures == 3
@@ -314,7 +432,7 @@ def test_three_failures_stop():
 def test_success_resets_failures():
     rig = Rig({"TOWN": [("in_town",)] * 4, "FAVORS": [("favors_read", 5)] * 3,
                "SELECT": [("ready_to_travel",)] * 3,
-               "TRAVEL": [("pin_not_reached",), ("arrived",), ("pin_not_reached",)],
+               "TRAVEL": [("stuck_unrecoverable",), ("arrived",), ("stuck_unrecoverable",)],
                "CLEAR": [("whisper_complete",)]}, max_cycles=2)
     rig.until(lambda: rig.loop.cycles_completed == 1)
     assert rig.loop.consecutive_failures == 0
@@ -369,6 +487,47 @@ def test_whisper_complete_in_travel_counts_cycle():
                "SELECT": [("walk",)], "TRAVEL": [("whisper_complete",)]})
     rig.until(lambda: rig.loop.outcome is not None)
     assert rig.loop.outcome == "max_cycles" and rig.loop.cycles_completed == 1
+
+
+@pytest.mark.parametrize("counts,banner,expected", [
+    ((48, 150), True, None), (None, True, "banner"),
+    ((150, 150), True, "banner_tracker"), ((150, 150), False, "tracker"),
+])
+def test_world_return_uses_guarded_cycle_completion(counts, banner, expected):
+    from d4_bot.objective_tracker import ObjectiveTrackerResult
+
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("walk",)], "TRAVEL": [("arrived",)], "CLEAR": [(None,)]})
+    rig.until(lambda: rig.loop.stage == "CLEAR")
+    field = rig.updaters["field"]
+    field.banner = banner
+    for _ in range(3):
+        field.tracker = (None if counts is None else
+                         ObjectiveTrackerResult(*counts, "Slay Demons", rig.i, rig.i))
+        rig.tick()
+    assert rig.loop._cycle_silenced is (expected is not None)
+    rig.survival.terminal = "left_world"
+    rig.until(lambda: rig.loop._world_wait_started is not None)
+    rig.until(lambda: rig.loop.stage == "TOWN")
+    assert rig.loop.failures == (1 if expected is None else 0)
+
+
+@pytest.mark.parametrize("stage", ["TRAVEL", "CLEAR"])
+def test_loop_completion_reason_is_logged(stage):
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("walk",)], "TRAVEL": [("whisper_complete" if stage == "TRAVEL" else "arrived",)],
+               "CLEAR": [("whisper_complete",)]})
+    rig.until(lambda: rig.loop.stage == stage)
+    clear_log = io.StringIO()
+    rig.loop.clear_log_stream = clear_log
+    rig.loop.child.completion_reason = "tracker"
+    rig.until(lambda: rig.loop.outcome is not None)
+    events = [json.loads(line) for line in rig.log.getvalue().splitlines()]
+    event = next(event for event in events if event.get("child_outcome") == "whisper_complete")
+    assert event["completion_reason"] == "tracker"
+    if stage == "TRAVEL":
+        outcome = json.loads(clear_log.getvalue().splitlines()[-1])
+        assert outcome["outcome"] == "whisper_complete" and outcome["completion_reason"] == "tracker"
 
 
 def test_wall_timeout_uses_frame_timestamps():
