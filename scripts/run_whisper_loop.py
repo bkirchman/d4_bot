@@ -213,7 +213,10 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     raise DeadlineExceeded()
             capture, log, recorder = open_capture_and_record(
                 stack, deps, config_dir, directory, "whisper_loop.jsonl", args.record,
-                FrameRecorder, check_deadline)
+                FrameRecorder, check_deadline, record_max_frames=args.record_max_frames,
+                on_record_limit=lambda: print(
+                    f"WARNING: recording reached --record-max-frames={args.record_max_frames}; "
+                    "frame/action recording stops, the loop and stage logs continue.", file=deps.stdout))
             select_log = stack.enter_context((directory / "whisper_select.jsonl").open("a", encoding="utf-8"))
             clear_log = stack.enter_context((directory / "clear.jsonl").open("a", encoding="utf-8"))
             latency = capture.latency_frames
@@ -264,6 +267,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     unread_retry_seconds=settings["unread_retry_seconds"],
                                     pin_lost_restart=settings.get("pin_lost_restart", True),
                                     max_consecutive_pin_lost=settings.get("max_consecutive_pin_lost", 5),
+                                    max_resumes_per_cycle=settings.get("max_resumes_per_cycle", 2),
                                     seed_walk_enabled=clear.seed_walk_enabled,
                                     silenced_confirm_reads=clear.silenced_confirm_reads,
                                     objective_fresh_seconds=clear.objective_fresh_seconds,
@@ -280,16 +284,11 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 import time
                 time.sleep(args.start_delay)
             loop.start()
-            recorded_frames = 0
             while processor.outcome is None:
                 check_deadline()
                 frame, action = loop.step()
-                if recorder is not None and recorded_frames < args.record_max_frames:
+                if recorder is not None:
                     recorder.record(frame, action)
-                    recorded_frames += 1
-                    if recorded_frames == args.record_max_frames:
-                        print(f"WARNING: recording reached --record-max-frames={args.record_max_frames}; "
-                              "frame/action recording stops, the loop and stage logs continue.", file=deps.stdout)
                 if args.verbose and action is not None:
                     print(f"[f={frame.frame_id}] ACTION {action.payload}", file=deps.stdout)
             status = processor.outcome

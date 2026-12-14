@@ -76,3 +76,16 @@ def test_stale_completed_tracker_does_not_complete_and_reset_discards_cycle():
 def test_invalid_objective_fresh_seconds(value):
     with pytest.raises(ValueError, match="objective_fresh_seconds"):
         WhisperCompletion(3, value)
+
+
+def test_latest_tracker_survives_unreadable_reads_and_resets_with_cycle():
+    completion = WhisperCompletion(3)
+    sample = state(0, (10, 50), banner=False)
+    completion.update(sample)
+    completion.update(state(1, banner=False))
+    assert completion.latest_tracker is sample.objective_tracker
+    complete = state(2, (50, 50), banner=False)
+    completion.update(complete)
+    assert completion.latest_tracker is complete.objective_tracker
+    completion.reset()
+    assert completion.latest_tracker is None

@@ -2,6 +2,7 @@ import json
 import math
 from typing import TextIO
 
+from d4_bot.objective_tracker import ObjectiveTrackerResult
 from d4_bot.state import GameState
 
 
@@ -24,10 +25,18 @@ class WhisperCompletion:
         self._tracker_reads = 0
         self._tracker_frame_id: int | None = None
         self._tracker_total: int | None = None
+        self._latest_tracker: ObjectiveTrackerResult | None = None
         self.reason: str | None = None
+
+    @property
+    def latest_tracker(self) -> ObjectiveTrackerResult | None:
+        return self._latest_tracker
 
     def update(self, state: GameState) -> bool:
         tracker = getattr(state, "objective_tracker", None)
+        if tracker is not None and (
+                self._latest_tracker is None or tracker.frame_id > self._latest_tracker.frame_id):
+            self._latest_tracker = tracker
         recent = tracker is not None and 0 <= state.timestamp - tracker.timestamp <= self.objective_fresh_seconds
         incomplete = recent and tracker.done < tracker.total
         tracker_id = getattr(state, "objective_tracker_frame_id", None)

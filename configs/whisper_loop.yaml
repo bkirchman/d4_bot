@@ -9,3 +9,4 @@ whisper_loop:
   select_failure_wait_seconds: 30
   world_return_seconds: 1.0
   world_return_timeout_seconds: 30
+  max_resumes_per_cycle: 2 # fresh incomplete tracker: resume the same field stage after a transient left_world (0 disables)

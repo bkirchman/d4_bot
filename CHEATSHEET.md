@@ -197,6 +197,13 @@ Expiry OCR alone uses 2x cubic upscaling. Digitless expiry reads without an hour
 word never satisfy field agreement; reads continue until the configured timeout.
 Hour words default to one hour when their digit is missing, plus any read minutes.
 
+After a transient `left_world`, TRAVEL/CLEAR resume the same stage when the last
+readable incomplete Cull tracker was within `clear.objective_fresh_seconds * 6`
+of the wait's start. `whisper_loop.max_resumes_per_cycle` defaults to 2 (0 disables);
+after that cap, or without eligible counts, the existing town/failure path applies.
+Cycle summaries count `resumes`; `world_return` and `resume_after_world_return`
+log the wait duration and distinct observed screen modes.
+
 Missing arrival pins restart from TOWN and re-select by default. SELECT `arrived_no_pin`
 and TRAVEL `guide_lost`/`pin_not_reached` increment `pin_lost_streak`, not failures;
 `whisper_loop.max_consecutive_pin_lost` (default 5) stops with `pin_lost_repeated`.

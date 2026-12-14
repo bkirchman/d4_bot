@@ -137,7 +137,7 @@ def test_runner_builds_stages_and_neutralizes(tmp_path, monkeypatch, record_limi
     assert recorded == list(range(len(recorded)))
     if record_limit == 3:
         assert len(recorded) == 3
-        assert "recording reached --record-max-frames=3" in stdout.getvalue()
+        assert stdout.getvalue().count("recording reached --record-max-frames=3") == 1
     else:
         assert len(recorded) == 2101
         assert "recording reached" not in stdout.getvalue()
@@ -203,6 +203,7 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch, restart, see
             assert kwargs["unread_retry_seconds"] == 15
             assert kwargs["pin_lost_restart"] is restart
             assert kwargs["max_consecutive_pin_lost"] == pin_cap
+            assert kwargs["max_resumes_per_cycle"] == 2
             assert kwargs["seed_walk_enabled"] is seed_enabled
             assert kwargs["objective_fresh_seconds"] == 5
             children.update({name: factory() for name, factory in factories.items()})
@@ -234,3 +235,37 @@ def test_real_child_factories_share_survival(tmp_path, monkeypatch, restart, see
     assert [json.loads(line) for line in lines] == [
         {"event": "select_attempt", "n": 1}, {"event": "select_attempt", "n": 2}]
     assert output.actions[-1].payload == runner.NEUTRAL
+
+
+def test_setup_passes_cap_through_to_real_recorder_beyond_2000(tmp_path):
+    from contextlib import ExitStack
+    import numpy as np
+    from framework.contrib.recording import FrameRecorder
+    from map_runner_setup import open_capture_and_record
+
+    warnings = []
+    image = np.zeros((2, 2, 3), dtype=np.uint8)
+    deps = SimpleNamespace(build_capture=lambda path: (SimpleNamespace(close=lambda: None), None))
+
+    def recorder_class(path):
+        return FrameRecorder(path, max_queue_size=2100)
+
+    with ExitStack() as stack:
+        _, _, recorder = open_capture_and_record(
+            stack, deps, ROOT / "configs", tmp_path, "loop.jsonl", True, recorder_class,
+            lambda: None, record_max_frames=2001, on_record_limit=lambda: warnings.append("cap"))
+        for i in range(2010):
+            recorder.record(StampedFrame(i, i / 60, image), None)
+    assert len(list((tmp_path / "frames").glob("*.jpg"))) == 2001
+    assert (tmp_path / "frames" / "frame_00002000.jpg").is_file()
+    assert len((tmp_path / "actions.jsonl").read_text().splitlines()) == 2001
+    assert warnings == ["cap"]
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, 2.5])
+def test_setup_rejects_invalid_record_cap(cap):
+    from map_runner_setup import open_capture_and_record
+
+    with pytest.raises(ValueError, match="record_max_frames"):
+        open_capture_and_record(None, None, None, None, None, False, None, None,
+                                record_max_frames=cap, on_record_limit=lambda: None)

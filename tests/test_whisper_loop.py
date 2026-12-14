@@ -460,6 +460,130 @@ def test_left_world_in_travel_waits_for_return():
     assert rig.loop.failures == 1 and rig.loop.outcome is None
 
 
+def _world_return(rig, *, counts=(10, 50), age=0):
+    from d4_bot.objective_tracker import ObjectiveTrackerResult
+
+    field = rig.updaters["field"]
+    field.tracker = (None if counts is None else ObjectiveTrackerResult(
+        *counts, "Slay Demons", rig.i, rig.i - age))
+    field.mode = "UNKNOWN"
+    rig.survival.terminal = "left_world"
+    assert rig.tick().payload == NEUTRAL
+    started = rig.loop._world_wait_started
+    field.tracker = None
+    rig.tick()
+    rig.tick()
+    field.mode = "MENU_OTHER"
+    rig.tick()
+    field.mode = "IN_WORLD"
+    rig.tick()
+    rig.tick()
+    assert rig.loop._world_wait_started is None
+    return started
+
+
+@pytest.mark.parametrize("stage", ["TRAVEL", "CLEAR"])
+@pytest.mark.parametrize("silenced", [False, True])
+def test_world_return_resumes_same_stage_and_preserves_cycle(stage, silenced):
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("ready_to_travel",)], "TRAVEL": [("arrived",), (None,)],
+               "CLEAR": [(None,), (None,)]})
+    rig.until(lambda: rig.loop.stage == stage)
+    # Finish the handoff so the sample is at/after the input freshness boundary.
+    while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+        rig.tick()
+    child, record, completion = rig.loop.child, rig.loop._record, rig.loop._cycle_completion
+    rig.loop._cycle_silenced = silenced
+    started = _world_return(rig, age=30)
+    assert rig.loop.stage == stage and rig.loop.child is not child
+    assert rig.loop.failures == rig.loop.consecutive_failures == 0
+    assert rig.loop._record is record and rig.loop._cycle_completion is completion
+    assert record["resumes"] == 1 and rig.loop._cycle_silenced is silenced
+    events = [json.loads(line) for line in rig.log.getvalue().splitlines()]
+    returned = next(e for e in events if e.get("event") == "world_return")
+    resumed = events[-1]
+    assert returned["screen_modes"] == ["UNKNOWN", "MENU_OTHER", "IN_WORLD"]
+    assert returned["left_world_seconds"] == rig.i - 1 - started
+    assert resumed == {"event": "resume_after_world_return", "stage": stage, "done": 10,
+                       "total": 50, "resume": 1, "left_world_seconds": returned["left_world_seconds"],
+                       "screen_modes": returned["screen_modes"]}
+    assert rig.tick().payload == NEUTRAL
+    rig.tick()
+    rig.tick()
+    assert not rig.loop.child.frames
+    rig.tick()
+    assert rig.loop.child.frames
+
+
+@pytest.mark.parametrize("counts,age,cap", [
+    ((50, 50), 0, 2), ((10, 50), 30.01, 2), (None, 0, 2), ((10, 50), 0, 0),
+])
+def test_world_return_without_eligible_tracker_keeps_town_failure(counts, age, cap):
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("ready_to_travel",)], "TRAVEL": [(None,)]},
+              max_resumes_per_cycle=cap)
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+        rig.tick()
+    _world_return(rig, counts=counts, age=age)
+    assert rig.loop.stage == "TOWN"
+    assert rig.loop.failures == rig.loop.consecutive_failures == 1
+    assert rig.loop._record["resumes"] == 0
+    event = next(json.loads(line) for line in rig.log.getvalue().splitlines()
+                 if json.loads(line).get("event") == "world_return")
+    assert event["left_world_seconds"] > 0
+    assert event["screen_modes"] == ["UNKNOWN", "MENU_OTHER", "IN_WORLD"]
+
+
+def test_world_return_resume_cap_per_cycle():
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("ready_to_travel",)], "TRAVEL": [(None,)] * 3})
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    for attempt in range(3):
+        while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+            rig.tick()
+        _world_return(rig)
+        assert rig.loop.stage == ("TRAVEL" if attempt < 2 else "TOWN")
+    assert rig.loop._record["resumes"] == 2
+    assert rig.loop.failures == rig.loop.consecutive_failures == 1
+
+
+def test_world_return_retains_read_from_before_tracker_disappears():
+    from d4_bot.objective_tracker import ObjectiveTrackerResult
+
+    rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
+               "SELECT": [("ready_to_travel",)], "TRAVEL": [(None,), (None,)]})
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+        rig.tick()
+    rig.updaters["field"].tracker = ObjectiveTrackerResult(10, 50, "Slay Demons", rig.i, rig.i)
+    rig.tick()
+    _world_return(rig, counts=None)
+    assert rig.loop.stage == "TRAVEL"
+    assert rig.loop._record["resumes"] == 1 and rig.loop.failures == 0
+
+
+def test_resumed_cycle_completion_records_count_and_resets_next_cycle():
+    rig = Rig({"TOWN": [("in_town",)] * 2, "FAVORS": [("favors_read", 5)] * 2,
+               "SELECT": [("ready_to_travel",)] * 2, "TRAVEL": [(None,), ("arrived",), (None,)],
+               "CLEAR": [("whisper_complete",)]}, max_cycles=2)
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+        rig.tick()
+    _world_return(rig)
+    rig.until(lambda: rig.loop.cycles_completed == 1)
+    assert rig.loop.records[0]["resumes"] == 1
+    assert rig.loop._record["resumes"] == 0
+    rig.until(lambda: rig.loop.stage == "TRAVEL")
+    assert rig.loop.failures == 0
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, None, "2"])
+def test_invalid_resume_cap(value):
+    with pytest.raises(ValueError, match="max_resumes_per_cycle"):
+        Rig({}, max_resumes_per_cycle=value)
+
+
 def test_left_world_timeout_stops():
     rig = Rig({"TOWN": [("in_town",)], "FAVORS": [("favors_read", 5)],
                "SELECT": [("ready_to_travel",)], "TRAVEL": [("arrived",)]})
@@ -500,6 +624,8 @@ def test_world_return_uses_guarded_cycle_completion(counts, banner, expected):
                "SELECT": [("walk",)], "TRAVEL": [("arrived",)], "CLEAR": [(None,)]})
     rig.until(lambda: rig.loop.stage == "CLEAR")
     field = rig.updaters["field"]
+    while rig.loop._neutral_pending or rig.i < rig.loop._fresh_from:
+        rig.tick()
     field.banner = banner
     for _ in range(3):
         field.tracker = (None if counts is None else

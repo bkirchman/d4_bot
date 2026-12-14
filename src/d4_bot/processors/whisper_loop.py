@@ -7,6 +7,7 @@ from typing import Any, Callable, Mapping, TextIO
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.state import GameStateUpdater
+from d4_bot.objective_tracker import ObjectiveTrackerResult
 from d4_bot.survival import SurvivalReflex
 from d4_bot.processors.whisper_completion import WhisperCompletion
 
@@ -29,12 +30,16 @@ class WhisperLoop(FrameProcessor):
         seed_walk_enabled: bool = False,
         silenced_confirm_reads: int = 3, objective_fresh_seconds: float = 5.0,
         world_return_seconds: float = 1.0, world_return_timeout_seconds: float = 30.0,
+        max_resumes_per_cycle: int = 2,
         clear_log_stream: TextIO | None = None,
         log_stream: TextIO,
     ) -> None:
         for name, value in (("latency_frames", latency_frames), ("loop_margin_frames", loop_margin_frames)):
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        if type(max_resumes_per_cycle) is not int or max_resumes_per_cycle < 0:
+            raise ValueError("max_resumes_per_cycle must be a non-negative integer")
+        self.max_resumes_per_cycle = max_resumes_per_cycle
         for name, value in (("pin_lost_restart", pin_lost_restart), ("seed_walk_enabled", seed_walk_enabled)):
             if type(value) is not bool:
                 raise ValueError(f"{name} must be a boolean")
@@ -71,6 +76,9 @@ class WhisperLoop(FrameProcessor):
         self._world_wait_started: float | None = None
         self._world_seen_since: float | None = None
         self._world_last_read = -1
+        self._world_screen_modes: list[str] = []
+        self._world_resume_tracker: ObjectiveTrackerResult | None = None
+        self._latest_screen_mode: str | None = None
         self._cycle_silenced = False
         self._cycle_completion = WhisperCompletion(silenced_confirm_reads, objective_fresh_seconds, log_stream)
         self.log_stream = log_stream
@@ -81,7 +89,7 @@ class WhisperLoop(FrameProcessor):
         self.cycles_completed = self.failures = self.consecutive_failures = self.turnins = 0
         self.favors: int | None = None
         self.records: list[dict[str, Any]] = []
-        self._record: dict[str, Any] = {"stages": [], "whisper_title": None, "travel_title": None}
+        self._record: dict[str, Any] = {"stages": [], "whisper_title": None, "travel_title": None, "resumes": 0}
         self._started: float | None = None
         self._stage_started: float | None = None
         self._town_attempts = 0
@@ -150,6 +158,14 @@ class WhisperLoop(FrameProcessor):
         self._world_wait_started = frame.timestamp
         self._world_seen_since = None
         self._world_last_read = -1
+        self._world_screen_modes = []
+        if self._latest_screen_mode is not None:
+            self._world_screen_modes.append(self._latest_screen_mode)
+        tracker = self._cycle_completion.latest_tracker
+        self._world_resume_tracker = (
+            tracker if tracker is not None and tracker.done < tracker.total
+            and 0 <= frame.timestamp - tracker.timestamp <= self._cycle_completion.objective_fresh_seconds * 6
+            else None)
         self._fresh_from = frame.frame_id + self.latency_frames + self.loop_margin_frames
         self.log_stream.write(json.dumps({"event": "wait_world", "stage": self.stage,
                                           "frame_id": frame.frame_id}) + "\n")
@@ -169,7 +185,9 @@ class WhisperLoop(FrameProcessor):
         self._last_frame = frame
         updater = "town" if self._waiting_since is not None else STAGE_UPDATER[self.stage]
         state = self.updaters[updater].update(frame)
-        if self.stage in ("TRAVEL", "CLEAR") and self._cycle_completion.update(state):
+        self._latest_screen_mode = state.screen_mode
+        if (self.stage in ("TRAVEL", "CLEAR") and frame.frame_id >= self._fresh_from
+                and self._cycle_completion.update(state)):
             self._cycle_silenced = True
         if self._world_wait_started is not None:
             if state.screen_mode == "DEATH":
@@ -184,19 +202,37 @@ class WhisperLoop(FrameProcessor):
             read = state.screen_mode_frame_id
             if read is not None and read >= self._fresh_from and read > self._world_last_read:
                 self._world_last_read = read
+                if state.screen_mode not in self._world_screen_modes:
+                    self._world_screen_modes.append(state.screen_mode)
                 if state.screen_mode == "IN_WORLD":
                     if self._world_seen_since is None:
                         self._world_seen_since = frame.timestamp
                     elif frame.timestamp - self._world_seen_since >= self.world_return_seconds:
                         if getattr(self.survival, "terminal_reason", "left_world") == "left_world":
                             self.survival.clear_left_world()
+                        duration = frame.timestamp - self._world_wait_started
+                        event = {"event": "world_return", "frame_id": frame.frame_id,
+                                 "left_world_seconds": duration, "screen_modes": self._world_screen_modes}
                         self._world_wait_started = None
-                        self.log_stream.write(json.dumps({"event": "world_return", "frame_id": frame.frame_id}) + "\n")
+                        self.log_stream.write(json.dumps(event) + "\n")
                         self.log_stream.flush()
                         if self.clear_log_stream is not None:
-                            self.clear_log_stream.write(json.dumps({"event": "world_return", "frame_id": frame.frame_id}) + "\n")
+                            self.clear_log_stream.write(json.dumps(event) + "\n")
                             self.clear_log_stream.flush()
-                        if not self._cycle_silenced and self._failure():
+                        tracker = self._world_resume_tracker
+                        latest = self._cycle_completion.latest_tracker
+                        if (tracker is not None
+                                and latest is not None and latest.done < latest.total
+                                and self._record["resumes"] < self.max_resumes_per_cycle):
+                            self._record["resumes"] += 1
+                            self.log_stream.write(json.dumps({
+                                "event": "resume_after_world_return", "stage": self.stage,
+                                "done": tracker.done, "total": tracker.total, "resume": self._record["resumes"],
+                                "left_world_seconds": duration, "screen_modes": self._world_screen_modes}) + "\n")
+                            self.log_stream.flush()
+                            self.child = self.factories[self.stage]()
+                            self._neutral_pending = True
+                        elif not self._cycle_silenced and self._failure():
                             self._transition(frame, "STOP", "left_world", reason="max_consecutive_failures")
                         else:
                             self._transition(frame, "TOWN", "world_return")
@@ -347,7 +383,7 @@ class WhisperLoop(FrameProcessor):
             self._cycle_silenced = False
             self._transition(frame, "TOWN", outcome)
             self.records.append(self._record)
-            self._record = {"stages": [], "whisper_title": None, "travel_title": None}
+            self._record = {"stages": [], "whisper_title": None, "travel_title": None, "resumes": 0}
             if self.cycles_completed >= self.max_cycles:
                 self._transition(frame, "STOP", "max_cycles")
         elif self._failure():
