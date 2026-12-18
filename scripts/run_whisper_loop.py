@@ -128,6 +128,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
     hardware = load_hardware_config(config_dir)
     season = args.season or str(hardware["active_season"])
     settings = load_layered_config(config_dir / "whisper_loop.yaml")["whisper_loop"]
+    if settings.get("planner") != "rule":
+        raise ValueError("whisper_loop.planner must be 'rule'")
     max_cycles = args.max_cycles if args.max_cycles is not None else settings["max_cycles"]
     max_wall = args.max_minutes * 60 if args.max_minutes is not None else settings["max_wall_seconds"]
     max_failures = (args.max_consecutive_failures if args.max_consecutive_failures is not None
@@ -219,6 +221,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                     "frame/action recording stops, the loop and stage logs continue.", file=deps.stdout))
             select_log = stack.enter_context((directory / "whisper_select.jsonl").open("a", encoding="utf-8"))
             clear_log = stack.enter_context((directory / "clear.jsonl").open("a", encoding="utf-8"))
+            planner_log = stack.enter_context((directory / "planner.jsonl").open("a", encoding="utf-8"))
             latency = capture.latency_frames
             select_attempt = 0
             def make_select():
@@ -255,7 +258,8 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                       latency_frames=latency, loop_margin_frames=pan.loop_margin_frames)
             factories = {
                 "TOWN": lambda: TeleportToTownSkill(commands, town, survival, latency),
-                "FAVORS": lambda: ReadFavorsSkill(commands, favors, survival, latency, keep_open_below=10),
+                "FAVORS": lambda: ReadFavorsSkill(commands, favors, survival, latency,
+                                                  keep_open_below=settings["turnin_favors"]),
                 "TURN_IN": lambda: TurnInSkill(commands, turnin, town, survival, latency, pan.loop_margin_frames,
                                                 getattr(turnin_detectors["minimap_crow"], "reset", None)),
                 "SELECT": make_select, "TRAVEL": make_travel, "CLEAR": make_clear,
@@ -268,6 +272,9 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     pin_lost_restart=settings.get("pin_lost_restart", True),
                                     max_consecutive_pin_lost=settings.get("max_consecutive_pin_lost", 5),
                                     max_resumes_per_cycle=settings.get("max_resumes_per_cycle", 2),
+                                    max_town_attempts=settings["max_town_attempts"],
+                                    max_unread_retries=settings["max_unread_retries"],
+                                    turnin_favors=settings["turnin_favors"],
                                     seed_walk_enabled=clear.seed_walk_enabled,
                                     silenced_confirm_reads=clear.silenced_confirm_reads,
                                     objective_fresh_seconds=clear.objective_fresh_seconds,
@@ -275,6 +282,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     world_return_seconds=settings["world_return_seconds"],
                                     world_return_timeout_seconds=settings["world_return_timeout_seconds"],
                                     clear_log_stream=clear_log,
+                                    planner_log_stream=planner_log,
                                     log_stream=log)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=max(travel.history_capacity,
                                                                             clear.travel.history_capacity)),

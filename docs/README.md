@@ -20,6 +20,7 @@ Operational docs stay at the repo root: `CHEATSHEET.md` (run commands) and `TROU
 | Skill | Code | Note |
 |---|---|---|
 | Whisper loop (orchestrator) | `processors/whisper_loop.py` | `skills/whisper_loop.md` |
+| Rule planner and skill results | `planner.py`, `skill_result.py` | `skills/planner.md` |
 | Town teleport | `processors/town_teleport.py`, `teleport_transition.py` | `skills/town_teleport.md` |
 | Read favors | `processors/map_favors.py` | `skills/read_favors.md` |
 | Turn-in | `processors/turnin.py`, `turnin_walk.py`, `turnin_reward.py` | `skills/turnin.md` |

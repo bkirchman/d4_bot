@@ -1,7 +1,11 @@
 whisper_loop:
+  planner: rule
   max_cycles: 1
   max_wall_seconds: 1800
   max_consecutive_failures: 3
+  max_town_attempts: 2
+  max_unread_retries: 3
+  turnin_favors: 10
   pin_lost_restart: true # reset a missing arrival pin by returning to town and re-selecting
   max_consecutive_pin_lost: 5 # separate streak/cap; pin loss does not count as a failure
   no_whisper_wait_seconds: 300

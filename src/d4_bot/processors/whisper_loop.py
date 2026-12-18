@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import asdict
 from typing import Any, Callable, Mapping, TextIO
 
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
 from d4_bot.state import GameStateUpdater
 from d4_bot.objective_tracker import ObjectiveTrackerResult
+from d4_bot.planner import Decision, LoopFacts, Planner, RulePlanner
+from d4_bot.skill_result import SkillResult, to_skill_result
 from d4_bot.survival import SurvivalReflex
 from d4_bot.processors.whisper_completion import WhisperCompletion
 
@@ -31,8 +34,10 @@ class WhisperLoop(FrameProcessor):
         silenced_confirm_reads: int = 3, objective_fresh_seconds: float = 5.0,
         world_return_seconds: float = 1.0, world_return_timeout_seconds: float = 30.0,
         max_resumes_per_cycle: int = 2,
+        max_town_attempts: int = 2, max_unread_retries: int = 3, turnin_favors: int = 10,
         clear_log_stream: TextIO | None = None,
         log_stream: TextIO,
+        planner: Planner | None = None, planner_log_stream: TextIO | None = None,
     ) -> None:
         for name, value in (("latency_frames", latency_frames), ("loop_margin_frames", loop_margin_frames)):
             if type(value) is not int or value < 0:
@@ -44,9 +49,12 @@ class WhisperLoop(FrameProcessor):
             if type(value) is not bool:
                 raise ValueError(f"{name} must be a boolean")
         for name, value in (("max_cycles", max_cycles), ("max_consecutive_failures", max_consecutive_failures),
-                            ("max_consecutive_pin_lost", max_consecutive_pin_lost)):
+                            ("max_consecutive_pin_lost", max_consecutive_pin_lost),
+                            ("max_town_attempts", max_town_attempts), ("turnin_favors", turnin_favors)):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        if type(max_unread_retries) is not int or max_unread_retries < 0:
+            raise ValueError("max_unread_retries must be a non-negative integer")
         for name, value, zero in (("max_wall_seconds", max_wall_seconds, False),
                                   ("no_whisper_wait_seconds", no_whisper_wait_seconds, True),
                                   ("unread_retry_seconds", unread_retry_seconds, False),
@@ -60,6 +68,10 @@ class WhisperLoop(FrameProcessor):
         if set(STAGE_UPDATER.values()) - updaters.keys() or set(STAGE_UPDATER) - factories.keys():
             raise ValueError("missing stage updater or child factory")
         self.updaters, self.factories, self.survival = updaters, factories, survival
+        self.planner = planner if planner is not None else RulePlanner()
+        self.planner_log_stream = planner_log_stream
+        self.max_town_attempts, self.max_unread_retries, self.turnin_favors = (
+            max_town_attempts, max_unread_retries, turnin_favors)
         self.close_payload = dict(close_payload)
         self.latency_frames, self.loop_margin_frames = latency_frames, loop_margin_frames
         self.max_cycles, self.max_wall_seconds = max_cycles, max_wall_seconds
@@ -92,6 +104,7 @@ class WhisperLoop(FrameProcessor):
         self._record: dict[str, Any] = {"stages": [], "whisper_title": None, "travel_title": None, "resumes": 0}
         self._started: float | None = None
         self._stage_started: float | None = None
+        self._stage_start_frame: int | None = None
         self._town_attempts = 0
         self._neutral_pending = False
         self._fresh_from = -1
@@ -100,6 +113,8 @@ class WhisperLoop(FrameProcessor):
         self._wait_world_fresh_from = -1
         self._close_pending = False
         self._stop_after_close = False
+        self._stop_reason_after_close: str | None = None
+        self._wait_next_stage = "FAVORS"
         self._last_frame_timestamp: float | None = None
         self._last_frame: StampedFrame | None = None
         self._town_close_fresh_from: int | None = None
@@ -133,6 +148,7 @@ class WhisperLoop(FrameProcessor):
         self.log_stream.flush()
         self.stage = target
         self._stage_started = frame.timestamp
+        self._stage_start_frame = frame.frame_id
         if target == "STOP":
             self.outcome = reason or outcome
             if not (source == "TOWN" and outcome == "max_cycles"):
@@ -147,12 +163,26 @@ class WhisperLoop(FrameProcessor):
         self.consecutive_failures += 1
         return self.consecutive_failures >= self.max_consecutive_failures
 
-    def _restart_pin_lost(self, frame: StampedFrame, outcome: str) -> None:
-        self.pin_lost_streak += 1
-        if self.pin_lost_streak >= self.max_consecutive_pin_lost:
-            self._transition(frame, "STOP", outcome, reason="pin_lost_repeated")
-        else:
-            self._transition(frame, "TOWN", outcome)
+    def _loop_facts(self) -> LoopFacts:
+        return LoopFacts(self.stage, self.cycles_completed, self.consecutive_failures, self.pin_lost_streak,
+                         self._town_attempts, self._unread_retries, self.favors, self._cycle_silenced,
+                         self._record["resumes"], self.max_cycles, self.max_consecutive_failures,
+                         self.max_consecutive_pin_lost, self.seed_walk_enabled, self.pin_lost_restart,
+                         self.no_whisper_wait_seconds, self.select_failure_wait_seconds, self.unread_retry_seconds,
+                         self.max_resumes_per_cycle, self.max_town_attempts, self.max_unread_retries,
+                         self.turnin_favors)
+
+    def _skill_result(self, frame: StampedFrame, outcome: str) -> SkillResult:
+        start = self._stage_start_frame if self._stage_start_frame is not None else frame.frame_id
+        started = self._stage_started if self._stage_started is not None else frame.timestamp
+        return to_skill_result(self.stage, self.child, outcome, start, frame.frame_id, frame.timestamp - started)
+
+    def _log_decision(self, result: SkillResult, decision: Decision) -> None:
+        if self.planner_log_stream is not None:
+            self.planner_log_stream.write(json.dumps({"event": "decision", "planner": "rule",
+                                                      "result": asdict(result), "decision": asdict(decision)},
+                                                     allow_nan=False) + "\n")
+            self.planner_log_stream.flush()
 
     def _wait_for_world(self, frame: StampedFrame) -> Action:
         self._world_wait_started = frame.timestamp
@@ -181,6 +211,7 @@ class WhisperLoop(FrameProcessor):
             return None
         if self._started is None:
             self._started = self._stage_started = frame.timestamp
+            self._stage_start_frame = frame.frame_id
         self._last_frame_timestamp = frame.timestamp
         self._last_frame = frame
         updater = "town" if self._waiting_since is not None else STAGE_UPDATER[self.stage]
@@ -221,9 +252,10 @@ class WhisperLoop(FrameProcessor):
                             self.clear_log_stream.flush()
                         tracker = self._world_resume_tracker
                         latest = self._cycle_completion.latest_tracker
-                        if (tracker is not None
-                                and latest is not None and latest.done < latest.total
-                                and self._record["resumes"] < self.max_resumes_per_cycle):
+                        incomplete = tracker is not None and latest is not None and latest.done < latest.total
+                        decision = self.planner.decide_world_return(self.stage, incomplete, self._loop_facts())
+                        self._log_decision(self._skill_result(frame, "left_world"), decision)
+                        if decision.resume_stage:
                             self._record["resumes"] += 1
                             self.log_stream.write(json.dumps({
                                 "event": "resume_after_world_return", "stage": self.stage,
@@ -232,10 +264,13 @@ class WhisperLoop(FrameProcessor):
                             self.log_stream.flush()
                             self.child = self.factories[self.stage]()
                             self._neutral_pending = True
-                        elif not self._cycle_silenced and self._failure():
-                            self._transition(frame, "STOP", "left_world", reason="max_consecutive_failures")
                         else:
-                            self._transition(frame, "TOWN", "world_return")
+                            if decision.count_failure:
+                                self._failure()
+                            if decision.next_stage == "STOP":
+                                self._transition(frame, "STOP", "left_world", reason=decision.stop_reason)
+                            else:
+                                self._transition(frame, decision.next_stage, "world_return")
                 else:
                     self._world_seen_since = None
             return None
@@ -263,7 +298,7 @@ class WhisperLoop(FrameProcessor):
             self._waiting_since = frame.timestamp
             self._wait_world_fresh_from = frame.frame_id + self.latency_frames + self.loop_margin_frames
             if self._stop_after_close:
-                self._transition(frame, "STOP", self.child.outcome, reason="max_consecutive_failures")
+                self._transition(frame, "STOP", self.child.outcome, reason=self._stop_reason_after_close)
             if state.screen_mode == "MAP":
                 return Action(frame.frame_id, frame.timestamp, dict(self.close_payload))
             if self.outcome is not None:
@@ -272,7 +307,7 @@ class WhisperLoop(FrameProcessor):
             if frame.timestamp - self._waiting_since >= self._wait_seconds:
                 self._waiting_since = None
                 self.survival.clear_expected_absence()
-                self._transition(frame, "FAVORS", self.child.outcome)
+                self._transition(frame, self._wait_next_stage, self.child.outcome)
             return None
         if self._neutral_pending:
             self._neutral_pending = False
@@ -306,88 +341,56 @@ class WhisperLoop(FrameProcessor):
                 event["seed_bearing"] = self.child.record.get("seed_bearing")
             self.log_stream.write(json.dumps(event, sort_keys=True, allow_nan=False) + "\n")
             self.log_stream.flush()
-        if outcome in ("character_dead", "left_world"):
-            if outcome == "left_world" and self.stage in ("TRAVEL", "CLEAR"):
-                return self._wait_for_world(frame)
-            self._transition(frame, "STOP", outcome)
-            return None
-        elif self.stage == "TOWN":
-            if outcome == "in_town":
-                self._town_attempts = 0
-                self._transition(frame, "FAVORS", outcome)
-            else:
+        if outcome == "left_world" and self.stage in ("TRAVEL", "CLEAR"):
+            return self._wait_for_world(frame)
+        result = self._skill_result(frame, outcome)
+        decision = self.planner.decide(result, self._loop_facts())
+        self._log_decision(result, decision)
+        if decision.count_failure:
+            self._failure()
+            if self.stage == "TOWN":
                 self._town_attempts += 1
-                self.failures += 1
-                self.consecutive_failures += 1
-                if self._town_attempts >= 2:
-                    self._transition(frame, "STOP", outcome, reason="town_unreachable")
-                elif self.consecutive_failures >= self.max_consecutive_failures:
-                    self._transition(frame, "STOP", outcome, reason="max_consecutive_failures")
-                else:
-                    self._transition(frame, "TOWN", outcome)
-        elif self.stage == "FAVORS" and outcome == "favors_read":
-            self.favors = self.child.favors
-            if self.favors is None:
-                raise RuntimeError("favors_read without a favors value")
-            self._transition(frame, "TURN_IN" if self.favors >= 10 else "SELECT", outcome)
-        elif self.stage == "TURN_IN":
-            if outcome == "turnin_done":
-                self.turnins += 1
-                self._transition(frame, "FAVORS", outcome)
-            else:
-                self.failures += 1
-                self.consecutive_failures += 1
-                self._transition(frame, "STOP", outcome, reason="turnin_failed")
-        elif self.stage == "SELECT" and outcome == "arrived_no_pin" and (
-                not self.seed_walk_enabled or self.pin_lost_restart):
-            self._restart_pin_lost(frame, outcome)
-        elif self.stage == "SELECT" and (outcome in ("ready_to_travel", "walk") or (
-                outcome == "arrived_no_pin" and self.child.record.get("seed_bearing") is not None)):
-            self._unread_retries = 0
-            self._cycle_silenced = False
-            self._cycle_completion.reset()
-            record = self.child.record
-            self._record["whisper_title"] = (record.get("whisper") or {}).get("title")
-            self._record["travel_title"] = (record.get("waypoint") or {}).get("travel_title")
-            if outcome == "arrived_no_pin":
-                self._transition(frame, "CLEAR", outcome, seed_bearing=tuple(record["seed_bearing"]))
-            else:
-                self._transition(frame, "TRAVEL", outcome)
-        elif self.stage == "SELECT":
-            self._wait_seconds = (self.no_whisper_wait_seconds if outcome == "no_whisper_found"
-                                  else self.select_failure_wait_seconds)
-            rejects = self.child.select.rejects
-            unread = outcome == "no_whisper_found" and bool(rejects) and (
-                all(item.get("reason") == "expiry_unread" for item in rejects)
-                or (not any(item.get("expiry_minutes") is not None for item in rejects)
-                    and not any(item.get("reason") in ("expiry_short", "title", "objective") for item in rejects)))
-            if unread and self._unread_retries < 3:
+        if decision.reset_town_attempts:
+            self._town_attempts = 0
+        if decision.count_turnin:
+            self.turnins += 1
+        if decision.count_pin_lost:
+            self.pin_lost_streak += 1
+        if decision.reset_pin_lost:
+            self.pin_lost_streak = 0
+        if self.stage == "FAVORS" and outcome == "favors_read":
+            self.favors = result.facts["favors"]
+        if decision.close_map_and_wait_seconds is not None:
+            self._wait_seconds = decision.close_map_and_wait_seconds
+            if decision.unread_retry:
                 self._unread_retries += 1
-                self._wait_seconds = self.unread_retry_seconds
                 self.log_stream.write(json.dumps({"event": "unread_retry", "attempt": self._unread_retries,
                                                   "wait_seconds": self._wait_seconds}) + "\n")
                 self.log_stream.flush()
             else:
                 self._unread_retries = 0
-            self._stop_after_close = False if outcome == "no_whisper_found" else self._failure()
+            self._stop_after_close = decision.next_stage == "STOP"
+            self._stop_reason_after_close = decision.stop_reason
+            self._wait_next_stage = decision.next_stage
             self._close_pending = True
-        elif self.stage == "TRAVEL" and outcome == "arrived":
-            self.pin_lost_streak = 0
-            self._transition(frame, "CLEAR", outcome)
-        elif self.stage == "TRAVEL" and outcome in ("guide_lost", "pin_not_reached"):
-            self._restart_pin_lost(frame, outcome)
-        elif self.stage in ("TRAVEL", "CLEAR") and outcome == "whisper_complete":
-            self.pin_lost_streak = 0
+        elif self.stage == "SELECT" and decision.next_stage in ("TRAVEL", "CLEAR"):
+            self._unread_retries = 0
+            self._cycle_silenced = False
+            self._cycle_completion.reset()
+            self._record["whisper_title"] = result.facts["whisper_title"]
+            self._record["travel_title"] = result.facts["travel_title"]
+            self._transition(frame, decision.next_stage, outcome, seed_bearing=decision.seed_bearing)
+        elif decision.cycle_complete:
             self.cycles_completed += 1
             self.consecutive_failures = 0
             self._cycle_silenced = False
             self._transition(frame, "TOWN", outcome)
             self.records.append(self._record)
             self._record = {"stages": [], "whisper_title": None, "travel_title": None, "resumes": 0}
-            if self.cycles_completed >= self.max_cycles:
-                self._transition(frame, "STOP", "max_cycles")
-        elif self._failure():
-            self._transition(frame, "STOP", outcome, reason="max_consecutive_failures")
+            if decision.next_stage == "STOP":
+                self._transition(frame, "STOP", "max_cycles", reason=decision.stop_reason)
         else:
-            self._transition(frame, "TOWN", outcome)
+            self._transition(frame, decision.next_stage, outcome, reason=decision.stop_reason)
+        if outcome in ("character_dead", "left_world"):
+            return None
         return action
