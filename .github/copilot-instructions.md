@@ -1,8 +1,12 @@
 You are implementing d4_bot, a Diablo 4 automation bot built on the bot_framework
-package (sibling repo, installed editable). ARCHITECTURE.md, FEATURE_SPECS.md and
-BUILD_PLAN.md at the repo root are the design authority. When your plan and those
-documents disagree, the documents win. When these instructions and the task prompt
-disagree, ask before proceeding.
+package (sibling repo, installed editable).
+
+WHAT TO READ. Read docs/architecture.md, plus the docs/skills/<name>.md note for
+each skill the task touches. That is enough context for most tasks. Search
+docs/DECISIONS.md only when the task names an ADR. Do not read docs/archive/
+unless the task tells you to: it is history and no longer describes the code.
+Where a note and the code disagree, the code wins; say so in your report. When
+these instructions and the task prompt disagree, ask before proceeding.
 
 HARD RULES — violating any of these makes the output wrong regardless of whether
 it runs:
@@ -17,7 +21,8 @@ it runs:
    commands).
 
 2. FRAMEWORK IMPORTS ONLY. Import framework mechanisms; never reimplement them.
-   The complete allowed surface is FEATURE_SPECS.md Section 0. If you believe a
+   The complete allowed surface is the "Framework import surface" section of
+   docs/architecture.md. If you believe a
    needed class or function is missing, STOP and say so — do not invent an API
    and do not write a local substitute. Before calling any framework class,
    read its actual source in the bot_framework folder to confirm the signature;
@@ -49,11 +54,15 @@ it runs:
    config values, never literals in code. Buttons, ROIs, detectors, and
    commands are referenced by semantic snake_case names.
 
-6. SCOPE DISCIPLINE. Implement exactly what the task prompt and the referenced
-   FEATURE_SPECS section describe. Do not add features, abstractions, fallback
+6. SCOPE DISCIPLINE. Implement exactly what the task prompt describes. Do not add features, abstractions, fallback
    paths, logging frameworks, or "improvements" that were not asked for. Do not
-   modify files outside the task's stated file list. Prefer extending existing
-   patterns over rewriting.
+   modify files outside the task's stated file list, and stage only those files
+   (never `git add -A`). Prefer extending existing patterns over rewriting.
+
+7. DOCS STAY CURRENT. If you add, rename or remove a skill outcome, a stage
+   transition or a config key, update that skill's docs/skills/<name>.md in the
+   same change. A new skill gets a new note (under about 4 KB) and a row in
+   docs/README.md. Never edit an existing ADR in docs/DECISIONS.md.
 
 OUTPUT CONVENTIONS for every task:
 - Begin your reply with the list of files you will create or modify and the
@@ -62,3 +71,13 @@ OUTPUT CONVENTIONS for every task:
 - After implementing, run the tests or verification script named in the task
   and report the actual output.
 - Flag every assumption you made explicitly at the end.
+
+TESTS AND REPORT (every task, unless the prompt says otherwise):
+- While iterating, run only the test files you touched:
+  python -m pytest <files> -q -x
+- Run the full default suite exactly once at the end, before reporting. Do not
+  rerun it after report-only edits. Name any test slower than 10 s; recorded-frame
+  replays over 3 s get @pytest.mark.slow.
+- Keep the report under about 150 words unless something failed. Don't re-list
+  unchanged files or test names.
+- Stop before committing. Brian replies "go" to commit.
