@@ -31,3 +31,4 @@ Operational docs stay at the repo root: `CHEATSHEET.md` (run commands) and `TROU
 | Clear | `processors/clear.py`, `pursue.py`, `whisper_completion.py` | `skills/clear.md` |
 | Combat | `processors/combat.py`, `combat/` | `skills/combat.md` |
 | Helltide farm | `processors/helltide_farm.py`, `helltide_panel.py` | `skills/helltide_farm.md` |
+| Minimap walls (offline) | `minimap_walls.py`, `scripts/diag_minimap_walls.py` | `skills/minimap_walls.md` |
