@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,37 @@ class DotColor:
     hue_range: tuple[int, int]
     saturation_min: int
     value_min: int
+
+
+@dataclass(frozen=True, slots=True)
+class RouterConfig:
+    scroll_every_frames: int
+    rekey_px: float
+    min_confidence: float
+    max_step_px: float
+    spot_distance_px: float
+    spot_spacing_px: float
+    spot_radius_px: float
+    spot_ttl_seconds: float
+    spot_max_distance_px: float
+    goal_candidates: int
+    goal_track_px: float
+    route_max_seconds: float
+    route_max_stalls: int
+    progress_reset_px: float
+    engage_radius_px: float
+    lost_scroll_reads: int
+
+    def __post_init__(self) -> None:
+        integers = ("scroll_every_frames", "goal_candidates", "route_max_stalls", "lost_scroll_reads")
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if field.name in integers:
+                if type(value) is not int or value < 1:
+                    raise ValueError(f"router {field.name} must be a positive integer")
+            elif (isinstance(value, bool) or not isinstance(value, (int, float))
+                  or not math.isfinite(value) or value <= 0):
+                raise ValueError(f"router {field.name} must be a finite positive number")
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,8 +68,11 @@ class MinimapWallsConfig:
     outline_dilate_px: int
     shift_mask_dilate_px: int
     shift_edge_max: int
+    router: RouterConfig
 
     def __post_init__(self) -> None:
+        if not isinstance(self.router, RouterConfig):
+            raise ValueError("router must be a RouterConfig")
         for name in ("blur_kernel", "open_kernel"):
             value = getattr(self, name)
             if type(value) is not int or value < 1 or value % 2 == 0:
@@ -83,8 +118,12 @@ def load_minimap_walls_config(config_dir: str | Path) -> MinimapWallsConfig:
         raise ValueError(f"minimap_walls missing keys: {sorted(required - values.keys())}")
     if not isinstance(values["dot_colors"], list):
         raise ValueError("dot_colors must be a list")
+    router = values["router"]
+    if not isinstance(router, dict) or set(router) != {field.name for field in fields(RouterConfig)}:
+        raise ValueError(f"router needs exactly these keys: {[field.name for field in fields(RouterConfig)]}")
     return MinimapWallsConfig(
         roi=load_rois(Path(config_dir) / "rois.yaml")["minimap"],
         dot_colors=tuple(_dot_color(item) for item in values["dot_colors"]),
-        **{name: values[name] for name in required if name != "dot_colors"},
+        router=RouterConfig(**router),
+        **{name: values[name] for name in required if name not in ("dot_colors", "router")},
     )

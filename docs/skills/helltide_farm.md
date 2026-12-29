@@ -4,6 +4,8 @@ Start in an active Helltide. The standalone runner pursues the nearest red or
 orange minimap enemy using episodic combat. With no target it keeps walking in
 the last pursuit direction; an active stall exclusion sends it away from the
 excluded bearing. The usual stuck recovery remains active.
+With `routing_enabled`, a stall first tries a way around
+([minimap walls](minimap_walls.md)).
 
 The opt-in panel reader checks the flame and heart icons and reads only the
 flame's cinder count. It commits two consecutive cinder reads only when the

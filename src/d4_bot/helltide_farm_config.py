@@ -33,6 +33,7 @@ class HelltideFarmConfig:
     stall_exclusion_seconds: float
     stall_exclusion_degrees: float
     max_wall_exclusions: int
+    routing_enabled: bool
     navigation_overrides: dict[str, Any]
     travel: TravelConfig
 
@@ -52,6 +53,8 @@ class HelltideFarmConfig:
                 raise ValueError(f"{name} must be a finite positive number")
         if self.stall_exclusion_degrees > 180:
             raise ValueError("stall_exclusion_degrees must be at most 180")
+        if type(self.routing_enabled) is not bool:
+            raise ValueError("routing_enabled must be a boolean")
         if not isinstance(self.navigation_overrides, dict) or set(self.navigation_overrides) - {
                 "recovery_reapproach_offsets_degrees", "stuck_window_seconds"}:
             raise ValueError("invalid navigation_overrides")

@@ -20,6 +20,7 @@ helltide_farm:
   stall_exclusion_seconds: 20 # PLACEHOLDER
   stall_exclusion_degrees: 45 # PLACEHOLDER
   max_wall_exclusions: 8
+  routing_enabled: true # after a stall, route around walls read from the minimap
   navigation_overrides:
     recovery_reapproach_offsets_degrees: [60, -60, 120, -120]
     stuck_window_seconds: 1.5

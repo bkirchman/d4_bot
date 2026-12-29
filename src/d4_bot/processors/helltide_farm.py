@@ -11,12 +11,13 @@ from framework.interfaces import Action, FrameProcessor, StampedFrame
 from d4_bot.helltide_farm_config import HelltideFarmConfig
 from d4_bot.processors.whisper_loop import NEUTRAL
 from d4_bot.state import GameState, GameStateUpdater
+from d4_bot.wall_router import WallRouter
 
 
 class HelltideFarmProcessor(FrameProcessor):
     def __init__(self, updaters: Mapping[str, GameStateUpdater], factories: Mapping[str, Callable[[], Any]],
                  commands: CommandRegistry, config: HelltideFarmConfig, latency_frames: int,
-                 loop_margin_frames: int, log_stream: TextIO) -> None:
+                 loop_margin_frames: int, log_stream: TextIO, router: WallRouter | None = None) -> None:
         if set(("field", "town")) - updaters.keys() or set(("field", "town")) - factories.keys():
             raise ValueError("field and town updaters and factories are required")
         if any(type(n) is not int or n < 0 for n in (latency_frames, loop_margin_frames)):
@@ -24,6 +25,7 @@ class HelltideFarmProcessor(FrameProcessor):
         self.updaters, self.factories, self.commands, self.config = updaters, factories, commands, config
         self.latency_frames, self.loop_margin_frames, self.log_stream = latency_frames, loop_margin_frames, log_stream
         self.state = "FARM"
+        self.router = router
         self.child = factories["field"]()
         self.outcome: str | None = None
         self.reason: str | None = None
@@ -90,6 +92,10 @@ class HelltideFarmProcessor(FrameProcessor):
         self._neutral_pending = True
         self._seen_stuck = 0
 
+    def _forget_walls(self, reason: str) -> None:
+        if self.router is not None:
+            self.router.clear(reason)
+
     def _finish(self, frame: StampedFrame, outcome: str, reason: str | None = None) -> None:
         self.outcome, self.reason, self.state = outcome, reason or outcome, "DONE"
         self._log(frame, "stop", **self.record)
@@ -125,6 +131,7 @@ class HelltideFarmProcessor(FrameProcessor):
         self.deaths += 1
         self.death_records.append({"before": self.cinders_end, "after": None})
         self._log(frame, "death", deaths=self.deaths, cinders=self.cinders_end)
+        self._forget_walls("death")
         self._death_active = True
         self._death_started = frame.timestamp
         self._revive_attempts = 0
@@ -209,6 +216,8 @@ class HelltideFarmProcessor(FrameProcessor):
         self._last_timestamp = frame.timestamp
         updater = "town" if self.state == "TO_TOWN" and self._town_casting else "field"
         state = self.updaters[updater].update(frame)
+        if self.router is not None:
+            self.router.observe(frame, state.screen_mode == "IN_WORLD")
         screen_fresh = state.screen_mode_frame_id is not None and state.screen_mode_frame_id >= self._fresh_from
         if screen_fresh and state.screen_mode == "DEATH" and not self._death_active:
             self._death(frame)
@@ -299,6 +308,7 @@ class HelltideFarmProcessor(FrameProcessor):
                     or frame.timestamp - self._town_clearing_since >= self.config.town_clear_seconds):
                 self._town_casting = True
                 self._town_attempts += 1
+                self._forget_walls("town")
                 self._replace("town")
                 return None
         if not self._town_casting:
@@ -324,6 +334,7 @@ class HelltideFarmProcessor(FrameProcessor):
                 self._log(frame, "stuck", count=stuck_count)
             outcome = self.child.terminal_status
             if outcome == "left_world":
+                self._forget_walls("left_world")
                 self._world_wait(frame, False)
             elif outcome == "character_dead":
                 if not self._death_active:

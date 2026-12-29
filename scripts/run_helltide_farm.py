@@ -27,6 +27,7 @@ from d4_bot.enemy import load_enemy_config
 from d4_bot.health import load_health_config
 from d4_bot.helltide_farm_config import load_helltide_farm_config
 from d4_bot.map_pan_config import load_map_pan_config
+from d4_bot.minimap_walls_config import load_minimap_walls_config
 from d4_bot.navigation_config import load_navigation_config, _validate_required_navigation_keys
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.helltide_farm import HelltideFarmProcessor
@@ -37,6 +38,7 @@ from d4_bot.processors.whisper_loop import NEUTRAL
 from d4_bot.state import GameStateUpdater, diff
 from d4_bot.survival import SurvivalReflex, load_survival_config
 from d4_bot.town_config import load_town_config
+from d4_bot.wall_router import WallRouter
 from run_map_pan import Dependencies as MapDependencies
 from run_travel import Dependencies, DryRunOutput, DEFAULT_START_DELAY_SECONDS, _close_device, _countdown, _non_negative_seconds
 
@@ -129,12 +131,14 @@ def main(argv: Sequence[str] | None = None, *, deps: FarmDependencies | None = N
         def survival():
             return SurvivalReflex(commands, loadout.potion.command if loadout.potion else None,
                                   health.potion_cooldown_s, survival_config.left_world_seconds)
+        router = (WallRouter(load_minimap_walls_config(config_dir), config.pursue_stop_radius_px,
+                             ("red", "orange"), log) if config.routing_enabled else None)
         def field():
             pursue = PursueMode(commands, capture.latency_frames, navigation, config.pursue_stop_radius_px,
                                 stall_exclusion_seconds=config.stall_exclusion_seconds,
                                 stall_exclusion_degrees=config.stall_exclusion_degrees,
                                 max_wall_exclusions=config.max_wall_exclusions, log_stream=log,
-                                target_bands=("red", "orange"), keep_walking=True)
+                                target_bands=("red", "orange"), keep_walking=True, router=router)
             fighter = CombatProcessor(updater=None, state_differ=diff, commands=commands, loadout=loadout,
                                       config=combat, latency_frames=capture.latency_frames,
                                       potion_cooldown_seconds=health.potion_cooldown_s, run_opener=True,
@@ -144,7 +148,7 @@ def main(argv: Sequence[str] | None = None, *, deps: FarmDependencies | None = N
         def make_town():
             return TeleportToTownSkill(commands, town, survival(), capture.latency_frames)
         processor = HelltideFarmProcessor(updaters, {"field": field, "town": make_town}, commands, config,
-                                           capture.latency_frames, pan.loop_margin_frames, log)
+                                           capture.latency_frames, pan.loop_margin_frames, log, router=router)
         loop = BotLoop(capture, output, processor, FrameHistory(config.travel.history_capacity), clock=deps.time)
         recorder = FrameRecorder(directory) if args.record else None
         if recorder is not None:

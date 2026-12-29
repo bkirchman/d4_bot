@@ -18,6 +18,23 @@ minimap_walls:
   outline_dilate_px: 2 # outlines this much wider count as floor
   shift_mask_dilate_px: 4 # PLACEHOLDER
   shift_edge_max: 80 # PLACEHOLDER: caps icon-strength edges so terrain edges decide the match
+  router: # live routing after a stall (WallRouter)
+    scroll_every_frames: 6
+    rekey_px: 20 # scroll is measured against one keyframe until it is this far off
+    min_confidence: 0.3 # PLACEHOLDER: lower forgets the spots; 1-5th percentile while tracking 0.11-0.68
+    max_step_px: 12 # PLACEHOLDER: 99th percentile between samples 7.6, 99.5th 13.5
+    spot_distance_px: 6 # PLACEHOLDER
+    spot_spacing_px: 5 # PLACEHOLDER
+    spot_radius_px: 3 # PLACEHOLDER
+    spot_ttl_seconds: 120 # PLACEHOLDER
+    spot_max_distance_px: 150 # PLACEHOLDER
+    goal_candidates: 5
+    goal_track_px: 15 # PLACEHOLDER
+    route_max_seconds: 20 # PLACEHOLDER
+    route_max_stalls: 4 # PLACEHOLDER
+    progress_reset_px: 25 # PLACEHOLDER
+    engage_radius_px: 40 # PLACEHOLDER: same as radius_px in detectors/minimap_enemy_dots.yaml
+    lost_scroll_reads: 3 # PLACEHOLDER: bad scroll readings in a row that forget the spots
   diag: # offline scoring only
     sample_every_frames: 64
     walk_start_every_frames: 128

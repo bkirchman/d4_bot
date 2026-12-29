@@ -1,0 +1,288 @@
+"""Routes around walls after a stall. Owns the learned spots and the active route; sends no input."""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Callable, TextIO
+
+import numpy as np
+
+from framework.interfaces import StampedFrame
+
+from d4_bot.detectors.minimap_enemy_dots import DotBlob
+from d4_bot.minimap_walls import (Offset, Route, WallMap, find_route, minimap_shift, read_walls,
+                                  straight_line_clear)
+from d4_bot.minimap_walls_config import MinimapWallsConfig
+from d4_bot.state import GameState
+from d4_bot.steering import SteeringVector
+
+
+class WallRouter:
+    """Positions are minimap px from the player, as of the last tracked frame."""
+
+    def __init__(
+        self, config: MinimapWallsConfig, stop_radius_px: int, target_bands: tuple[str, ...],
+        log_stream: TextIO | None = None,
+    ) -> None:
+        self.config = config
+        self.settings = config.router
+        self.stop_radius_px = stop_radius_px
+        self.target_bands = target_bands
+        self.log_stream = log_stream
+        self._spots: list[list[float]] = []  # dx, dy, radius, added
+        self._goal: Offset | None = None
+        self._route_started = 0.0
+        self._route_stalls = 0
+        self._stalled_at: list[float] | None = None
+        self._latest: StampedFrame | None = None
+        self._key: np.ndarray | None = None
+        self._applied = (0.0, 0.0)
+        self._tracked_frame_id = -1
+        self._bad_reads = 0
+        self._walls: WallMap | None = None
+        self._walls_frame_id = -1
+
+    @property
+    def active(self) -> bool:
+        return self._goal is not None
+
+    @property
+    def goal(self) -> Offset | None:
+        return self._goal
+
+    @property
+    def spots(self) -> tuple[tuple[float, float, float], ...]:
+        return tuple((dx, dy, radius) for dx, dy, radius, _ in self._spots)
+
+    def observe(self, frame: StampedFrame, in_world: bool) -> None:
+        if not in_world:
+            self.clear("not_in_world")
+            return
+        self._latest = frame
+        self._expire(frame.timestamp)
+        if frame.frame_id - self._tracked_frame_id >= self.settings.scroll_every_frames:
+            self._track(frame)
+
+    def add_spot(self, direction: tuple[float, float]) -> None:
+        """A short piece of wall across the direction that was pushed, just ahead of the player."""
+        length = math.hypot(*direction)
+        if length == 0 or self._latest is None:
+            return
+        frame = self._latest
+        self._track(frame)
+        x, y = direction[0] / length, direction[1] / length
+        ahead = self.settings.spot_distance_px
+        for side in (-1, 0, 1):
+            offset = side * self.settings.spot_spacing_px
+            self._spots.append([x * ahead - y * offset, y * ahead + x * offset,
+                                self.settings.spot_radius_px, frame.timestamp])
+        self._stalled_at = [0.0, 0.0]
+        self._start_tracking(frame)
+        self._log("wall_spot", frame, direction=[round(x, 3), round(y, 3)], spots=len(self._spots))
+
+    def progressed(self) -> bool:
+        """True once when the player has moved far enough from the last stall."""
+        if self._stalled_at is None or math.hypot(*self._stalled_at) < self.settings.progress_reset_px:
+            return False
+        self._stalled_at = None
+        return True
+
+    def start(
+        self, frame: StampedFrame, state: GameState, timestamp: float, goal: Offset | None = None,
+        skip: Callable[[Offset], bool] | None = None,
+    ) -> bool:
+        """Route to the target dot (or the given goal) with the shortest route."""
+        self._latest = frame
+        self._track(frame)
+        if goal is None:
+            candidates = [(dot.dx, dot.dy) for dot in self.target_dots(frame, state)
+                          if skip is None or not skip((dot.dx, dot.dy))][:self.settings.goal_candidates]
+        else:
+            candidates = [goal]
+        walls = self._read(frame)
+        routes = [(route.length, target, route) for target in candidates
+                  if (route := find_route(walls, target, self.config, self.spots)) is not None]
+        if not routes:
+            return False
+        length, target, _ = min(routes, key=lambda item: item[:2])
+        if not self.active:
+            self._route_stalls = 0
+        self._route_started = timestamp
+        self._goal = target
+        self._start_tracking(frame)
+        self._log("route_start", frame, goal=[round(value, 1) for value in target],
+                  straight=round(math.hypot(*target), 1), length=round(length, 1), readable=walls.readable,
+                  clarity=round(walls.clarity, 3), spots=len(self._spots))
+        return True
+
+    def steering(self, frame: StampedFrame, state: GameState, timestamp: float) -> SteeringVector | None:
+        """Direction to the look-ahead waypoint, or None after ending the route."""
+        if self._goal is None:
+            return None
+        self._latest = frame
+        if timestamp - self._route_started >= self.settings.route_max_seconds:
+            self.end_route("timeout", timestamp)
+            return None
+        self._track(frame)
+        route = self._plan(frame, state, timestamp)
+        if route is None:
+            return None
+        x, y = route.waypoint
+        length = math.hypot(x, y)
+        if length == 0:
+            self.end_route("no_route", timestamp)
+            return None
+        return SteeringVector(x / length, y / length)
+
+    def stalled(self, frame: StampedFrame, state: GameState, timestamp: float) -> str | None:
+        """Replan after a stall on a route. Returns why the route ended, if it did."""
+        if self._goal is None:
+            return None
+        self._latest = frame
+        self._route_stalls += 1
+        if self._route_stalls >= self.settings.route_max_stalls:
+            self.end_route("max_stalls", timestamp)
+            return "max_stalls"
+        self._track(frame)
+        if self._goal is None:
+            return "lost_scroll"
+        return None if self._plan(frame, state, timestamp) is not None else "no_route"
+
+    def target_dots(self, frame: StampedFrame, state: GameState) -> list[DotBlob]:
+        """Target dots still to be reached, nearest first."""
+        dots = state.minimap_enemy_dots
+        if dots is None:
+            return []
+        self._latest = frame
+        self._track(frame)
+        return sorted((dot for dot in dots.dots if dot.band in self.target_bands
+                       and not self._reached(frame, (dot.dx, dot.dy))),
+                      key=lambda dot: math.hypot(dot.dx, dot.dy))
+
+    def _reached(self, frame: StampedFrame, offset: Offset) -> bool:
+        """Inside the stop radius with nothing in between."""
+        return (math.hypot(*offset) <= self.stop_radius_px
+                and straight_line_clear(self._read(frame), offset, self.config, self.spots))
+
+    def spot_blocks(self, offset: Offset) -> bool:
+        """Whether the straight line to offset crosses a learned spot."""
+        margin = self.config.wall_margin_px
+        length_squared = offset[0] ** 2 + offset[1] ** 2
+        for dx, dy, radius, _ in self._spots:
+            along = 0.0 if not length_squared else max(0.0, min(1.0, (dx * offset[0] + dy * offset[1]) / length_squared))
+            if math.hypot(dx - along * offset[0], dy - along * offset[1]) <= radius + margin:
+                return True
+        return False
+
+    def blocked(self, frame: StampedFrame, offset: Offset) -> bool:
+        """Whether walls or spots block the straight line to offset."""
+        self._latest = frame
+        self._track(frame)
+        return not straight_line_clear(self._read(frame), offset, self.config, self.spots)
+
+    def engagement_allowed(self, state: GameState) -> bool:
+        """Whether a dot in reach is on this side of the walls last seen."""
+        dots = state.minimap_enemy_dots
+        if dots is None or self._walls is None:
+            return True
+        return any(
+            math.hypot(dot.dx, dot.dy) <= self.settings.engage_radius_px
+            and straight_line_clear(self._walls, (dot.dx, dot.dy), self.config, self.spots)
+            for dot in dots.dots
+        )
+
+    def end_route(self, reason: str, timestamp: float | None = None) -> None:
+        if self._goal is None:
+            return
+        self._goal = None
+        if self._latest is not None:
+            now = self._latest.timestamp if timestamp is None else timestamp
+            self._log("route_end", self._latest, reason=reason, seconds=round(now - self._route_started, 2))
+
+    def clear(self, reason: str) -> None:
+        """Forget the route and the spots."""
+        self.end_route(reason)
+        self._spots.clear()
+        self._stalled_at = None
+        self._latest = None
+        self._key = None
+        self._walls = None
+        self._walls_frame_id = -1
+        self._tracked_frame_id = -1
+        self._bad_reads = 0
+
+    def _plan(self, frame: StampedFrame, state: GameState, timestamp: float) -> Route | None:
+        assert self._goal is not None
+        near = [(math.dist((dot.dx, dot.dy), self._goal), dot.dx, dot.dy)
+                for dot in (state.minimap_enemy_dots.dots if state.minimap_enemy_dots else ())
+                if dot.band in self.target_bands]
+        distance, x, y = min(near, default=(math.inf, 0.0, 0.0))
+        if distance > self.settings.goal_track_px:
+            self.end_route("dot_gone", timestamp)
+            return None
+        self._goal = (x, y)
+        if self._reached(frame, self._goal):
+            self.end_route("reached", timestamp)
+            return None
+        route = find_route(self._read(frame), self._goal, self.config, self.spots)
+        if route is None:
+            self.end_route("no_route", timestamp)
+        return route
+
+    def _read(self, frame: StampedFrame) -> WallMap:
+        if self._walls is None or frame.frame_id != self._walls_frame_id:
+            walls = read_walls(frame.frame, self.config)
+            if not walls.readable:
+                walls = WallMap(np.zeros_like(walls.wall), walls.clarity, False, walls.origin)
+            self._walls, self._walls_frame_id = walls, frame.frame_id
+        return self._walls
+
+    def _start_tracking(self, frame: StampedFrame) -> None:
+        if self._key is None:
+            self._key = frame.frame.copy()
+            self._applied = (0.0, 0.0)
+            self._tracked_frame_id = frame.frame_id
+
+    def _track(self, frame: StampedFrame) -> None:
+        """Move the spots and the goal with the map."""
+        if not (self._spots or self.active):
+            self._key = None
+            self._bad_reads = 0
+            return
+        if self._key is None or frame.frame_id == self._tracked_frame_id:
+            return
+        dx, dy, confidence = minimap_shift(self._key, frame.frame, self.config)
+        step = (dx - self._applied[0], dy - self._applied[1])
+        if confidence < self.settings.min_confidence or math.hypot(*step) > self.settings.max_step_px:
+            self._bad_reads += 1
+            self._tracked_frame_id = frame.frame_id
+            if self._bad_reads >= self.settings.lost_scroll_reads:
+                self.clear("lost_scroll")
+                self._latest = frame
+            return
+        self._bad_reads = 0
+        self._tracked_frame_id = frame.frame_id
+        for spot in self._spots:
+            spot[0] += step[0]
+            spot[1] += step[1]
+        if self._goal is not None:
+            self._goal = (self._goal[0] + step[0], self._goal[1] + step[1])
+        if self._stalled_at is not None:
+            self._stalled_at = [self._stalled_at[0] + step[0], self._stalled_at[1] + step[1]]
+        self._applied = (dx, dy)
+        if math.hypot(dx, dy) > self.settings.rekey_px:
+            self._key, self._applied = frame.frame.copy(), (0.0, 0.0)
+
+    def _expire(self, timestamp: float) -> None:
+        if not self._spots:
+            return
+        self._spots = [spot for spot in self._spots
+                       if timestamp - spot[3] < self.settings.spot_ttl_seconds
+                       and math.hypot(spot[0], spot[1]) <= self.settings.spot_max_distance_px]
+
+    def _log(self, event: str, frame: StampedFrame, **values: Any) -> None:
+        if self.log_stream is not None:
+            self.log_stream.write(json.dumps({"event": event, "frame_id": frame.frame_id,
+                                              "timestamp": frame.timestamp, **values}, allow_nan=False) + "\n")
+            self.log_stream.flush()

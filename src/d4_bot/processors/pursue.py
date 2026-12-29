@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import json
-from typing import Any, Mapping, TextIO
+from typing import Any, Callable, Mapping, TextIO
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
@@ -11,6 +11,7 @@ from d4_bot.detectors.minimap_enemy_dots import ClusterBearing
 from d4_bot.recovery import StuckMonitor
 from d4_bot.state import GameState
 from d4_bot.steering import SteeringDriver, SteeringVector, validate_steering_config
+from d4_bot.wall_router import WallRouter
 
 
 class PursueMode:
@@ -21,6 +22,7 @@ class PursueMode:
         max_wall_exclusions: int | None = None,
         log_stream: TextIO | None = None,
         target_bands: tuple[str, ...] = ("red",), keep_walking: bool = False,
+        router: WallRouter | None = None,
     ) -> None:
         if latency_frames < 0:
             raise ValueError("latency_frames must be non-negative")
@@ -73,6 +75,10 @@ class PursueMode:
         self.pursuing = False
         self.last_bearing: tuple[float, float, float] | None = None
         self._seed: SteeringVector | None = None
+        self.router = router
+        self._pending_stall: tuple[tuple[float, float], float] | None = None
+        if router is not None:
+            router.end_route("restart")  # spots outlive a rebuilt child; its route does not
 
     def set_seed(self, bearing: tuple[float, float] | None) -> None:
         """Walk this map-px bearing (north-up, y down, as minimap offsets) while no red target exists."""
@@ -105,6 +111,12 @@ class PursueMode:
         return self._pursuit_exclusions
 
     def note_stall(self, bearing: tuple[float, float] | None, timestamp: float) -> None:
+        if self.router is not None and bearing is not None and bearing != (0, 0):
+            self._pending_stall = (bearing, timestamp)  # the next step has a current frame to look for walls
+        else:
+            self._exclude(bearing, timestamp)
+
+    def _exclude(self, bearing: tuple[float, float] | None, timestamp: float) -> None:
         self._excluded_bearing = None
         self._exclusion_until = None
         if bearing is None or bearing == (0, 0):
@@ -141,11 +153,7 @@ class PursueMode:
             distance = math.hypot(dot.dx, dot.dy)
             if dot.band not in self.target_bands or distance == 0 or distance > dots.bearing_radius_px:
                 continue
-            angle = math.atan2(dot.dy, dot.dx)
-            difference = abs(math.degrees(math.atan2(
-                math.sin(angle - self._excluded_bearing), math.cos(angle - self._excluded_bearing)
-            )))
-            if difference > self._stall_exclusion_degrees:
+            if _degrees_between((dot.dx, dot.dy), self._excluded_bearing) > self._stall_exclusion_degrees:
                 candidates.append((distance, dot))
         if not candidates:
             return None
@@ -156,6 +164,8 @@ class PursueMode:
         return self._target(state, timestamp) is not None
 
     def allows_engagement(self, state: GameState, timestamp: float) -> bool:
+        if self.router is not None and self.router.active:
+            return state.enemy_present or state.health_status == "LOW" or self.router.engagement_allowed(state)
         dots = state.minimap_enemy_dots
         if not self._exclusion_active(timestamp) or state.enemy_present or state.health_status == "LOW" or dots is None:
             return True
@@ -172,6 +182,57 @@ class PursueMode:
             self._suspended = False
             self._driver.reset_transient()
             self.pursuing = False
+            if self.router is not None:
+                self.router.end_route("fight")
+
+    def _resolve_stalled_fight(self, frame: StampedFrame, state: GameState) -> None:
+        """Route to the dot behind the wall that stalled the fight, else exclude its bearing."""
+        assert self.router is not None and self._pending_stall is not None
+        (bearing, timestamp), self._pending_stall = self._pending_stall, None
+        if self._stall_exclusion_degrees is not None:
+            angle = math.atan2(bearing[1], bearing[0])
+            dot = next((dot for dot in self.router.target_dots(frame, state)
+                        if _degrees_between((dot.dx, dot.dy), angle) <= self._stall_exclusion_degrees), None)
+            if (dot is not None and self.router.blocked(frame, (dot.dx, dot.dy))
+                    and self.router.start(frame, state, frame.timestamp, goal=(dot.dx, dot.dy))):
+                self._excluded_bearing = None
+                self._exclusion_until = None
+                return
+        self._exclude(bearing, timestamp)
+
+    def _excluded(self, timestamp: float) -> Callable[[tuple[float, float]], bool] | None:
+        if not self._exclusion_active(timestamp):
+            return None
+        angle, degrees = self._excluded_bearing, self._stall_exclusion_degrees
+        assert angle is not None and degrees is not None
+        return lambda offset: _degrees_between(offset, angle) <= degrees
+
+    def _reroute(self, frame: StampedFrame, state: GameState, *, terminal: bool) -> bool:
+        """Learn a wall where the push stalled and route around it; False leaves recovery as it is."""
+        router, pushed = self.router, self._driver.previous_burst_direction
+        if router is None or pushed is None:
+            return False
+        router.add_spot((pushed.x, pushed.y))
+        if router.active:
+            goal = router.goal
+            ended = router.stalled(frame, state, frame.timestamp)
+            if ended == "max_stalls":
+                assert goal is not None
+                self._exclude(goal, frame.timestamp)
+                self.pursuing = False
+                self._driver.reset_transient()
+                self._stuck_monitor.reset()
+                return True
+            if ended is not None:
+                return False
+        elif not router.start(frame, state, frame.timestamp, skip=self._excluded(frame.timestamp)):
+            return False
+        self._driver.active_recovery = None
+        if terminal:
+            self._stuck_monitor.reset()
+        else:
+            self._stuck_monitor.reset_window()
+        return True
 
     def step(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
         if self._suspended:
@@ -179,17 +240,23 @@ class PursueMode:
         if self.is_terminal:
             return None
         self.ticks += 1
+        if self.router is not None:
+            if self.router.progressed():
+                self._stuck_monitor.reset()
+            if self._pending_stall is not None:
+                self._resolve_stalled_fight(frame, state)
+        routing = self.router is not None and self.router.active
         cluster = self._target(state, frame.timestamp)
-        if self.keep_walking and cluster is not None and cluster.distance <= self._stop_radius:
+        if not routing and self.keep_walking and cluster is not None and cluster.distance <= self._stop_radius:
             self.pursuing = False
             self.walking_no_target = False
             self._driver.reset_transient()
             return None
         seeding = self._seed is not None and cluster is None
-        walking = (self.keep_walking and cluster is None and not seeding
+        walking = (self.keep_walking and cluster is None and not seeding and not routing
                    and (self.last_bearing is not None or self._exclusion_active(frame.timestamp)))
         self.walking_no_target = walking
-        self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding or walking
+        self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding or walking or routing
         if self.pursuing:
             self.pursuing_ticks += 1
         steering = self._seed if seeding else None
@@ -208,7 +275,7 @@ class PursueMode:
                 stale_after is None or state.enemy_nearby_frame_id > stale_after
             ):
                 steering = SteeringVector(cluster.dx / cluster.distance, cluster.dy / cluster.distance)
-        if self._exclusion_active(frame.timestamp) and cluster is None and not walking:
+        if self._exclusion_active(frame.timestamp) and cluster is None and not walking and not routing:
             self._driver.reset_transient()
             self._stuck_monitor.reset_window()
             return None
@@ -229,16 +296,20 @@ class PursueMode:
                           bearing=(cluster.dx, cluster.dy) if cluster is not None else None,
                           rung=active.directive.rung if active else None, offset=offset,
                           wall_exclusions=self.wall_exclusions)
+                if self._reroute(frame, state, terminal=False):
+                    return None
             if terminal is not None:
                 bearing = ((cluster.dx, cluster.dy) if cluster is not None else
                            self.last_bearing[:2] if self.last_bearing is not None else None)
                 self._log("stuck_event", frame_id=frame.frame_id,
                           bearing=bearing,
                           rung=4, offset=None, wall_exclusions=self.wall_exclusions)
+                if terminal == "stuck_unrecoverable" and self._reroute(frame, state, terminal=True):
+                    return None
                 if (terminal == "stuck_unrecoverable" and self.max_wall_exclusions is not None
                         and self.wall_exclusions < self.max_wall_exclusions and bearing is not None):
                     self.wall_exclusions += 1
-                    self.note_stall(bearing, frame.timestamp)
+                    self._exclude(bearing, frame.timestamp)
                     self._stuck_monitor.reset()
                     self._driver.reset_transient()
                     self.pursuing = False
@@ -249,12 +320,34 @@ class PursueMode:
         if not self.pursuing:
             self._stuck_monitor.reset_window()
             return None
-        action = self._driver.emit_on_cadence(frame, services, lambda: (steering, False, 0, False))
+        routed: SteeringVector | None = None
+
+        def resolve():
+            nonlocal routed
+            router = self.router
+            if router is None or seeding:
+                return steering, False, 0, False
+            stale_after = self._driver.direction_stale_after_frame_id()
+            if stale_after is not None and frame.frame_id <= stale_after:
+                return None if router.active else steering, False, 0, False
+            if (not router.active and cluster is not None and router.spot_blocks((cluster.dx, cluster.dy))):
+                router.start(frame, state, frame.timestamp, skip=self._excluded(frame.timestamp))
+            routed = router.steering(frame, state, frame.timestamp)
+            return routed or steering, False, 0, False
+
+        action = self._driver.emit_on_cadence(frame, services, resolve)
         if action is not None:
-            if cluster is not None:
+            if routed is not None:
+                self.last_bearing = (routed.x, routed.y, 1.0)
+            elif cluster is not None:
                 self.last_bearing = (cluster.dx, cluster.dy, cluster.distance)
             elif not walking or self._exclusion_active(frame.timestamp):
                 assert steering is not None
                 self.last_bearing = (steering.x, steering.y, 1.0)
             self.bursts_sent += 1
         return action
+
+
+def _degrees_between(offset: tuple[float, float], angle: float) -> float:
+    difference = math.atan2(offset[1], offset[0]) - angle
+    return abs(math.degrees(math.atan2(math.sin(difference), math.cos(difference))))

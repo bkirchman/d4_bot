@@ -116,9 +116,12 @@ def _clear(blocked: np.ndarray, start: Offset, end: Offset) -> bool:
     return not blocked[ys, xs].any()
 
 
-def straight_line_clear(wall_map: WallMap, goal_offset: Offset, config: MinimapWallsConfig) -> bool:
+def straight_line_clear(
+    wall_map: WallMap, goal_offset: Offset, config: MinimapWallsConfig,
+    extra_blocked: Iterable[tuple[float, float, float]] = (),
+) -> bool:
     ox, oy = wall_map.origin
-    return _clear(planning_mask(wall_map, config), (ox, oy), (ox + goal_offset[0], oy + goal_offset[1]))
+    return _clear(planning_mask(wall_map, config, extra_blocked), (ox, oy), (ox + goal_offset[0], oy + goal_offset[1]))
 
 
 def _astar(free: np.ndarray, start: tuple[int, int], goal: tuple[int, int]) -> list[tuple[int, int]]:
