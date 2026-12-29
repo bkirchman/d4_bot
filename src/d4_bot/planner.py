@@ -47,13 +47,27 @@ class Decision:
     resume_stage: bool = False
 
 
+@dataclass(frozen=True)
+class WhisperChoice:
+    index: int | None
+    reason: str
+
+
 class Planner(Protocol):
     def decide(self, result: SkillResult, facts: LoopFacts) -> Decision: ...
 
     def decide_world_return(self, stage: str, tracker_incomplete: bool, facts: LoopFacts) -> Decision: ...
 
+    def choose_whisper(self, survey: SkillResult) -> WhisperChoice | None: ...
+
 
 class RulePlanner:
+    def choose_whisper(self, survey: SkillResult) -> WhisperChoice:
+        for index, candidate in enumerate(survey.facts["candidates"]):
+            if candidate.get("accepted") is True:
+                return WhisperChoice(index, "first_accepted")
+        return WhisperChoice(None, "none_accepted")
+
     def decide(self, result: SkillResult, facts: LoopFacts) -> Decision:
         stage, outcome = facts.stage, result.outcome
         if outcome in ("character_dead", "left_world"):

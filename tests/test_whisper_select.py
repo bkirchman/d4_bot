@@ -604,3 +604,125 @@ def test_real_pan_child_simulation(config):
     assert sim.run() == "accepted_dry"
     assert skill.record["expiry_minutes"] == 12
     assert all(not any(key.startswith("button_") for key in action.payload) for _, action in sim.actions)
+
+
+def test_survey_ranking_shift_and_evidence_once(sim, config, tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    skill = WhisperSelectSkill(sim.commands, config, sim.config, sim.survival, sim.lag,
+                               allow_select=True, survey_stop_after_accepts=2, evidence_dir=tmp_path)
+    first, second = icon("whisper_fight", 100, 200), icon("whisper_fight", 400, 200)
+    icons = (first, second, icon("waypoint", 390, 200))
+    skill._selection_frame = StampedFrame(7, 0, np.zeros((1080, 1920, 3), dtype=np.uint8))
+    skill._selection_state = GameState(7, 0, False, 7, map_icons=MapIconsResult(icons, 7), map_icons_frame_id=7)
+    writes = []
+    write = cv2.imwrite
+    monkeypatch.setattr(cv2, "imwrite", lambda path, image: writes.append(path) or write(path, image))
+    assert skill._rank((first, second)) == second
+    assert [(c["index"], c["position_far"], c["cost"]) for c in skill.survey] == [
+        (0, [400, 200], 10), (1, [100, 200], 290)]
+    assert cv2.imread(str(skill.evidence_path)).shape[:2] == (540, 960)
+    skill._move_rejects((410, 220))
+    assert [c["position_far"] for c in skill.survey] == [[410, 220], [110, 220]]
+    skill._rank((first,))
+    assert len(writes) == 1
+
+
+def test_target_title_mismatch_does_not_select(sim, config):
+    skill = WhisperSelectSkill(sim.commands, config, sim.config, sim.survival, sim.lag,
+                               allow_select=True, target={"position_far": [1, 1], "title": "Cull A"})
+    skill._start_read(StampedFrame(0, 0, None))
+    step(skill, 1, h=hover(1, title="Cull B"))
+    assert step(skill, 2, h=hover(2, title="Cull B")) is None
+    assert skill.outcome == "select_not_confirmed"
+
+
+def test_survey_keeps_accepted_cards_and_stops_at_max_visits(monkeypatch, sim, config):
+    positions = [icon("whisper_fight", 700, 500), icon("whisper_fight", 800, 500)]
+    class Child:
+        outcome = None
+        level_taps = sim.config.far_zoom_taps
+        rescued = False
+        target_position = tuple(sim.config.reticle_center)
+        def __init__(self, commands, cfg, survival, latency, kind, selector, **kwargs):
+            self.selector = selector
+        def step(self, frame, state, services):
+            self.selector(tuple(c for c in state.map_icons.candidates if c.kind == "whisper_fight"))
+            self.outcome = "on_target"
+        def _fresh_from(self):
+            return 0
+    monkeypatch.setattr(module, "MapPanSkill", Child)
+    skill = WhisperSelectSkill(sim.commands, replace(config, max_visits=2), sim.config, sim.survival, sim.lag,
+                               allow_select=True, survey_stop_after_accepts=3)
+    step(skill, 0, icons=(*positions, icon("waypoint", 700, 505)))
+    step(skill, 1, h=hover(1))
+    step(skill, 2, h=hover(2))
+    assert skill.outcome is None and skill.survey[0]["accepted"]
+    moved_second = skill.survey[1]["position_far"]
+    step(skill, 3, icons=(icon("whisper_fight", *moved_second),))
+    step(skill, 4, h=hover(4, title="Not a Cull"))
+    step(skill, 5, h=hover(5, title="Not a Cull"))
+    assert skill.outcome == "surveyed"
+    assert [candidate["accepted"] for candidate in skill.survey] == [True, False]
+    assert skill.survey[1]["reason"] == "title"
+    assert len(skill.rejects) == 1
+
+
+def test_survey_evidence_with_real_sim(config, tmp_path):
+    sim = MapSimulator((600, 0), phase_gate=True)
+    sim.card_text["target"] = ("Cull the Fallen", "Slay Fallen: 0/100", "Whisper expires in 12 Minutes")
+    skill = WhisperSelectSkill(sim.commands, config, sim.config, sim.survival, sim.lag, allow_select=True,
+                               phase_gate=sim.phase_gate, survey_stop_after_accepts=1, evidence_dir=tmp_path)
+    sim.skill = skill
+    assert sim.run() == "surveyed"
+    assert skill.evidence_path.exists()
+    assert list(tmp_path.iterdir()) == [skill.evidence_path]
+    assert all(not any(key.startswith("button_") for key in action.payload) for _, action in sim.actions)
+
+
+@pytest.mark.parametrize("target", [(600, 0), (350, 150)])
+def test_survey_rule_selection_matches_legacy_sim(config, target):
+    from d4_bot.planner import RulePlanner
+    from d4_bot.processors.whisper_travel import WhisperToWaypoint
+
+    def run(split):
+        sim = MapSimulator(target, phase_gate=True)
+        sim.card_text["target"] = ("Cull the Fallen", "Slay Fallen: 0/100", "Whisper expires in 12 Minutes")
+        survey = WhisperSelectSkill(sim.commands, config, sim.config, sim.survival, sim.lag, allow_select=True,
+                                    phase_gate=sim.phase_gate, survey_stop_after_accepts=1 if split else None)
+        if split:
+            def factory(*, target):
+                return WhisperSelectSkill(sim.commands, config, sim.config, sim.survival, sim.lag,
+                                          allow_select=True, phase_gate=sim.phase_gate, target=target)
+            pair = WhisperToWaypoint(survey, SimpleNamespace(stop_after_dialog=False, record={}),
+                                     planner=RulePlanner(), select_factory=factory)
+            class SimPair:
+                @property
+                def phase(self):
+                    return pair.select.phase
+                def step(self, frame, state, services):
+                    return pair.step(frame, state, services)
+            sim.skill = SimPair()
+        else:
+            sim.skill = survey
+        for _ in range(6000):
+            sim.tick()
+            if sim.actions and "button_1" in sim.actions[-1][1].payload:
+                break
+        else:
+            pytest.fail("no selection press")
+        selected = pair.select if split else survey
+        press = sim.actions[-1][1]
+        read_frame = max(e["hover_frame_id"] for e in survey.logs if e["event"] == "field_read")
+        gate = selected._fresh_from
+        step(selected, gate, timestamp=gate / sim.fps)
+        step(selected, gate + 1, timestamp=(gate + 1) / sim.fps)
+        return selected.outcome, selected.record, press.frame_id - read_frame
+
+    legacy, split = run(False), run(True)
+    assert legacy[0] == split[0] == "selected"
+    assert legacy[2] == split[2]
+    for key in ("travel_mode", "whisper_far", "player_far", "nearest_travel_kind",
+                "nearest_travel_distance", "d_player", "d_travel", "zoom_level_taps"):
+        assert legacy[1][key] == split[1][key]

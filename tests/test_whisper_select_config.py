@@ -19,6 +19,13 @@ def test_defaults_and_season_layer(tmp_path):
     assert config.title_prefix == "Cull"
 
 
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_invalid_survey_threshold(value):
+    config = load_whisper_select_config(ROOT / "configs", "s14")
+    with pytest.raises(ValueError):
+        replace(config, survey_stop_after_accepts=value)
+
+
 @pytest.mark.parametrize(("field", "value"), [
     ("title_prefix", ""), ("objective_pattern", "["), ("require_expiry", 1),
     ("max_visits", 0), ("field_agree_reads", True),

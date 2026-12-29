@@ -12,6 +12,17 @@ def facts(stage, **changes):
     return replace(base, **changes)
 
 
+def test_choose_first_accepted_or_none():
+    from d4_bot.planner import WhisperChoice
+    from d4_bot.skill_result import SkillResult
+
+    result = SkillResult("SELECT", "ok", "surveyed", False, 0, 0, 1,
+                         {"candidates": [{"visited": False}, {"accepted": True}, {"accepted": True}]})
+    assert RulePlanner().choose_whisper(result) == WhisperChoice(1, "first_accepted")
+    assert RulePlanner().choose_whisper(replace(result, facts={"candidates": []})) == WhisperChoice(
+        None, "none_accepted")
+
+
 @pytest.mark.parametrize("stage,outcome,child,expected", [
     ("TOWN", "in_town", {}, "FAVORS"),
     ("TOWN", "not_in_town", {}, "TOWN"),

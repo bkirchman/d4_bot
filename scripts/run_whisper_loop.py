@@ -35,6 +35,7 @@ from d4_bot.map_config import load_map_config
 from d4_bot.map_pan_config import load_map_pan_config
 from d4_bot.navigation_config import load_navigation_config, _validate_required_navigation_keys
 from d4_bot.objective_tracker import ObjectiveTrackerReader
+from d4_bot.planner import RulePlanner
 from d4_bot.processors.clear import ClearProcessor
 from d4_bot.processors.combat import CombatProcessor
 from d4_bot.processors.map_favors import ReadFavorsSkill
@@ -223,6 +224,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
             clear_log = stack.enter_context((directory / "clear.jsonl").open("a", encoding="utf-8"))
             planner_log = stack.enter_context((directory / "planner.jsonl").open("a", encoding="utf-8"))
             latency = capture.latency_frames
+            planner = RulePlanner()
             select_attempt = 0
             def make_select():
                 nonlocal select_attempt
@@ -231,11 +233,19 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                 select_log.flush()
                 map_detectors["map_hover"].text_enabled = True
                 gate.active = True
-                s = WhisperSelectSkill(commands, select, pan, survival, latency, allow_select=True,
-                                       phase_gate=gate, log_stream=select_log)
+                def make_survey():
+                    return WhisperSelectSkill(commands, select, pan, survival, latency, allow_select=True,
+                                              phase_gate=gate, log_stream=select_log,
+                                              survey_stop_after_accepts=select.survey_stop_after_accepts,
+                                              evidence_dir=directory / "evidence")
+                def make_target(*, target):
+                    return WhisperSelectSkill(commands, select, pan, survival, latency, allow_select=True,
+                                              phase_gate=gate, log_stream=select_log, target=target)
+                s = make_survey()
                 w = WaypointTeleportSkill(commands, waypoint, pan, town, survival, latency, pin,
                                           phase_gate=gate, log_stream=select_log)
-                return WhisperToWaypoint(s, w, hover=map_detectors["map_hover"])
+                return WhisperToWaypoint(s, w, hover=map_detectors["map_hover"], planner=planner,
+                                         select_factory=make_target)
             def make_combat():
                 return CombatProcessor(updater=None, state_differ=diff, commands=commands, loadout=loadout,
                                        config=combat, latency_frames=latency,
@@ -282,6 +292,7 @@ def main(argv: Sequence[str] | None = None, *, deps: Dependencies | None = None)
                                     world_return_seconds=settings["world_return_seconds"],
                                     world_return_timeout_seconds=settings["world_return_timeout_seconds"],
                                     clear_log_stream=clear_log,
+                                    planner=planner,
                                     planner_log_stream=planner_log,
                                     log_stream=log)
             loop = BotLoop(capture, safe, processor, FrameHistory(capacity=max(travel.history_capacity,

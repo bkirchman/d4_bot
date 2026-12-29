@@ -5,7 +5,10 @@ import logging
 import math
 import re
 from enum import Enum
+from pathlib import Path
 from typing import Any, Mapping, TextIO
+
+import cv2
 
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, StampedFrame
@@ -61,11 +64,18 @@ class WhisperSelectState(str, Enum):
 class WhisperSelectSkill:
     def __init__(self, commands: CommandRegistry, config: WhisperSelectConfig, map_pan_config: MapPanConfig,
                  survival: SurvivalReflex, latency_frames: int, *, allow_select: bool,
-                 phase_gate: PhaseGate | None = None, log_stream: TextIO | None = None) -> None:
+                 phase_gate: PhaseGate | None = None, log_stream: TextIO | None = None,
+                 survey_stop_after_accepts: int | None = None, evidence_dir: Path | None = None,
+                 target: dict | None = None) -> None:
         if not isinstance(allow_select, bool):
             raise ValueError("allow_select must be a boolean")
         if isinstance(latency_frames, bool) or not isinstance(latency_frames, int) or latency_frames < 0:
             raise ValueError("latency_frames must be a non-negative integer")
+        if survey_stop_after_accepts is not None and (
+                type(survey_stop_after_accepts) is not int or survey_stop_after_accepts < 1):
+            raise ValueError("survey_stop_after_accepts must be a positive integer")
+        if target is not None and survey_stop_after_accepts is not None:
+            raise ValueError("target and survey mode are mutually exclusive")
         payload = dict(commands.get(config.select_command)())
         if set(payload) != {"button_1", "button_1_duration"} or payload["button_1"] != 1 or (
                 type(payload["button_1_duration"]) is not int or payload["button_1_duration"] <= 0):
@@ -73,6 +83,12 @@ class WhisperSelectSkill:
         self.commands, self.config, self.map_pan_config = commands, config, map_pan_config
         self.survival, self.latency_frames = survival, latency_frames
         self.allow_select, self.phase_gate, self.log_stream = allow_select, phase_gate, log_stream
+        self.survey_stop_after_accepts, self.evidence_dir, self.target = survey_stop_after_accepts, evidence_dir, target
+        self.survey: list[dict[str, Any]] = []
+        self.evidence_path: Path | None = None
+        self._survey_initialized = False
+        self._survey_index: int | None = None
+        self._selection_frame: StampedFrame | None = None
         self.state = WhisperSelectState.VISIT
         self.outcome: str | None = None
         self.record: dict[str, Any] | None = None
@@ -142,14 +158,55 @@ class WhisperSelectSkill:
         def cost(candidate: Candidate) -> float:
             return min((math.hypot(candidate.cx - c.cx, candidate.cy - c.cy) for c in travel),
                        default=math.inf)
-        chosen = min(candidates, key=cost, default=None)
+        if self.survey_stop_after_accepts is not None and not self._survey_initialized:
+            self._survey_initialized = True
+            fights = sorted((c for c in icons.candidates if c.kind == "whisper_fight"), key=cost)
+            self.survey = [{"index": i, "position_far": [c.cx, c.cy],
+                            "cost": cost(c) if math.isfinite(cost(c)) else None, "visited": False}
+                           for i, c in enumerate(fights)]
+            if self.evidence_dir is not None:
+                self._write_survey_evidence(icons.frame_id)
+        chosen = (min(candidates, key=lambda c: math.dist((c.cx, c.cy), self.target["position_far"]), default=None)
+                  if self.target is not None else min(candidates, key=cost, default=None))
         if chosen is not None:
             if self.visits == 1 and self.player_far is None:
                 self.player_far = tuple(self.map_pan_config.reticle_center)
             self._chosen = (chosen.cx, chosen.cy)
             value = cost(chosen)
             self._cost = value if math.isfinite(value) else None
+            if self.survey_stop_after_accepts is not None:
+                remaining = [(i, item) for i, item in enumerate(self.survey) if not item["visited"]]
+                self._survey_index = min(remaining, key=lambda pair: math.dist(
+                    pair[1]["position_far"], self._chosen))[0] if remaining else None
         return chosen
+
+    def _write_survey_evidence(self, icons_frame_id: int) -> None:
+        """Save the numbered FAR map picture. Evidence is optional: a failure is logged, never raised."""
+        try:
+            if self._selection_frame is None or self._selection_frame.frame_id != icons_frame_id:
+                raise RuntimeError("survey evidence frame is unavailable")
+            image = self._selection_frame.frame
+            height, width = image.shape[:2]
+            image = cv2.resize(image, (960, 540))
+            for candidate in self.survey:
+                x, y = candidate["position_far"]
+                point = (round(x * 960 / width), round(y * 540 / height))
+                cv2.circle(image, point, 12, (0, 255, 255), 2)
+                cv2.putText(image, str(candidate["index"]), (point[0] + 14, point[1]),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            self.evidence_dir.mkdir(parents=True, exist_ok=True)
+            path = self.evidence_dir / f"survey_{icons_frame_id}.jpg"
+            if not cv2.imwrite(str(path), image):
+                raise OSError(f"could not write survey evidence: {path}")
+            self.evidence_path = path
+        except Exception as exc:  # evidence must never end a run
+            line = json.dumps({"event": "survey_evidence_skipped", "icons_frame_id": icons_frame_id,
+                               "error": str(exc)})
+            if self.log_stream is None:
+                logging.getLogger(__name__).warning(line)
+            else:
+                self.log_stream.write(line + "\n")
+                self.log_stream.flush()
 
     def _start_read(self, frame: StampedFrame) -> None:
         self.state = WhisperSelectState.READ
@@ -181,12 +238,18 @@ class WhisperSelectSkill:
         if self._chosen is not None:
             dx, dy = pos_far[0] - self._chosen[0], pos_far[1] - self._chosen[1]
             self.reject_positions = [(x + dx, y + dy) for x, y in self.reject_positions]
+            for candidate in self.survey:
+                x, y = candidate["position_far"]
+                candidate["position_far"] = [x + dx, y + dy]
             if self.player_far is not None:
                 self.player_far = (self.player_far[0] + dx, self.player_far[1] + dy)
 
     def _next_visit(self, frame: StampedFrame) -> None:
-        if self.visits >= self.config.max_visits:
-            self._finish(frame, "no_whisper_found")
+        if self.target is not None:
+            self._finish(frame, "select_not_confirmed")
+        elif self.visits >= self.config.max_visits:
+            self._finish(frame, "surveyed" if any(item.get("accepted") for item in self.survey)
+                         else "no_whisper_found")
         else:
             self.child = None
             self.state = WhisperSelectState.VISIT
@@ -197,6 +260,7 @@ class WhisperSelectSkill:
                 "expiry_minutes": minutes, "reason": reason}
         self.rejects.append(item)
         self.candidates.append(item)
+        self._record_survey(item, False)
         if self._on_target_far is not None:
             self.reject_positions.append(self._on_target_far)
         else:
@@ -219,9 +283,21 @@ class WhisperSelectSkill:
                 "reason": f"pan_{child_outcome}"}
         self.rejects.append(item)
         self.candidates.append(item)
+        self._record_survey(item, False)
         self._log(frame, "visit_failed", child_outcome=child_outcome, pos=pos,
                   reject_count=len(self.rejects), card_title=self._visit_title)
         self._next_visit(frame)
+
+    def _record_survey(self, item: dict[str, Any], accepted: bool) -> None:
+        if self._survey_index is not None:
+            candidate = self.survey[self._survey_index]
+            candidate.update({key: item.get(key) for key in ("title", "objective", "expiry",
+                                                              "expiry_minutes", "reason")})
+            candidate.update(visited=True, accepted=accepted)
+            if accepted:
+                candidate.update({key: self.record[key] for key in (
+                    "travel_mode", "whisper_far", "player_far", "nearest_travel_kind",
+                    "nearest_travel_distance", "d_player", "d_travel", "zoom_level_taps")})
 
     def _travel(self) -> tuple[str | None, float | None]:
         icons = self._last_icons
@@ -278,6 +354,7 @@ class WhisperSelectSkill:
                 self._cost = None
                 self._on_target_far = None
                 self._visit_title = None
+                self._survey_index = None
                 self._visit_start_frame_id = frame.frame_id
                 self.child = MapPanSkill(
                     self.commands, self.map_pan_config, self.survival, self.latency_frames, "whisper_fight",
@@ -285,6 +362,9 @@ class WhisperSelectSkill:
                     reject_positions=tuple(self.reject_positions), phase_gate=self.phase_gate, log_stream=self.log_stream)
                 self._log(frame, "visit_start", visit=self.visits, rejects=self.reject_positions)
             self._selection_state = state
+            if (self.evidence_dir is not None and state.map_icons is not None
+                    and state.map_icons.frame_id == frame.frame_id):
+                self._selection_frame = frame
             if (state.map_hover is not None and state.map_hover.frame_id >= self._visit_start_frame_id
                     and state.map_hover.card_kind == "whisper" and state.map_hover.title):
                 self._visit_title = state.map_hover.title
@@ -337,7 +417,7 @@ class WhisperSelectSkill:
             if fresh and hover is not None:
                 if hover.card_kind != "whisper":
                     self._log(frame, "decide", accepted=False, reason="card_changed")
-                    if self._guard_read_again:
+                    if self._guard_read_again or self.target is not None:
                         self._finish(frame, "select_not_confirmed")
                     else:
                         self._reject(frame, "card_changed")
@@ -363,13 +443,14 @@ class WhisperSelectSkill:
                                                 self._agreed.get("expiry"), self.config)
             self._log(frame, "decide", accepted=accepted, reason=reason, expiry_minutes=minutes)
             if not accepted:
-                if self._guard_read_again:
+                if self._guard_read_again or self.target is not None:
                     self._finish(frame, "select_not_confirmed")
                 else:
                     self._reject(frame, reason, minutes)
                 return None
             title = self._agreed["title"]
-            if self._guard_read_again and normalize(title) != normalize(self._accepted_title):
+            if ((self._guard_read_again and normalize(title) != normalize(self._accepted_title))
+                    or (self.target is not None and normalize(title) != normalize(self.target["title"]))):
                 self._finish(frame, "select_not_confirmed")
                 return None
             kind, distance = self._travel()
@@ -397,6 +478,15 @@ class WhisperSelectSkill:
                            "whisper_far": target_far, "player_far": self.player_far,
                            "zoom_level_taps": self._zoom_level_taps, "rescued": self._rescued}
             self._accepted_title = title
+            if self.survey_stop_after_accepts is not None:
+                self._record_survey(item, True)
+                if sum(bool(candidate.get("accepted")) for candidate in self.survey) >= self.survey_stop_after_accepts:
+                    self._finish(frame, "surveyed")
+                else:
+                    if self._on_target_far is not None:
+                        self.reject_positions.append(self._on_target_far)
+                    self._next_visit(frame)
+                return None
             if not self.allow_select:
                 self._finish(frame, "accepted_dry")
                 return None

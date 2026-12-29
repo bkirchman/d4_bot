@@ -20,6 +20,7 @@ class WhisperSelectConfig:
     select_command: str
     pin_confirm_seconds: float = 2.0
     walk_radius_px: float = 150.0
+    survey_stop_after_accepts: int = 1
 
     def __post_init__(self) -> None:
         for name in ("title_prefix", "objective_pattern", "select_command"):
@@ -32,7 +33,7 @@ class WhisperSelectConfig:
             raise ValueError("invalid whisper select objective_pattern") from exc
         if not isinstance(self.require_expiry, bool):
             raise ValueError("require_expiry must be a boolean")
-        for name in ("max_visits", "field_agree_reads"):
+        for name in ("max_visits", "field_agree_reads", "survey_stop_after_accepts"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2147483647:
                 raise ValueError(f"invalid whisper select config '{name}'")

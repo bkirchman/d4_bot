@@ -8,4 +8,6 @@
 
 **WhisperToWaypoint** (`whisper_travel.py`) is the SELECT stage child. It runs WhisperSelectSkill and then this skill. If select chose `travel_mode: walk`, it presses B to close the map and returns `walk` (or `map_close_timeout`). It exposes `seed_bearing`, which is the whisper position minus the travel point (or the player, when walking) in FAR px; CLEAR uses it when there's no pin.
 
+With a planner it first surveys, waits without input for a choice while maintaining expected absence, and selects the chosen candidate. The select child retains the survey's visit and reject history. Without a planner the original direct selection remains available.
+
 **Facts:** the origin cast (about 3 s) is still IN_WORLD, and arrival comes about 7 s after accept. Known item: the pick sometimes misses a closer city waypoint whose icon is occluded by the whisper's highlight ring.

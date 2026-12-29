@@ -9,6 +9,7 @@ whisper_select:
   select_command: press_a
   pin_confirm_seconds: 2.0
   walk_radius_px: 150
+  survey_stop_after_accepts: 1
 
 waypoint_teleport:
   card_timeout_seconds: 5.0

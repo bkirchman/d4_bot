@@ -11,6 +11,23 @@ def test_result_lookup_and_unmapped():
     assert (unknown.status, unknown.retryable, unknown.facts) == ("failed", False, {"unmapped": True})
 
 
+def test_survey_result_and_retryability(tmp_path):
+    import json
+    from d4_bot.skill_result import OUTCOMES
+
+    evidence = tmp_path / "survey_1.jpg"
+    child = SimpleNamespace(survey=[{"position_far": (1, 2), "accepted": True}], evidence_path=evidence)
+    result = to_skill_result("SELECT", child, "surveyed", 1, 2, 0.1)
+    assert result.status == "ok" and not result.retryable
+    assert result.facts == {"candidates": [{"position_far": [1, 2], "accepted": True}]}
+    assert result.evidence == (str(evidence),)
+    json.dumps(result.facts, allow_nan=False)
+    for stage, outcomes in OUTCOMES.items():
+        for outcome, (status, retryable) in outcomes.items():
+            assert retryable == ((outcome == "left_world" and stage in ("TRAVEL", "CLEAR"))
+                                 or (status == "failed" and stage != "TURN_IN"))
+
+
 def test_stage_facts_and_statuses_are_json_safe():
     import dataclasses
     import json
@@ -26,7 +43,7 @@ def test_stage_facts_and_statuses_are_json_safe():
     assert to_skill_result("TRAVEL", child, "left_world", 1, 2, 1).status == "aborted"
     assert to_skill_result("TRAVEL", child, "left_world", 1, 2, 1).retryable
     assert not to_skill_result("TURN_IN", child, "timeout", 1, 2, 1).retryable
-    assert to_skill_result("TOWN", child, "in_town", 1, 2, 1).retryable
+    assert not to_skill_result("TOWN", child, "in_town", 1, 2, 1).retryable
     assert to_skill_result("SELECT", child, "unknown", 1, 2, 1).facts == {"unmapped": True}
 
 

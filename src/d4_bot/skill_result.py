@@ -18,7 +18,8 @@ class SkillResult:
 
 
 _ABORTED = {"character_dead", "left_world", "max_wall_seconds"}
-_OK = {"in_town", "favors_read", "turnin_done", "ready_to_travel", "walk", "arrived", "whisper_complete"}
+_OK = {"in_town", "favors_read", "turnin_done", "ready_to_travel", "walk", "arrived", "whisper_complete",
+       "surveyed"}
 _FIELD = {"arrived", "guide_lost", "pin_not_reached", "stuck_unrecoverable", "travel_timeout",
           "combat_timeouts_exceeded", "mounted_at_start", "whisper_complete", "combat_clear",
           "combat_timeout", "max_engagements"}
@@ -33,16 +34,14 @@ _OUTCOME_NAMES = {
                "dialog_not_confirmed", "dialog_cancelled", "dialog_not_cancelled", "arrival_timeout",
                "cast_interrupted", "not_arrived", "arrived", "selected", "accepted_dry", "no_whisper_found",
                "card_changed", "map_lost", "pin_not_confirmed", "select_not_confirmed", "map_close_timeout",
-               "on_target", "target_lost", "wrong_card", "no_progress", "pan_timeout", "zoom_failed"},
+               "on_target", "target_lost", "wrong_card", "no_progress", "pan_timeout", "zoom_failed", "surveyed"},
     "TRAVEL": _FIELD,
     "CLEAR": _FIELD | {"no_targets"},
 }
 OUTCOMES = {
     stage: {outcome: ("aborted" if outcome in _ABORTED else "ok" if outcome in _OK else "failed",
                       (outcome == "left_world" and stage in ("TRAVEL", "CLEAR")) or
-                      (outcome not in _ABORTED and (
-                          outcome in ("in_town", "turnin_done", "whisper_complete") or
-                          (outcome not in _OK and stage != "TURN_IN"))))
+                      (outcome not in _ABORTED and outcome not in _OK and stage != "TURN_IN"))
             for outcome in outcomes | _ABORTED}
     for stage, outcomes in _OUTCOME_NAMES.items()
 }
@@ -56,6 +55,13 @@ def to_skill_result(stage: str, child: Any, outcome: str, start_frame: int, end_
     facts: dict[str, Any] = {}
     if stage == "FAVORS":
         facts["favors"] = getattr(child, "favors", None)
+    elif stage == "SELECT" and outcome == "surveyed":
+        import json
+
+        facts = {"candidates": json.loads(json.dumps(child.survey, allow_nan=False))}
+        evidence = getattr(child, "evidence_path", None)
+        return SkillResult(stage, mapped[0], outcome, mapped[1], seconds, start_frame, end_frame, facts,
+                           (str(evidence),) if evidence is not None else ())
     elif stage == "SELECT":
         record = getattr(child, "record", None) or {}
         whisper = record.get("whisper") or {}
