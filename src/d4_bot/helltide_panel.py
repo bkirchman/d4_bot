@@ -40,6 +40,12 @@ class HelltidePanelReader:
             raise ValueError("cinder_pair_max_gain must be a non-negative integer")
         if type(self.cinder_reads_per_timer) is not int or self.cinder_reads_per_timer < 1:
             raise ValueError("cinder_reads_per_timer must be a positive integer")
+        self.cinder_max = config["cinder_max"]
+        self.resync_reads = config["cinder_resync_reads"]
+        if type(self.cinder_max) is not int or self.cinder_max < 1:
+            raise ValueError("cinder_max must be a positive integer")
+        if type(self.resync_reads) is not int or self.resync_reads < 1:
+            raise ValueError("cinder_resync_reads must be a positive integer")
         self._templates = []
         for key in ("flame", "heart"):
             path = config_dir.parent / config[f"{key}_template"]
@@ -54,6 +60,7 @@ class HelltidePanelReader:
         self._next_read: float | None = None
         self._read_count = 0
         self._previous_raw: int | None = None
+        self._jump_reads = 0
         self._cinders: int | None = None
         self._cinders_frame_id: int | None = None
         self._timer: int | None = None
@@ -73,6 +80,7 @@ class HelltidePanelReader:
             self._present = self._score >= self.threshold
             if not self._present:
                 self._previous_raw = None
+                self._jump_reads = 0
             self.last_inference_frame_id = frame.frame_id
         if self.last_inference_frame_id is None:
             return None
@@ -85,13 +93,26 @@ class HelltidePanelReader:
                 self._read_count += 1
                 text = (result.text or "").strip()
                 if name == "helltide_cinders":
-                    raw = int(text.replace(",", "")) if re.fullmatch(r"\d[\d,]*", text) else None
-                    if raw is not None and self._previous_raw is not None and 0 <= raw - self._previous_raw <= self.max_gain:
-                        self._cinders, self._cinders_frame_id = raw, frame.frame_id
-                    self._previous_raw = raw
+                    self._cinder_read(text, frame.frame_id)
                 else:
                     match = re.fullmatch(r"(\d+):([0-5]\d)", text)
                     if match:
                         self._timer = int(match.group(1)) * 60 + int(match.group(2))
         return HelltidePanelResult(self._present, self._score, self._cinders, self._timer,
                                    self.last_inference_frame_id, self._cinders_frame_id)
+
+    def _cinder_read(self, text: str, frame_id: int) -> None:
+        raw = (int(text.replace(",", ""))
+               if re.fullmatch(r"\d+|\d{1,3}(,\d{3})+", text) else None)
+        if raw is not None and raw > self.cinder_max:
+            raw = None
+        previous, self._previous_raw = self._previous_raw, raw
+        if raw is None or previous is None or not 0 <= raw - previous <= self.max_gain:
+            self._jump_reads = 0
+            return
+        if self._cinders is not None and raw - self._cinders > self.max_gain:
+            self._jump_reads += 1
+            if self._jump_reads < self.resync_reads:
+                return
+        self._jump_reads = 0
+        self._cinders, self._cinders_frame_id = raw, frame_id

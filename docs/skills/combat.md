@@ -4,6 +4,8 @@
 
 **States:** START (opener, then wait `opener_settle_seconds`) → IDLE → ATTACKING → KILL_VERIFY (`latency_frames + kill_verify_extra_ticks`) → IDLE or TERMINAL.
 
+**Loot stars:** legendary drops are orange stars on the minimap, and pieces of a partly covered star look like enemy dots. A band's optional `loot_icon` (orange only) finds stars by area and mean hue and drops every same-band component within `fragment_radius_px`, counted in `loot_ignored`. An orange enemy that close to a star is ignored too.
+
 **Attacking:** aim the stick at the nearest dot cluster (re-aim when the bearing changes by ≥ `aim_threshold_degrees`), hold the primary attack (sustain), and cast the loadout's timed rotation. Paladin melee reach is 25 minimap px.
 
 **Stalls (break off, then ignore new fights for `stall_ignore_seconds` unless health is LOW):**

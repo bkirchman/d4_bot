@@ -35,6 +35,14 @@ class BandSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class _LootIcon:
+    min_area: int
+    max_area: int
+    mean_hue_min: float
+    fragment_radius_px: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Band:
     name: str
     hue_range: tuple[int, int]
@@ -42,6 +50,7 @@ class _Band:
     value_min: int
     icon_min_area: int | None = None
     mean_value_min: int | None = None
+    loot_icon: _LootIcon | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +65,7 @@ class MinimapEnemyDotsResult:
     by_band: dict[str, BandSummary] = field(default_factory=dict)
     bearing_radius_px: int | None = None
     icons_ignored: int = 0
+    loot_ignored: int = 0
 
 
 class MinimapEnemyDotsDetector:
@@ -91,6 +101,7 @@ class MinimapEnemyDotsDetector:
                     self._integer(band, "mean_value_min", 0, 255)
                     if band.get("mean_value_min") is not None else None
                 ),
+                loot_icon=self._loot_icon(band["loot_icon"]) if band.get("loot_icon") is not None else None,
             ))
         engage_bands = config.get("engage_bands")
         if (
@@ -122,6 +133,32 @@ class MinimapEnemyDotsDetector:
                 raise ValueError("center_offset must lie within the ROI")
         self.last_inference_frame_id: int | None = None
 
+    def _loot_icon(self, config: Any) -> _LootIcon:
+        if not isinstance(config, dict):
+            raise ValueError("loot_icon must be a mapping")
+        min_area = self._integer(config, "min_area", self.min_area)
+        hue = config.get("mean_hue_min")
+        if isinstance(hue, bool) or not isinstance(hue, (int, float)) or not 0 <= hue <= 179:
+            raise ValueError("mean_hue_min must be a number within OpenCV's hue range")
+        return _LootIcon(
+            min_area=min_area,
+            max_area=self._integer(config, "max_area", min_area),
+            mean_hue_min=hue,
+            fragment_radius_px=self._integer(config, "fragment_radius_px", 1),
+        )
+
+    @staticmethod
+    def _loot_anchors(loot: _LootIcon, hue: Any, labels: Any, stats: Any) -> set[int]:
+        anchors = set()
+        for index in range(1, len(stats)):
+            if not loot.min_area <= stats[index, cv2.CC_STAT_AREA] <= loot.max_area:
+                continue
+            left, top, w, h = stats[index, :4]
+            component = labels[top:top + h, left:left + w] == index
+            if hue[top:top + h, left:left + w][component].mean() >= loot.mean_hue_min:
+                anchors.add(index)
+        return anchors
+
     @staticmethod
     def _integer(config: dict[str, Any], key: str, minimum: int, maximum: int | None = None) -> int:
         if key not in config:
@@ -152,6 +189,7 @@ class MinimapEnemyDotsDetector:
         blobs: list[DotBlob] = []
         by_band: dict[str, BandSummary] = {}
         icons_ignored = 0
+        loot_ignored = 0
         for band in self.bands:
             lo, hi = band.hue_range
             ranges = ((lo, hi),) if lo <= hi else ((lo, 179), (0, hi))
@@ -164,8 +202,16 @@ class MinimapEnemyDotsDetector:
                 )
             count, labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
             band_blobs: list[DotBlob] = []
+            anchors = (self._loot_anchors(band.loot_icon, hsv[:, :, 0], labels, stats)
+                       if band.loot_icon is not None else set())
             for index in range(1, count):
                 area = int(stats[index, cv2.CC_STAT_AREA])
+                if anchors and (index in anchors or any(
+                        math.dist(centroids[index], centroids[anchor]) <= band.loot_icon.fragment_radius_px
+                        for anchor in anchors)):
+                    # Specks below min_area were never candidates, so they are not counted.
+                    loot_ignored += area >= self.min_area
+                    continue
                 if self.min_area <= area <= self.max_area:
                     if band.icon_min_area is not None and area >= band.icon_min_area:
                         icons_ignored += 1
@@ -206,6 +252,7 @@ class MinimapEnemyDotsDetector:
             by_band=by_band,
             bearing_radius_px=self.bearing_radius_px,
             icons_ignored=icons_ignored,
+            loot_ignored=int(loot_ignored),
         )
 
     def _summarize(self, dots: list[DotBlob]) -> BandSummary:

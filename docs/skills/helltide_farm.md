@@ -8,7 +8,11 @@ excluded bearing. The usual stuck recovery remains active.
 The opt-in panel reader checks the flame and heart icons and reads only the
 flame's cinder count. It commits two consecutive cinder reads only when the
 second is no smaller and at most `cinder_pair_max_gain` higher. A missing read
-does not refresh the last committed count. The icon threshold is 0.65
+does not refresh the last committed count. A read over `cinder_max`, or with
+badly grouped commas, is rejected and also breaks the pair; loot labels behind
+the count cause such reads. A value more than `cinder_pair_max_gain` above the
+committed count needs `cinder_resync_reads` consecutive paired reads, while
+drops need only the pair. The icon threshold is 0.65
 (measured inside minimum 0.8714, outside maximum 0.4369).
 
 FARM restarts recoverable field failures within a rolling budget. Death enters

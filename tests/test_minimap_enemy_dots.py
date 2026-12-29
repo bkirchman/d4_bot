@@ -193,6 +193,80 @@ def test_mean_value_gate_uses_component_mean_and_inclusive_boundary() -> None:
     assert _detector(bands=bands).detect(image).by_band["red"].dots_total == 1
 
 
+def _loot_frame() -> np.ndarray:
+    image = _image()
+    orange = cv2.cvtColor(np.array([[[17, 255, 255]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    image[80:92, 130:140] = orange  # star, area 120, centre (134.5, 85.5)
+    _dot(image, 125, 90)  # piece, 10.5 px away
+    _dot(image, 134, 99)  # piece, 13.5 px away
+    return image
+
+
+def _without_loot_icon() -> list[dict]:
+    return [{key: value for key, value in band.items() if key != "loot_icon"} for band in CONFIG["bands"]]
+
+
+def test_loot_star_and_its_pieces_are_ignored() -> None:
+    result = _detector().detect(_loot_frame())
+    assert result.loot_ignored == 3
+    assert result.dots_total == 0
+    assert result.icons_ignored == 0
+
+
+def test_loot_star_keeps_red_dot_beside_it_and_orange_dot_outside_radius() -> None:
+    image = _loot_frame()
+    _dot(image, 144, 86, hue=0)
+    _dot(image, 150, 86)  # 15.5 px away
+    result = _detector().detect(image)
+    assert result.by_band["red"].dots_total == 1
+    assert result.by_band["orange"].dots_total == 1
+    assert result.loot_ignored == 3
+
+
+def test_without_loot_icon_the_pieces_still_count() -> None:
+    result = _detector(bands=_without_loot_icon()).detect(_loot_frame())
+    assert result.loot_ignored == 0
+    assert result.by_band["orange"].dots_total == 2
+
+
+@pytest.mark.parametrize("key,value", [
+    ("min_area", 5), ("max_area", 59), ("mean_hue_min", "15.7"),
+    ("mean_hue_min", 180), ("fragment_radius_px", 0),
+])
+def test_invalid_loot_icon(key: str, value: object) -> None:
+    bands = [dict(band) for band in CONFIG["bands"]]
+    bands[0]["loot_icon"] = {**bands[0]["loot_icon"], key: value}
+    with pytest.raises(ValueError, match=key):
+        _detector(bands=bands)
+
+
+def _recorded(number: int) -> np.ndarray:
+    path = ROOT / "frames" / "helltide_run_01" / "frames" / f"frame_{number:08}.jpg"
+    if not path.exists():
+        pytest.skip("recorded frame unavailable")
+    return cv2.imread(str(path))
+
+
+@pytest.mark.parametrize("number,star", [
+    (4096, (136.6, 86.1)), (5266, (136.7, 86.0)), (7411, (139.0, 87.5)), (8386, (139.8, 88.2)),
+])
+def test_recorded_star_pieces_are_dropped(number: int, star: tuple[float, float]) -> None:
+    rois = load_rois(ROOT / "configs" / "rois.yaml")
+    image = _recorded(number)
+    before = MinimapEnemyDotsDetector(rois["minimap"], {**CONFIG, "bands": _without_loot_icon()}).detect(image)
+    after = MinimapEnemyDotsDetector(rois["minimap"], CONFIG).detect(image)
+    distance = lambda dot: math.dist((dot.dx + 145, dot.dy + 105), star)
+    orange = [dot for dot in before.dots if dot.band == "orange"]
+    assert any(distance(dot) <= 14 for dot in orange)
+    assert list(after.dots) == [dot for dot in before.dots if dot.band != "orange" or distance(dot) > 14]
+
+
+def test_recording_before_the_loot_has_no_anchors() -> None:
+    detector = MinimapEnemyDotsDetector(load_rois(ROOT / "configs" / "rois.yaml")["minimap"], CONFIG)
+    for number in range(1, 3901, 60):
+        assert detector.detect(_recorded(number)).loot_ignored == 0, number
+
+
 def test_cadence_uses_real_frame_parity_and_returns_none_on_skipped_ticks() -> None:
     detector = _detector()
     assert detector.update(StampedFrame(3, 0, _image())) is None

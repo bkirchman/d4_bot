@@ -6,4 +6,6 @@ heart_template: configs/templates/helltide/heart.png
 flame_roi: helltide_flame_search
 heart_roi: helltide_heart_search
 cinder_pair_max_gain: 50 # PLACEHOLDER
+cinder_max: 5000 # the game's cap; higher reads are misreads
+cinder_resync_reads: 6 # PLACEHOLDER: paired reads needed to accept a jump above cinder_pair_max_gain
 cinder_reads_per_timer: 4 # PLACEHOLDER
