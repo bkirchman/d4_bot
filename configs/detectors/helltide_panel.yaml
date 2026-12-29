@@ -1,0 +1,9 @@
+type: helltide_panel
+cadence: 10 # PLACEHOLDER
+threshold: 0.65 # measured: inside >= 0.8714, outside <= 0.4369
+flame_template: configs/templates/helltide/flame.png
+heart_template: configs/templates/helltide/heart.png
+flame_roi: helltide_flame_search
+heart_roi: helltide_heart_search
+cinder_pair_max_gain: 50 # PLACEHOLDER
+cinder_reads_per_timer: 4 # PLACEHOLDER

@@ -1,4 +1,6 @@
 minimap: [1605, 50, 290, 210]
+helltide_flame_search: [1431, 83, 51, 51]
+helltide_heart_search: [1517, 83, 51, 51]
 nav_arrow_window: [765, 226, 410, 440]
 health_globe: [143, 814, 15, 138]
 target_bar_presence: [660, 10, 600, 100]

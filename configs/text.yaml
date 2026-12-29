@@ -26,6 +26,11 @@ profiles:
   digits:
     - name: grayscale
       params: {}
+  helltide_digits:
+    - name: grayscale
+      params: {}
+    - name: upscale
+      params: {factor: 3}
 regions:
   objective_tracker:
     roi: [1540, 330, 365, 250] # includes the Cull line when an event tracker shifts it down
@@ -42,4 +47,12 @@ regions:
   timer:
     roi: [1715, 380, 65, 26]
     profile: digits
+    allowlist: "0123456789:"
+  helltide_cinders:
+    roi: [1418, 136, 78, 32]
+    profile: helltide_digits
+    allowlist: "0123456789,"
+  helltide_timer:
+    roi: [1520, 43, 62, 33]
+    profile: helltide_digits
     allowlist: "0123456789:"

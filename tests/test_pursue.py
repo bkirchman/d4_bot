@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -181,3 +182,60 @@ def test_suspend_resume_clears_transient_recovery() -> None:
 def test_invalid_steering_config_rejected(key: str, value: int) -> None:
     with pytest.raises(ValueError):
         _mode(**{key: value})
+
+
+def test_red_or_orange_nearest_and_exclusion():
+    from d4_bot.detectors.minimap_enemy_dots import DotBlob
+    mode = _mode()
+    mode.target_bands = ("red", "orange")
+    red = ClusterBearing(80, 0, 80, 1)
+    orange = ClusterBearing(0, 50, 50, 1)
+    dots = MinimapEnemyDotsResult(2, 0, False, {}, dots=(DotBlob(80, 0, 5, 1, "red"),
+                                  DotBlob(0, 50, 5, 1, "orange")),
+                                  by_band={"red": BandSummary(1, 0, red),
+                                           "orange": BandSummary(1, 0, orange)}, bearing_radius_px=100)
+    state = replace(_state(0), minimap_enemy_dots=dots)
+    action = _tick(mode, 0, state)
+    assert action.payload["move_y"] == 100
+    mode._stall_exclusion_seconds, mode._stall_exclusion_degrees = 20, 45
+    mode.note_stall((0, 1), 0)
+    action = _tick(mode, 1, replace(state, frame_id=1, enemy_nearby_frame_id=1))
+    assert action.payload["move_x"] == 100
+    only_orange = replace(dots, dots=(dots.dots[1],))
+    assert not mode.allows_engagement(replace(state, minimap_enemy_dots=only_orange), 1)
+
+
+def test_keep_walking_away_from_exclusion_and_no_initial_direction():
+    mode = _mode()
+    mode.keep_walking = True
+    mode._stall_exclusion_seconds, mode._stall_exclusion_degrees = 20, 45
+    assert _tick(mode, 0, _state(0)) is None
+    assert _tick(mode, 1, _state(1, 50)).payload["move_x"] == 100
+    assert _tick(mode, 2, _state(2)).payload["move_x"] == 100
+    mode.note_stall((1, 0), 0)
+    assert _tick(mode, 3, _state(3)).payload["move_x"] == -100
+
+
+def test_close_target_stops_ongoing_walking_recovery(monkeypatch):
+    mode = _mode()
+    mode.keep_walking = True
+    monkeypatch.setattr(mode._driver, "active_recovery", object())
+    assert _tick(mode, 0, _state(0, 20)) is None
+    assert mode._driver.active_recovery is None
+
+
+def test_walk_away_is_retained_and_used_for_next_stall(monkeypatch):
+    mode = _mode()
+    mode.keep_walking = True
+    mode.max_wall_exclusions = 8
+    mode._stall_exclusion_seconds, mode._stall_exclusion_degrees = 20, 45
+    _tick(mode, 0, _state(0, 50))
+    mode.note_stall((1, 0), 0)
+    assert _tick(mode, 1, _state(1)).payload["move_x"] == -100
+    assert mode.last_bearing[0] == pytest.approx(-1)
+    mode._exclusion_until = 0
+    assert _tick(mode, 2, _state(2)).payload["move_x"] == -100
+    monkeypatch.setattr(mode._driver, "tick_recovery",
+                        lambda *args, **kwargs: (None, "stuck_unrecoverable", False, False))
+    _tick(mode, 3, _state(3))
+    assert abs(mode._excluded_bearing) == pytest.approx(math.pi)

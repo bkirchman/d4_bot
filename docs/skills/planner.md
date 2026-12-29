@@ -12,6 +12,10 @@ wait), and not retryable for TURN_IN. Unknown outcomes become non-retryable fail
 
 Facts expose favors, selection details and rejects, or field completion reason
 according to the stage. They come from the child, not new detections.
+The standalone FARM result exposes cinders_start, cinders_end, deaths, and
+town_outcome. Its `cinder_target`, `time_cap`, and `helltide_over` outcomes are
+ok; `left_world` and `interrupted` are aborted; other documented farm outcomes
+are failures.
 
 `RulePlanner` takes a result and `LoopFacts` and returns a frozen `Decision`.
 Its fields are `next_stage`, `stop_reason`, `close_map_and_wait_seconds`,

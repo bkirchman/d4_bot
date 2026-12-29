@@ -1,0 +1,35 @@
+# Helltide farm — `processors/helltide_farm.py`
+
+Start in an active Helltide. The standalone runner pursues the nearest red or
+orange minimap enemy using episodic combat. With no target it keeps walking in
+the last pursuit direction; an active stall exclusion sends it away from the
+excluded bearing. The usual stuck recovery remains active.
+
+The opt-in panel reader checks the flame and heart icons and reads only the
+flame's cinder count. It commits two consecutive cinder reads only when the
+second is no smaller and at most `cinder_pair_max_gain` higher. A missing read
+does not refresh the last committed count. The icon threshold is 0.65
+(measured inside minimum 0.8714, outside maximum 0.4369).
+
+FARM restarts recoverable field failures within a rolling budget. Death enters
+REVIVE (Y at checkpoint), then WAIT_WORLD; the sixth death revives before
+heading to town. A temporary `left_world` also waits for a stable world and
+starts a fresh child. Stops other than `revive_failed` and `left_world` enter
+TO_TOWN: fight until clear or the timeout, then cast, retrying failed casts
+after another clear. Child changes neutralize the stick and gate stale reads.
+Each death while clearing or casting consumes a town attempt. Once the attempts
+are exhausted, the bot finishes with `town_outcome` set to `died` on the first
+fresh in-world read after revival, without waiting to resume movement.
+Ctrl+C immediately sends one neutral stick and stops without fighting or
+teleporting, including during the startup countdown.
+
+Outcomes: `cinder_target`, `time_cap`, `helltide_over` (`ended` or
+`left_zone`), `no_progress`, `too_many_deaths`, `revive_failed`, `left_world`,
+`stuck_unrecoverable`, `combat_timeouts_exceeded`, `travel_timeout`,
+`mounted_at_start`, and `interrupted`. The original outcome is retained after
+the town attempt; `town_outcome` records the cast result.
+
+Config is `configs/helltide_farm.yaml`; thresholds marked PLACEHOLDER need live
+tuning. `scripts/run_helltide_farm.py` always writes `farm.jsonl`, optionally
+records frames, and reports cinders, deaths, and fighting/chasing/walking/stuck
+times. It refuses a non-empty run directory.

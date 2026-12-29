@@ -30,3 +30,4 @@ Operational docs stay at the repo root: `CHEATSHEET.md` (run commands) and `TROU
 | Travel to pin | `processors/travel.py`, `navigation.py` | `skills/travel.md` |
 | Clear | `processors/clear.py`, `pursue.py`, `whisper_completion.py` | `skills/clear.md` |
 | Combat | `processors/combat.py`, `combat/` | `skills/combat.md` |
+| Helltide farm | `processors/helltide_farm.py`, `helltide_panel.py` | `skills/helltide_farm.md` |

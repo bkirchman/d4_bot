@@ -20,11 +20,18 @@ class PursueMode:
         stall_exclusion_degrees: float | None = None,
         max_wall_exclusions: int | None = None,
         log_stream: TextIO | None = None,
+        target_bands: tuple[str, ...] = ("red",), keep_walking: bool = False,
     ) -> None:
         if latency_frames < 0:
             raise ValueError("latency_frames must be non-negative")
         if isinstance(pursue_stop_radius_px, bool) or not isinstance(pursue_stop_radius_px, int) or pursue_stop_radius_px < 0:
             raise ValueError("pursue_stop_radius_px must be a non-negative integer")
+        if (not isinstance(target_bands, tuple) or not target_bands
+                or any(not isinstance(band, str) or not band for band in target_bands)
+                or len(set(target_bands)) != len(target_bands)):
+            raise ValueError("target_bands must be a non-empty tuple of unique names")
+        if type(keep_walking) is not bool:
+            raise ValueError("keep_walking must be a boolean")
         if (stall_exclusion_seconds is None) != (stall_exclusion_degrees is None):
             raise ValueError("both stall exclusion settings are required together")
         for name, value in (("stall_exclusion_seconds", stall_exclusion_seconds),
@@ -45,6 +52,9 @@ class PursueMode:
         )
         self._driver = SteeringDriver(commands, latency_frames, navigation_config, self._stuck_monitor)
         self._stop_radius = pursue_stop_radius_px
+        self.target_bands = target_bands
+        self.keep_walking = keep_walking
+        self.walking_no_target = False
         self._stall_exclusion_seconds = stall_exclusion_seconds
         self._stall_exclusion_degrees = stall_exclusion_degrees
         if max_wall_exclusions is not None and (type(max_wall_exclusions) is not int or max_wall_exclusions < 0):
@@ -117,8 +127,10 @@ class PursueMode:
     def _target(self, state: GameState, timestamp: float) -> ClusterBearing | None:
         dots = state.minimap_enemy_dots
         if not self._exclusion_active(timestamp):
-            red = dots.by_band.get("red") if dots is not None else None
-            return red.nearest_cluster if red is not None else None
+            clusters = (dots.by_band[band].nearest_cluster for band in self.target_bands
+                        if dots is not None and band in dots.by_band)
+            return min((cluster for cluster in clusters if cluster is not None),
+                       key=lambda cluster: cluster.distance, default=None)
         if dots is None:
             return None
         if dots.bearing_radius_px is None:
@@ -127,7 +139,7 @@ class PursueMode:
         candidates = []
         for dot in dots.dots:
             distance = math.hypot(dot.dx, dot.dy)
-            if dot.band != "red" or distance == 0 or distance > dots.bearing_radius_px:
+            if dot.band not in self.target_bands or distance == 0 or distance > dots.bearing_radius_px:
                 continue
             angle = math.atan2(dot.dy, dot.dx)
             difference = abs(math.degrees(math.atan2(
@@ -147,7 +159,7 @@ class PursueMode:
         dots = state.minimap_enemy_dots
         if not self._exclusion_active(timestamp) or state.enemy_present or state.health_status == "LOW" or dots is None:
             return True
-        if any(dot.band != "red" for dot in dots.dots) or not dots.dots:
+        if any(dot.band not in self.target_bands for dot in dots.dots) or not dots.dots:
             return True
         return self.targetable_red(state, timestamp)
 
@@ -168,18 +180,35 @@ class PursueMode:
             return None
         self.ticks += 1
         cluster = self._target(state, frame.timestamp)
+        if self.keep_walking and cluster is not None and cluster.distance <= self._stop_radius:
+            self.pursuing = False
+            self.walking_no_target = False
+            self._driver.reset_transient()
+            return None
         seeding = self._seed is not None and cluster is None
-        self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding
+        walking = (self.keep_walking and cluster is None and not seeding
+                   and (self.last_bearing is not None or self._exclusion_active(frame.timestamp)))
+        self.walking_no_target = walking
+        self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding or walking
         if self.pursuing:
             self.pursuing_ticks += 1
         steering = self._seed if seeding else None
+        if walking:
+            if self._exclusion_active(frame.timestamp):
+                assert self._excluded_bearing is not None
+                steering = SteeringVector(-math.cos(self._excluded_bearing), -math.sin(self._excluded_bearing))
+            else:
+                assert self.last_bearing is not None
+                x, y = self.last_bearing[:2]
+                length = math.hypot(x, y)
+                steering = SteeringVector(x / length, y / length)
         if self.pursuing and cluster is not None:
             stale_after = self._driver.direction_stale_after_frame_id()
             if state.enemy_nearby_frame_id is not None and (
                 stale_after is None or state.enemy_nearby_frame_id > stale_after
             ):
                 steering = SteeringVector(cluster.dx / cluster.distance, cluster.dy / cluster.distance)
-        if self._exclusion_active(frame.timestamp) and cluster is None:
+        if self._exclusion_active(frame.timestamp) and cluster is None and not walking:
             self._driver.reset_transient()
             self._stuck_monitor.reset_window()
             return None
@@ -224,7 +253,7 @@ class PursueMode:
         if action is not None:
             if cluster is not None:
                 self.last_bearing = (cluster.dx, cluster.dy, cluster.distance)
-            else:
+            elif not walking or self._exclusion_active(frame.timestamp):
                 assert steering is not None
                 self.last_bearing = (steering.x, steering.y, 1.0)
             self.bursts_sent += 1

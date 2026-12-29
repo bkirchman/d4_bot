@@ -47,6 +47,16 @@ def test_stage_facts_and_statuses_are_json_safe():
     assert to_skill_result("SELECT", child, "unknown", 1, 2, 1).facts == {"unmapped": True}
 
 
+def test_farm_outcomes_and_facts():
+    child = SimpleNamespace(cinders_start=100, cinders_end=500, deaths=2, town_outcome="in_town")
+    for outcome, status in (("cinder_target", "ok"), ("time_cap", "ok"), ("helltide_over", "ok"),
+                            ("no_progress", "failed"), ("too_many_deaths", "failed"),
+                            ("revive_failed", "failed"), ("left_world", "aborted")):
+        result = to_skill_result("FARM", child, outcome, 1, 2, 1)
+        assert result.status == status
+        assert result.facts == {"cinders_start": 100, "cinders_end": 500, "deaths": 2, "town_outcome": "in_town"}
+
+
 def test_processor_outcomes_are_mapped():
     import ast
     from pathlib import Path
@@ -64,6 +74,7 @@ def test_processor_outcomes_are_mapped():
         "processors/travel.py": ("TRAVEL", "CLEAR"),
         "processors/navigation.py": ("TRAVEL", "CLEAR"),
         "processors/clear.py": ("CLEAR",),
+        "processors/helltide_farm.py": ("FARM",),
         "processors/combat.py": ("TRAVEL", "CLEAR"),
         "recovery.py": ("TRAVEL", "CLEAR"),
     }

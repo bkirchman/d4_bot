@@ -1,0 +1,32 @@
+helltide_farm:
+  cinder_target: 5000 # PLACEHOLDER
+  time_cap_seconds: 1200 # PLACEHOLDER
+  no_progress_seconds: 300 # PLACEHOLDER
+  panel_missing_reads: 5 # PLACEHOLDER
+  panel_missing_seconds: 3 # PLACEHOLDER
+  ended_timer_seconds: 60
+  max_restarts: 3 # PLACEHOLDER
+  restart_window_seconds: 300 # PLACEHOLDER
+  revive_delay_seconds: 3 # PLACEHOLDER
+  revive_retry_seconds: 5 # PLACEHOLDER
+  revive_attempts: 3 # PLACEHOLDER
+  world_return_seconds: 1 # PLACEHOLDER
+  world_return_timeout_seconds: 30 # PLACEHOLDER
+  max_deaths: 5 # PLACEHOLDER
+  town_clear_seconds: 20 # PLACEHOLDER
+  town_attempts: 3 # PLACEHOLDER
+  status_interval_seconds: 10
+  pursue_stop_radius_px: 30 # PLACEHOLDER
+  stall_exclusion_seconds: 20 # PLACEHOLDER
+  stall_exclusion_degrees: 45 # PLACEHOLDER
+  max_wall_exclusions: 8
+  navigation_overrides:
+    recovery_reapproach_offsets_degrees: [60, -60, 120, -120]
+    stuck_window_seconds: 1.5
+  travel:
+    min_navigate_dwell_ticks: 12 # PLACEHOLDER
+    reengage_cooldown_ticks: 60 # PLACEHOLDER
+    travel_timeout_seconds: 7200 # PLACEHOLDER
+    max_combat_timeouts: 3 # PLACEHOLDER
+    history_capacity: 64
+    record_output_dir: frames/helltide_farm

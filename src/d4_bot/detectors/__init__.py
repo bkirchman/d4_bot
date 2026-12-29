@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 
 SUPPORTED_DETECTOR_TYPES = (
     "yolo", "roi_motion", "color_match", "template_match", "fill_level", "screen_mode", "bordered_bar", "dot_count",
-    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "interact_prompt", "map_hover", "map_icons", "map_pan", "map_legend", "minimap_crow",
+    "segment_bar", "bar_fill", "reward_dialog", "teleport_dialog", "interact_label", "interact_prompt", "map_hover", "map_icons", "map_pan", "map_legend", "minimap_crow", "helltide_panel",
 )
 
 
@@ -71,7 +71,7 @@ def build_detectors(
     config_paths = sorted(detector_path.glob("*.yaml"))
     if include is None:
         # Map detectors are reserved for an explicitly selected map-pan consumer.
-        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog", "interact_prompt", "minimap_crow")]
+        config_paths = [path for path in config_paths if path.stem not in ("map_hover", "map_icons", "map_pan", "map_legend", "teleport_dialog", "interact_prompt", "minimap_crow", "helltide_panel")]
     else:
         available = {path.stem for path in config_paths}
         for name in include:
@@ -95,6 +95,14 @@ def build_detectors(
                 f"detector config '{cfg_path}' has unsupported type '{detector_type}'. "
                 f"Supported types: {', '.join(SUPPORTED_DETECTOR_TYPES)}"
             )
+
+        if detector_type == "helltide_panel":
+            from d4_bot.helltide_panel import HelltidePanelReader
+
+            if text_engine is None or season is None:
+                raise ValueError("helltide_panel requires a text engine and season")
+            detectors[detector_name] = HelltidePanelReader(config_dir, season, text_engine, cfg, rois)
+            continue
 
         if detector_type == "screen_mode":
             cadence_value = _require_key(cfg, "cadence", cfg_path)

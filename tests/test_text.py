@@ -55,6 +55,8 @@ def test_shipped_text_config_and_vocabulary() -> None:
         "zone": ((1655, 8, 150, 30), None),
         "difficulty": ((1760, 288, 105, 28), None),
         "timer": ((1715, 380, 65, 26), "0123456789:"),
+        "helltide_cinders": ((1418, 136, 78, 32), "0123456789,"),
+        "helltide_timer": ((1520, 43, 62, 33), "0123456789:"),
     }
     assert config.regions["target_bar"].profile == config.profiles["plain"]
     assert config.regions["zone"].profile == config.profiles["plain"]

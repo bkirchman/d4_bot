@@ -19,6 +19,7 @@ from d4_bot.detectors.map_legend import MapLegendResult
 from d4_bot.enemy import EnemyConfig
 from d4_bot.health import HealthConfig
 from d4_bot.objective_tracker import ObjectiveTrackerResult
+from d4_bot.helltide_panel import HelltidePanelResult
 from framework.contrib.detection import BorderedBarResult, DebouncedFlag, FillLevelResult, ScreenModeResult
 from framework.contrib.ml import Detection
 from framework.interfaces import StampedFrame
@@ -81,6 +82,8 @@ class GameState:
     minimap_crow: MinimapCrowResult | None = None
     objective_tracker: ObjectiveTrackerResult | None = None
     objective_tracker_frame_id: int | None = None
+    helltide_panel: HelltidePanelResult | None = None
+    helltide_panel_frame_id: int | None = None
 
     @property
     def enemy_engaged(self) -> bool:
@@ -284,6 +287,13 @@ class GameStateUpdater:
         if screen_mode != "IN_WORLD":
             objective_tracker = None
 
+        helltide_panel = detector_results.get("helltide_panel")
+        if helltide_panel is not None and not isinstance(helltide_panel, HelltidePanelResult):
+            raise TypeError("Reader 'helltide_panel' must return HelltidePanelResult or None")
+        helltide_panel_frame_id = getattr(self._detectors.get("helltide_panel"), "last_inference_frame_id", None)
+        if screen_mode != "IN_WORLD":
+            helltide_panel = None
+
         reward_dialog = detector_results.get("reward_dialog")
         if reward_dialog is not None and not isinstance(reward_dialog, RewardDialogResult):
             raise TypeError("Detector 'reward_dialog' must return RewardDialogResult or None")
@@ -404,6 +414,8 @@ class GameStateUpdater:
             whisper_silenced_frame_id=whisper_silenced_frame_id,
             objective_tracker=objective_tracker,
             objective_tracker_frame_id=objective_tracker_frame_id,
+            helltide_panel=helltide_panel,
+            helltide_panel_frame_id=helltide_panel_frame_id,
             reward_dialog=reward_dialog,
             reward_dialog_frame_id=reward_dialog_frame_id,
             teleport_dialog=teleport_dialog,

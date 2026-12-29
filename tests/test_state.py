@@ -135,6 +135,28 @@ def _frame(frame_id: int) -> StampedFrame:
     )
 
 
+def test_helltide_panel_origin_and_type():
+    from d4_bot.helltide_panel import HelltidePanelResult
+    panel = HelltidePanelResult(True, .9, 20, 100, 4, 3)
+    class Reader:
+        last_inference_frame_id = 4
+        def update(self, frame):
+            return panel
+    class Screen:
+        mounted_evidence = ()
+        last_inference_frame_id = 5
+        def update(self, frame):
+            return ScreenModeResult("IN_WORLD", "IN_WORLD", ())
+    updater = GameStateUpdater({"helltide_panel": Reader(), "screen_mode": Screen()}, _health_config())
+    state = updater.update(_frame(5))
+    assert state.helltide_panel is panel and state.helltide_panel_frame_id == 4
+    class Bad(Reader):
+        def update(self, frame):
+            return "invalid"
+    with pytest.raises(TypeError, match="helltide_panel"):
+        GameStateUpdater({"helltide_panel": Bad()}, _health_config()).update(_frame(5))
+
+
 def test_gamestate_defaults_and_immutability() -> None:
     state = GameState(
         frame_id=42,
