@@ -58,6 +58,14 @@ minimap_walls:
     lost_scroll_reads: 3 # PLACEHOLDER: bad scroll readings in a row that forget the spots
     max_spot_stalls: 3 # PLACEHOLDER: only the spots of this many newest stalls are remembered
     max_route_images: 40 # minimap PNGs saved per recorded run
+    roam_enabled: true # with nothing to chase, walk to unexplored floor
+    roam_after_seconds: 5 # PLACEHOLDER: without a target this long
+    roam_border_px: 10 # PLACEHOLDER: floor this close to the minimap edge goes on beyond it
+    roam_trail_skip_px: 30 # PLACEHOLDER: floor this close to the trail has been visited
+    roam_reach_px: 10 # PLACEHOLDER
+    roam_floor_radius_px: 40 # PLACEHOLDER: the floor this close sets the Helltide redness
+    roam_floor_ratio: 0.7 # PLACEHOLDER: floor below this share of that redness is outside
+    roam_pale_min_area: 1000 # PLACEHOLDER: smaller pale patches away from the edge are map icons
   diag: # offline scoring only
     sample_every_frames: 64
     walk_start_every_frames: 128

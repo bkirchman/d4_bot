@@ -97,6 +97,28 @@ def read_walls(frame_image: np.ndarray, config: MinimapWallsConfig) -> WallMap:
     return WallMap(wall > 0, clarity, readable, (width // 2, height // 2), edge_share)
 
 
+def pale_floor(frame_image: np.ndarray, wall_map: WallMap, config: MinimapWallsConfig) -> np.ndarray | None:
+    """Floor much less red than the floor around the player: outside the Helltide. None if there is none near."""
+    crop = _crop(frame_image, config)
+    blurred = cv2.medianBlur(crop, config.blur_kernel).astype(np.int16)
+    redness = blurred[:, :, 2] - blurred[:, :, 1]
+    floor = ~wall_map.wall & ~_ignored_mask(crop, config)
+    height, width = floor.shape
+    ys, xs = np.ogrid[:height, :width]
+    ox, oy = wall_map.origin
+    near = floor & (np.hypot(xs - ox, ys - oy) <= config.router.roam_floor_radius_px)
+    if not near.any():
+        return None
+    pale = floor & (redness < config.router.roam_floor_ratio * float(np.median(redness[near])))
+    # White and grey map icons are pale too; a small patch away from the edge is one of those.
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(pale.astype(np.uint8), connectivity=8)
+    left, top, w, h, area = stats.T
+    keep = ((area >= config.router.roam_pale_min_area) | (left == 0) | (top == 0)
+            | (left + w == width) | (top + h == height))
+    keep[0] = False
+    return keep[labels]
+
+
 def planning_mask(
     wall_map: WallMap, config: MinimapWallsConfig, extra_blocked: Iterable[tuple[float, float, float]] = (),
 ) -> np.ndarray:
@@ -167,6 +189,40 @@ def _astar(free: np.ndarray, start: tuple[int, int], goal: tuple[int, int]) -> l
                 parent[(nx, ny)] = cell
                 heapq.heappush(queue, (total + remaining(nx, ny), total, (nx, ny)))
     return []
+
+
+def reachable_floor(
+    wall_map: WallMap, config: MinimapWallsConfig, extra_blocked: Iterable[tuple[float, float, float]] = (),
+) -> tuple[np.ndarray, np.ndarray]:
+    """Offsets of the route-grid cells that can be walked to, and how far each is along the floor."""
+    blocked = planning_mask(wall_map, config, extra_blocked)
+    ox, oy = wall_map.origin
+    cell, half = config.cell_px, config.cell_px // 2
+    free = (~blocked[half::cell, half::cell]).tolist()
+    rows, columns = len(free), len(free[0])
+    start = (min(ox // cell, columns - 1), min(oy // cell, rows - 1))
+    free[start[1]][start[0]] = True
+    diagonal = math.sqrt(2)
+    moves = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+             (1, 1, diagonal), (1, -1, diagonal), (-1, 1, diagonal), (-1, -1, diagonal))
+    cost = {start: 0.0}
+    queue = [(0.0, start)]
+    while queue:
+        spent, (x, y) = heapq.heappop(queue)
+        if spent > cost[(x, y)]:
+            continue
+        for dx, dy, step in moves:
+            nx, ny = x + dx, y + dy
+            if not (0 <= nx < columns and 0 <= ny < rows) or not free[ny][nx]:
+                continue
+            if dx and dy and not (free[y][nx] and free[ny][x]):
+                continue
+            total = spent + step
+            if total < cost.get((nx, ny), math.inf):
+                cost[(nx, ny)] = total
+                heapq.heappush(queue, (total, (nx, ny)))
+    offsets = np.array([(half + cell * x - ox, half + cell * y - oy) for x, y in cost], dtype=float)
+    return offsets, cell * np.array(list(cost.values()))
 
 
 def find_route(

@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.contrib.config import load_layered_config
 
+from d4_bot.fake_enemies import FakeEnemyConfig
 from d4_bot.travel import TravelConfig
 
 
@@ -37,7 +38,7 @@ class HelltideFarmConfig:
     routing_enabled: bool
     navigation_overrides: dict[str, Any]
     travel: TravelConfig
-
+    fake_enemies: FakeEnemyConfig
     def __post_init__(self) -> None:
         for name in ("cinder_target", "panel_missing_reads", "revive_attempts", "town_attempts"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
@@ -71,6 +72,8 @@ class HelltideFarmConfig:
             raise ValueError("invalid navigation override recovery_reapproach_offsets_degrees")
         if not isinstance(self.travel, TravelConfig):
             raise ValueError("travel must be a TravelConfig")
+        if not isinstance(self.fake_enemies, FakeEnemyConfig):
+            raise ValueError("fake_enemies must be a FakeEnemyConfig")
 
 
 def load_helltide_farm_config(config_dir: str | Path, season: str) -> HelltideFarmConfig:
@@ -83,7 +86,11 @@ def load_helltide_farm_config(config_dir: str | Path, season: str) -> HelltideFa
     required = {field.name for field in fields(HelltideFarmConfig)}
     if required - values.keys():
         raise ValueError(f"helltide_farm missing keys: {sorted(required - values.keys())}")
-    if not isinstance(values["travel"], dict):
-        raise ValueError("helltide_farm travel must be a mapping")
-    travel = TravelConfig(**values["travel"])
-    return HelltideFarmConfig(**{name: values[name] for name in required if name != "travel"}, travel=travel)
+    for name in ("travel", "fake_enemies"):
+        if not isinstance(values[name], dict):
+            raise ValueError(f"helltide_farm {name} must be a mapping")
+    fakes = values["fake_enemies"]
+    if set(fakes) != {field.name for field in fields(FakeEnemyConfig)}:
+        raise ValueError(f"fake_enemies needs exactly these keys: {[field.name for field in fields(FakeEnemyConfig)]}")
+    nested = {"travel": TravelConfig(**values["travel"]), "fake_enemies": FakeEnemyConfig(**fakes)}
+    return HelltideFarmConfig(**{name: values[name] for name in required if name not in nested}, **nested)

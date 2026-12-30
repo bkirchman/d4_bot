@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from d4_bot.detectors.minimap_pin import MinimapPinResult
 from d4_bot.detectors.minimap_crow import MinimapCrowResult
-from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsResult
+from d4_bot.detectors.minimap_enemy_dots import DotBlob, MinimapEnemyDotsResult
 from d4_bot.detectors.segment_bar import SegmentBarResult
 from d4_bot.detectors.bar_fill import BarFillResult
 from d4_bot.detectors.reward_dialog import RewardDialogResult
@@ -149,6 +149,8 @@ class GameStateUpdater:
             )
         self._enemy_nearby_frame_id: int | None = None
         self._minimap_enemy_dots: MinimapEnemyDotsResult | None = None
+        # Optional: per frame, which dots to leave out (see FakeEnemies.dot_filter).
+        self.dot_filter: Callable[[StampedFrame], Callable[[DotBlob], bool] | None] | None = None
 
     def update(self, frame: StampedFrame) -> GameState:
         detector_results: dict[str, Any] = {}
@@ -227,6 +229,10 @@ class GameStateUpdater:
         nearby_result = detector_results.get("minimap_enemy_dots")
         if nearby_result is not None and not isinstance(nearby_result, MinimapEnemyDotsResult):
             raise TypeError("Detector 'minimap_enemy_dots' must return MinimapEnemyDotsResult or None")
+        if nearby_result is not None and self.dot_filter is not None:
+            drop = self.dot_filter(frame)
+            if drop is not None:
+                nearby_result = self._detectors["minimap_enemy_dots"].without(nearby_result, drop)
         if nearby_result is not None:
             self._minimap_enemy_dots = nearby_result
         enemy_nearby = False

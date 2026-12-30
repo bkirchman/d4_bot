@@ -17,6 +17,9 @@
 - far-dot stall: no bar, nearest dot ≥ `far_dot_px` for `far_stall_window_seconds`
 - static stall: no bar, cluster distance and count unchanged for `static_stall_window_seconds`
 
+The Helltide farm also learns still dots that are not enemies and removes them from the state
+([fake enemies](helltide_farm.md)).
+
 **Outcomes:** `combat_clear` (idle for `idle_clear_seconds`), `combat_timeout` (one engagement longer than `engagement_timeout_seconds`), `max_engagements`, plus survival outcomes (`character_dead`, `left_world`). In episodic mode an episode result is reported to the arbiter instead of ending the run.
 
 **Survival** (`survival.py`, shared): it drinks a potion on `health_low` (with a cooldown) and returns `character_dead` or `left_world` (out of world for more than `left_world_seconds` (3 s) without an expected absence).

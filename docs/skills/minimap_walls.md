@@ -54,9 +54,29 @@ Settings are under `router`; events are `wall_spot`, `route_start`, `route_end`,
 Every run saves full frames in `<record-dir>/stuck/`: stalls at most every `stuck_image_seconds`
 and each escape start, `max_stuck_images` in all.
 
+## Roaming
+
+With `keep_walking` and `roam_enabled`, after `roam_after_seconds` with no target and no route or
+escape, the router walks to unexplored floor. Any target ends it at once.
+
+- `reachable_floor(wall_map, config, extra_blocked)` gives the floor the player can walk to and its
+  distance along the floor. Spots and trap zones are blocked.
+- `pale_floor(frame, wall_map, config)` marks ground outside the Helltide, off limits to goal and
+  path: red minus green below `roam_floor_ratio` times the median within `roam_floor_radius_px`.
+  Pale patches under `roam_pale_min_area` px that don't touch the minimap edge are map icons.
+- Goal: the farthest floor within `roam_border_px` of the minimap edge, else the farthest floor,
+  skipping `roam_trail_skip_px` around the trail. With nothing left, the floor farthest from the
+  trail. It is reached within `roam_reach_px`; then the next one is picked.
+- A stall learns a spot and replans; after `route_max_stalls`, or `route_max_seconds`, the goal is
+  given up and avoided for `spot_ttl_seconds`. An unreadable map keeps the last direction.
+
+Events are `roam_start` (goal, length, border) and `roam_end` (reason, seconds).
+
 ## Limits
 
 - Walls within `player_radius_px` (14) of the player are hidden by the arrow.
 - Thin ledge lines are missed (`helltide_run_02` frame 12355, straight south).
 - An icon drawn over a wall can leave a floor patch there.
 - On an unseen ledge a route only steps around the learned spots (about 15 px) and may hit it again.
+- The Helltide's redness is uneven in places (`helltide_run_02` frame 3001: 17% of reachable floor
+  reads as pale).

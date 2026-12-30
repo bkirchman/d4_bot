@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -319,21 +319,8 @@ class MinimapEnemyDotsDetector:
             if band.name in self.engage_bands:
                 blobs.extend(band_blobs)
         blobs.sort(key=lambda dot: dot.dx ** 2 + dot.dy ** 2)
-        dots = tuple(blobs)
-        distances = [dot.dx ** 2 + dot.dy ** 2 for dot in dots]
-        nearby = sum(distance <= self.radius_px ** 2 for distance in distances)
-        summary = self._summarize(blobs)
         return MinimapEnemyDotsResult(
-            dots_total=len(distances),
-            dots_in_radius=nearby,
-            present=summary.est_in_radius >= self.min_dots,
-            diagnostic_counts={
-                radius: sum(distance <= radius ** 2 for distance in distances)
-                for radius in self.diagnostic_radii
-            },
-            dots=dots,
-            est_in_radius=summary.est_in_radius,
-            nearest_cluster=summary.nearest_cluster,
+            **self._totals(tuple(blobs)),
             by_band=by_band,
             bearing_radius_px=self.bearing_radius_px,
             icons_ignored=icons_ignored,
@@ -362,6 +349,33 @@ class MinimapEnemyDotsDetector:
             dots_total=len(dots),
             est_in_radius=est_in_radius,
             nearest_cluster=nearest_cluster,
+        )
+
+    def without(self, result: MinimapEnemyDotsResult,
+                drop: Callable[[DotBlob], bool]) -> MinimapEnemyDotsResult:
+        """The result as if the dots drop() names had not been seen."""
+        dots = tuple(dot for dot in result.dots if not drop(dot))
+        if len(dots) == len(result.dots):
+            return result
+        by_band = dict(result.by_band)
+        for name in self.engage_bands:
+            by_band[name] = self._summarize([dot for dot in dots if dot.band == name])
+        return replace(result, by_band=by_band, **self._totals(dots))
+
+    def _totals(self, dots: tuple[DotBlob, ...]) -> dict[str, Any]:
+        distances = [dot.dx ** 2 + dot.dy ** 2 for dot in dots]
+        summary = self._summarize(list(dots))
+        return dict(
+            dots_total=len(distances),
+            dots_in_radius=sum(distance <= self.radius_px ** 2 for distance in distances),
+            present=summary.est_in_radius >= self.min_dots,
+            diagnostic_counts={
+                radius: sum(distance <= radius ** 2 for distance in distances)
+                for radius in self.diagnostic_radii
+            },
+            dots=dots,
+            est_in_radius=summary.est_in_radius,
+            nearest_cluster=summary.nearest_cluster,
         )
 
     def update(self, frame: StampedFrame) -> MinimapEnemyDotsResult | None:

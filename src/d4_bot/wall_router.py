@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
@@ -13,8 +14,8 @@ import numpy as np
 from framework.interfaces import StampedFrame
 
 from d4_bot.detectors.minimap_enemy_dots import DotBlob
-from d4_bot.minimap_walls import (Offset, Route, WallMap, find_route, minimap_shift, read_walls,
-                                  straight_line_clear)
+from d4_bot.minimap_walls import (Offset, Route, WallMap, find_route, minimap_shift, pale_floor, reachable_floor,
+                                  read_walls, straight_line_clear)
 from d4_bot.minimap_walls_config import MinimapWallsConfig
 from d4_bot.state import GameState
 from d4_bot.steering import SteeringVector
@@ -104,6 +105,33 @@ class WallRouter:
         self._bad_reads = 0
         self._walls: WallMap | None = None
         self._walls_frame_id = -1
+        self._followed: list[list[list[float]]] = []  # other owners' points that scroll with the map
+        self._roam: list[float] | None = None  # goal
+        self._roam_path: _Path | None = None
+        self._roam_started = 0.0
+        self._roam_stalls = 0
+        self._roam_failed: list[list[float]] = []  # dx, dy, added
+        self.roam_requested = False  # roam without waiting
+
+    @property
+    def roaming(self) -> bool:
+        return self._roam is not None
+
+    @property
+    def roam_goal(self) -> Offset | None:
+        return None if self._roam is None else (self._roam[0], self._roam[1])
+
+    def follow(self, points: list[list[float]]) -> None:
+        """Keep a list of [x, y, ...] points on the map; it is emptied when the scroll is lost."""
+        self._followed.append(points)
+
+    def track(self, frame: StampedFrame) -> None:
+        """Bring everything up to date with this frame. A bad reading is left to the regular samples."""
+        self._track(frame, tentative=True)
+
+    def walled(self, frame: StampedFrame, offset: Offset) -> bool:
+        """Whether map walls, not learned spots, block the straight line to offset."""
+        return not straight_line_clear(self._read(frame), offset, self.config)
 
     @property
     def active(self) -> bool:
@@ -156,7 +184,7 @@ class WallRouter:
         self._log("wall_spot", frame, direction=[round(x, 3), round(y, 3)], spots=len(self._spots),
                   trail_points=len(self._trail), stalls_nearby=self._stalls_nearby(frame.timestamp))
         if frame.timestamp - self._stuck_image_at >= self.settings.stuck_image_seconds:
-            if self._save_stuck(frame, "stall"):
+            if self.save_stuck(frame, "stall"):
                 self._stuck_image_at = frame.timestamp
 
     def _stalls_nearby(self, timestamp: float) -> int:
@@ -174,6 +202,7 @@ class WallRouter:
             return False
         self._latest = frame
         self.end_route("escape", timestamp)
+        self.end_roam("escape", timestamp)
         self._log("escape_start", frame, trail_points=len(self._trail),
                   stalls_nearby=self._stalls_nearby(timestamp))
         self._escape = _Path(reversed(self._trail))
@@ -182,7 +211,7 @@ class WallRouter:
         self._escape_started = self._escape_steered = timestamp
         self._escape_paused = False
         self._read(frame)
-        self._save_stuck(frame, "escape")
+        self.save_stuck(frame, "escape")
         return True
 
     def escape_stalled(self, timestamp: float) -> bool:
@@ -367,9 +396,141 @@ class WallRouter:
                     {"readable": self._walls.readable, "edge_share": round(self._walls.edge_share, 4)})
             self._log("route_end", self._latest, reason=reason, seconds=round(now - self._route_started, 2), **read)
 
+    def start_roam(self, frame: StampedFrame, timestamp: float) -> bool:
+        """Pick unexplored floor to walk to; False if the map gives none."""
+        if not self.settings.roam_enabled:
+            return False
+        self._latest = frame
+        self._track(frame)
+        walls = self._roam_walls(frame)
+        if walls is None:
+            return False
+        choice = self._roam_choice(walls)
+        if choice is None:
+            return False
+        goal, border = choice
+        route = self._find_route(walls, goal)
+        if route is None:
+            return False
+        self._roam, self._roam_path = list(goal), _Path(route.points)
+        self._roam_started, self._roam_stalls, self.roam_requested = timestamp, 0, False
+        self._log("roam_start", frame, goal=[round(value, 1) for value in goal],
+                  length=round(route.length, 1), border=border)
+        return True
+
+    def roam_steering(self, frame: StampedFrame, timestamp: float) -> SteeringVector | None:
+        """Direction along the roam path, or None after ending it."""
+        if self._roam is None:
+            return None
+        self._latest = frame
+        if timestamp - self._roam_started >= self.settings.route_max_seconds:
+            self._abandon_roam("timeout", timestamp)
+            return None
+        self._track(frame)
+        if self._roam is None:
+            return None
+        if math.hypot(*self._roam) <= self.settings.roam_reach_px:
+            self.end_roam("reached", timestamp)
+            return None
+        waypoint = self._roam_waypoint(frame, timestamp)
+        if waypoint is None:
+            return None
+        length = math.hypot(*waypoint)
+        if not length:
+            self._abandon_roam("no_route", timestamp)
+            return None
+        return SteeringVector(waypoint[0] / length, waypoint[1] / length)
+
+    def roam_stalled(self, frame: StampedFrame, timestamp: float) -> bool:
+        """Replan after a stall while roaming; True if that ended this goal."""
+        if self._roam is None:
+            return False
+        self._latest = frame
+        self._roam_stalls += 1
+        if self._roam_stalls >= self.settings.route_max_stalls:
+            self._abandon_roam("max_stalls", timestamp)
+            return True
+        self._track(frame)
+        return self._roam is None or self._roam_waypoint(frame, timestamp) is None
+
+    def end_roam(self, reason: str, timestamp: float | None = None) -> None:
+        if self._roam is None:
+            return
+        self._roam = self._roam_path = None
+        if self._latest is not None:
+            now = self._latest.timestamp if timestamp is None else timestamp
+            self._log("roam_end", self._latest, reason=reason, seconds=round(now - self._roam_started, 2))
+
+    def _abandon_roam(self, reason: str, timestamp: float) -> None:
+        """End a goal that could not be reached, and don't pick it again."""
+        assert self._roam is not None
+        self._roam_failed.append([*self._roam, timestamp])
+        self.end_roam(reason, timestamp)
+
+    def _roam_walls(self, frame: StampedFrame) -> WallMap | None:
+        """The wall map with floor outside the Helltide blocked, or None if the map can't be read."""
+        walls = self._read(frame)
+        if not walls.readable:
+            return None
+        pale = pale_floor(frame.frame, walls, self.config)
+        return None if pale is None else replace(walls, wall=walls.wall | pale)
+
+    def _roam_choice(self, walls: WallMap) -> tuple[Offset, bool] | None:
+        """(goal, whether it is at the minimap edge)."""
+        zones = self._zone_circles()
+        newest = max((spot[4] for spot in self._spots), default=0)
+        for spots in (self.spots, [tuple(spot[:3]) for spot in self._spots if spot[4] == newest]):
+            offsets, distances = reachable_floor(walls, self.config, [*spots, *zones])
+            keep = distances > self.settings.roam_reach_px
+            if keep.any():
+                break
+        else:
+            return None
+        offsets, distances = offsets[keep], distances[keep]
+        visited = np.array([(0.0, 0.0), *self.trail, *((x, y) for x, y, _ in self._roam_failed)])
+        gap = np.full(len(offsets), np.inf)
+        for point in visited:
+            np.minimum(gap, np.hypot(*(offsets - point).T), out=gap)
+        height, width = walls.wall.shape
+        pixels = offsets + walls.origin
+        edge = np.minimum(pixels, (width - 1, height - 1) - pixels).min(axis=1) <= self.settings.roam_border_px
+        fresh = gap > self.settings.roam_trail_skip_px
+        if fresh.any():
+            pool = fresh & edge if (fresh & edge).any() else fresh
+            index = int(np.argmax(np.where(pool, distances, -1.0)))
+        else:
+            index = int(np.argmax(gap))
+        return (float(offsets[index, 0]), float(offsets[index, 1])), bool(edge[index])
+
+    def _roam_waypoint(self, frame: StampedFrame, timestamp: float) -> Offset | None:
+        assert self._roam is not None and self._roam_path is not None
+        walls = self._roam_walls(frame)
+        if walls is None:
+            self.end_roam("unreadable", timestamp)
+            return None
+        self._roam_path.advance(self.config.lookahead_px)
+        gx, gy = round(walls.origin[0] + self._roam[0]), round(walls.origin[1] + self._roam[1])
+        height, width = walls.wall.shape
+        route = None
+        if not (0 <= gx < width and 0 <= gy < height):
+            if not self._roam_path.done(self.settings.trail_spacing_px):
+                return self._roam_path.target(self.config.lookahead_px)
+        else:
+            route = self._find_route(walls, (self._roam[0], self._roam[1]))
+        if route is None:
+            self._abandon_roam("no_route", timestamp)
+            return None
+        self._roam_path = _Path(route.points)
+        return route.waypoint
+
     def clear(self, reason: str) -> None:
         """Forget everything learned."""
         self.end_route(reason)
+        self.end_roam(reason)
+        self.roam_requested = False
+        self._roam_failed.clear()
+        for points in self._followed:
+            points.clear()
         if self._escape is not None and self._latest is not None:
             self._log("escape_end", self._latest, reason=reason,
                       seconds=round(self._latest.timestamp - self._escape_started, 2))
@@ -444,7 +605,7 @@ class WallRouter:
         except (OSError, cv2.error):
             pass  # diagnostics must never stop the bot
 
-    def _save_stuck(self, frame: StampedFrame, kind: str) -> bool:
+    def save_stuck(self, frame: StampedFrame, kind: str) -> bool:
         if self.stuck_dir is None or self._stuck_images >= self.settings.max_stuck_images:
             return False
         self._stuck_images += 1
@@ -469,7 +630,7 @@ class WallRouter:
             self._trail.append([0.0, 0.0])
             del self._trail[:-self.settings.trail_max_points]
 
-    def _track(self, frame: StampedFrame) -> None:
+    def _track(self, frame: StampedFrame, tentative: bool = False) -> None:
         """Move everything remembered with the map."""
         if self._key is None:
             self._key = frame.frame.copy()
@@ -482,6 +643,8 @@ class WallRouter:
         dx, dy, confidence = minimap_shift(self._key, frame.frame, self.config)
         step = (dx - self._applied[0], dy - self._applied[1])
         if confidence < self.settings.min_confidence or math.hypot(*step) > self.settings.max_step_px:
+            if tentative:
+                return
             self._bad_reads += 1
             self._tracked_frame_id = frame.frame_id
             if self._bad_reads >= self.settings.lost_scroll_reads:
@@ -491,6 +654,9 @@ class WallRouter:
         self._bad_reads = 0
         self._tracked_frame_id = frame.frame_id
         for point in (*self._spots, *self._trail, *self._stall_points, *self._zones, self._trap,
+                      *self._roam_failed, *(point for points in self._followed for point in points),
+                      *([self._roam] if self._roam is not None else ()),
+                      *(self._roam_path.points if self._roam_path is not None else ()),
                       *(self._path.points if self._path is not None else ()),
                       *(self._escape.points if self._escape is not None else ())):
             point[0] += step[0]
@@ -506,6 +672,8 @@ class WallRouter:
 
     def _expire(self, timestamp: float) -> None:
         self._zones = [zone for zone in self._zones if timestamp - zone[2] < self.settings.trap_seconds]
+        self._roam_failed = [goal for goal in self._roam_failed
+                             if timestamp - goal[2] < self.settings.spot_ttl_seconds]
         self._spots = [spot for spot in self._spots
                        if timestamp - spot[3] < self.settings.spot_ttl_seconds
                        and math.hypot(spot[0], spot[1]) <= self.settings.spot_max_distance_px]

@@ -5,7 +5,18 @@ orange minimap enemy using episodic combat. With no target it keeps walking in
 the last pursuit direction; an active stall exclusion sends it away from the
 excluded bearing. The usual stuck recovery remains active.
 With `routing_enabled`, a stall first tries a way around, and repeated stalls
-retrace the walked trail ([minimap walls](minimap_walls.md)).
+retrace the walked trail. After a few seconds with no target it walks to
+unexplored Helltide floor ([minimap walls](minimap_walls.md)).
+
+**Fake enemies** (`fake_enemies.py`, needs `routing_enabled`): some map icons
+read as enemy dots. A target dot within the engage radius that stays within
+`match_px` of one map position for `seconds` of fighting, with no target bar
+and no cinder gain, is fake. Time adds up across fights; a bar, a cinder gain
+or death starts over. The field state then ignores every dot within
+`ignore_px` of it: for the run, or for `blocked_seconds` when a map wall is in
+between. Losing the map scroll forgets all marks. Marking logs `fake_enemy` and
+starts roaming if nothing else is in sight. The stuck folder also gets
+`fake_*.jpg`, and `fight_*.jpg` when a fight ends in a stall.
 
 The opt-in panel reader checks the flame and heart icons and reads only the
 flame's cinder count. It commits two consecutive cinder reads only when the

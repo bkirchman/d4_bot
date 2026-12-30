@@ -77,8 +77,11 @@ class PursueMode:
         self._seed: SteeringVector | None = None
         self.router = router
         self._pending_stall: tuple[tuple[float, float], float] | None = None
+        self._no_target_since: float | None = None
+        self._roam_retry_frame_id = -1
         if router is not None:
             router.end_route("restart")  # spots outlive a rebuilt child; its route does not
+            router.end_roam("restart")
 
     def set_seed(self, bearing: tuple[float, float] | None) -> None:
         """Walk this map-px bearing (north-up, y down, as minimap offsets) while no red target exists."""
@@ -183,12 +186,14 @@ class PursueMode:
             self._suspended = True
             if self.router is not None:
                 self.router.pause_escape()
+                self.router.end_roam("fight")
 
     def resume(self) -> None:
         if self._suspended:
             self._suspended = False
             self._driver.reset_transient()
             self.pursuing = False
+            self._no_target_since = None
             if self.router is not None:
                 self.router.end_route("fight")
 
@@ -238,6 +243,11 @@ class PursueMode:
                 return True
             if ended is not None:
                 return False
+        elif router.roaming:
+            if router.roam_stalled(frame, frame.timestamp):
+                router.start_roam(frame, frame.timestamp)
+            if not router.roaming:
+                return False
         elif not router.start(frame, state, frame.timestamp, skip=self._excluded(frame.timestamp)):
             return False
         self._driver.active_recovery = None
@@ -246,6 +256,28 @@ class PursueMode:
         else:
             self._stuck_monitor.reset_window()
         return True
+
+    def _update_roam(self, frame: StampedFrame, has_target: bool) -> None:
+        """Start roaming after a while with nothing to chase; any target ends it."""
+        router = self.router
+        assert router is not None
+        if has_target:
+            self._no_target_since = None
+            router.roam_requested = False
+            router.end_roam("target", frame.timestamp)
+            return
+        if self._no_target_since is None:
+            self._no_target_since = frame.timestamp
+        if router.roaming or router.active or router.escaping:
+            return
+        if not (router.roam_requested
+                or frame.timestamp - self._no_target_since >= router.settings.roam_after_seconds):
+            return
+        stale_after = self._driver.direction_stale_after_frame_id()
+        if (stale_after is not None and frame.frame_id <= stale_after) or frame.frame_id < self._roam_retry_frame_id:
+            return
+        if not router.start_roam(frame, frame.timestamp):
+            self._roam_retry_frame_id = frame.frame_id + router.settings.scroll_every_frames
 
     def step(self, frame: StampedFrame, state: GameState, services: Mapping[str, Any]) -> Action | None:
         if self._suspended:
@@ -258,9 +290,12 @@ class PursueMode:
                 self._stuck_monitor.reset()
             if self._pending_stall is not None:
                 self._resolve_stalled_fight(frame, state)
-        escaping = self.router is not None and self.router.escaping
-        routing = escaping or (self.router is not None and self.router.active)
         cluster = self._target(state, frame.timestamp)
+        if self.router is not None and self.keep_walking:
+            self._update_roam(frame, cluster is not None or self._seed is not None)
+        escaping = self.router is not None and self.router.escaping
+        roaming = self.router is not None and self.router.roaming
+        routing = escaping or roaming or (self.router is not None and self.router.active)
         if not routing and self.keep_walking and cluster is not None and cluster.distance <= self._stop_radius:
             self.pursuing = False
             self.walking_no_target = False
@@ -269,7 +304,7 @@ class PursueMode:
         seeding = self._seed is not None and cluster is None
         walking = (self.keep_walking and cluster is None and not seeding and not routing
                    and (self.last_bearing is not None or self._exclusion_active(frame.timestamp)))
-        self.walking_no_target = walking
+        self.walking_no_target = walking or roaming
         self.pursuing = (cluster is not None and cluster.distance > self._stop_radius) or seeding or walking or routing
         if self.pursuing:
             self.pursuing_ticks += 1
@@ -343,7 +378,12 @@ class PursueMode:
                 return steering, False, 0, False
             stale_after = self._driver.direction_stale_after_frame_id()
             if stale_after is not None and frame.frame_id <= stale_after:
-                return None if router.active or router.escaping else steering, False, 0, False
+                return None if router.active or router.escaping or router.roaming else steering, False, 0, False
+            if router.roaming:
+                routed = router.roam_steering(frame, frame.timestamp)
+                if routed is None and not router.roaming and router.start_roam(frame, frame.timestamp):
+                    routed = router.roam_steering(frame, frame.timestamp)
+                return routed or steering, False, 0, False
             if (not router.active and not router.escaping and cluster is not None
                     and router.spot_blocks((cluster.dx, cluster.dy))):
                 router.start(frame, state, frame.timestamp, skip=self._excluded(frame.timestamp))

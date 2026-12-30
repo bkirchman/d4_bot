@@ -22,6 +22,14 @@ helltide_farm:
   stall_exclusion_degrees: 45 # PLACEHOLDER
   max_wall_exclusions: 8
   routing_enabled: true # after a stall, route around walls read from the minimap
+  fake_enemies: # map icons that read as enemy dots; needs routing_enabled
+    enabled: true
+    seconds: 10 # PLACEHOLDER: still in a fight this long with no bar and no cinders (longest real one 8.4)
+    match_px: 3 # PLACEHOLDER: a dot this close to its first position has not moved
+    miss_seconds: 0.5 # PLACEHOLDER
+    forget_seconds: 60 # PLACEHOLDER
+    ignore_px: 8 # PLACEHOLDER: dots this close to a fake spot are ignored
+    blocked_seconds: 120 # PLACEHOLDER: a mark behind a wall may be a real pack
   navigation_overrides:
     recovery_reapproach_offsets_degrees: [60, -60, 120, -120]
     stuck_window_seconds: 1.5

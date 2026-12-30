@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, TextIO
 from framework.contrib.content_loops import CommandRegistry
 from framework.interfaces import Action, FrameProcessor, StampedFrame
 
+from d4_bot.fake_enemies import FakeEnemies
 from d4_bot.helltide_farm_config import HelltideFarmConfig
 from d4_bot.processors.whisper_loop import NEUTRAL
 from d4_bot.state import GameState, GameStateUpdater
@@ -26,6 +27,11 @@ class HelltideFarmProcessor(FrameProcessor):
         self.latency_frames, self.loop_margin_frames, self.log_stream = latency_frames, loop_margin_frames, log_stream
         self.state = "FARM"
         self.router = router
+        self.fakes = None
+        if router is not None and config.fake_enemies.enabled:
+            self.fakes = FakeEnemies(config.fake_enemies, router, latency_frames, self._log)
+            updaters["field"].dot_filter = self.fakes.dot_filter
+        self._seen_stalls = 0
         self.child = factories["field"]()
         self.outcome: str | None = None
         self.reason: str | None = None
@@ -94,6 +100,7 @@ class HelltideFarmProcessor(FrameProcessor):
         self.child = self.factories[kind]()
         self._neutral_pending = True
         self._seen_stuck = 0
+        self._seen_stalls = 0
         self._town_gap_since = None
 
     def _enter_town(self, timestamp: float) -> None:
@@ -191,6 +198,8 @@ class HelltideFarmProcessor(FrameProcessor):
                 self.cinders_start = panel.cinders
             if previous is None or panel.cinders > previous:
                 self._progress_at = frame.timestamp
+                if self.fakes is not None:
+                    self.fakes.reset()
             if self.death_records and self.death_records[-1]["after"] is None and (
                     panel.cinders_frame_id > self._revive_cinder_after >= 0):
                 self.death_records[-1]["after"] = panel.cinders
@@ -335,6 +344,9 @@ class HelltideFarmProcessor(FrameProcessor):
             reads = (state.enemy_present_frame_id, state.enemy_nearby_frame_id)
             if any(read is None or read < self._fresh_from for read in reads):
                 return None
+            if self.fakes is not None:
+                fighting = getattr(getattr(self.child, "mode", None), "value", None) == "fight"
+                self.fakes.observe(frame, state, self.child.last_switch_frame_id if fighting else None)
         action = self.child.step(frame, state, services)
         if self._town_casting:
             outcome = self.child.outcome
@@ -353,6 +365,11 @@ class HelltideFarmProcessor(FrameProcessor):
             if stuck_count > self._seen_stuck:
                 self._seen_stuck = stuck_count
                 self._log(frame, "stuck", count=stuck_count)
+            stalls = getattr(getattr(self.child, "counters", None), "stalls", 0)
+            if stalls > self._seen_stalls:
+                self._seen_stalls = stalls
+                if self.router is not None:
+                    self.router.save_stuck(frame, "fight")
             outcome = self.child.terminal_status
             if outcome == "left_world":
                 self._forget_walls("left_world")

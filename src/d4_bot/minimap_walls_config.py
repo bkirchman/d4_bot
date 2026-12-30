@@ -52,14 +52,25 @@ class RouterConfig:
     trap_radius_px: float
     stuck_image_seconds: float
     max_stuck_images: int
+    roam_enabled: bool
+    roam_after_seconds: float
+    roam_border_px: float
+    roam_trail_skip_px: float
+    roam_reach_px: float
+    roam_floor_radius_px: float
+    roam_floor_ratio: float
+    roam_pale_min_area: int
 
     def __post_init__(self) -> None:
         integers = ("scroll_every_frames", "goal_candidates", "route_max_stalls", "lost_scroll_reads",
                     "max_spot_stalls", "max_route_images", "trail_max_points", "escape_min_trail_points",
-                    "escape_after_stalls", "escape_max_stalls", "max_stuck_images")
+                    "escape_after_stalls", "escape_max_stalls", "max_stuck_images", "roam_pale_min_area")
         for field in fields(self):
             value = getattr(self, field.name)
-            if field.name in integers:
+            if field.name == "roam_enabled":
+                if type(value) is not bool:
+                    raise ValueError("router roam_enabled must be a boolean")
+            elif field.name in integers:
                 if type(value) is not int or value < 1:
                     raise ValueError(f"router {field.name} must be a positive integer")
             elif (isinstance(value, bool) or not isinstance(value, (int, float))
