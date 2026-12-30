@@ -36,7 +36,22 @@ minimap_walls:
     spot_max_distance_px: 150 # PLACEHOLDER
     goal_candidates: 15
     goal_track_px: 15 # PLACEHOLDER
-    route_max_seconds: 20 # PLACEHOLDER
+    route_max_seconds: 30 # PLACEHOLDER
+    detour_min_px: 60 # PLACEHOLDER: a route longer than this goes on after its dot vanishes
+    trail_spacing_px: 8 # PLACEHOLDER: walked points kept for escapes
+    trail_max_points: 60 # PLACEHOLDER
+    escape_min_trail_points: 3
+    escape_after_stalls: 4 # PLACEHOLDER: this many stalls within the window and radius mean trapped
+    escape_window_seconds: 60 # PLACEHOLDER
+    escape_radius_px: 40 # PLACEHOLDER
+    escape_distance_px: 80 # PLACEHOLDER: escaped this far from the trap
+    escape_max_stalls: 3 # PLACEHOLDER
+    escape_max_seconds: 25 # PLACEHOLDER: time spent fighting does not count
+    escape_retry_seconds: 30 # PLACEHOLDER: no new escape this long after a failed one
+    trap_seconds: 90 # PLACEHOLDER
+    trap_radius_px: 25 # PLACEHOLDER
+    stuck_image_seconds: 5 # PLACEHOLDER: least time between stall screenshots
+    max_stuck_images: 40 # per run
     route_max_stalls: 4 # PLACEHOLDER
     progress_reset_px: 25 # PLACEHOLDER
     engage_radius_px: 40 # PLACEHOLDER: same as radius_px in detectors/minimap_enemy_dots.yaml

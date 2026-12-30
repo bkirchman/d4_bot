@@ -26,7 +26,8 @@ class HelltideFarmConfig:
     world_return_seconds: float
     world_return_timeout_seconds: float
     max_deaths: int
-    town_clear_seconds: float
+    town_gap_seconds: float
+    town_give_up_seconds: float
     town_attempts: int
     status_interval_seconds: float
     pursue_stop_radius_px: int
@@ -46,7 +47,8 @@ class HelltideFarmConfig:
                 raise ValueError(f"{name} must be a non-negative integer")
         for name in ("time_cap_seconds", "no_progress_seconds", "panel_missing_seconds", "ended_timer_seconds", "restart_window_seconds",
                      "revive_delay_seconds", "revive_retry_seconds", "world_return_seconds",
-                     "world_return_timeout_seconds", "town_clear_seconds", "status_interval_seconds",
+                     "world_return_timeout_seconds", "town_gap_seconds",
+                     "town_give_up_seconds", "status_interval_seconds",
                      "stall_exclusion_seconds", "stall_exclusion_degrees"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:

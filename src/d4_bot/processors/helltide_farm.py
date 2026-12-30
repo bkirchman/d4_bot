@@ -59,8 +59,11 @@ class HelltideFarmProcessor(FrameProcessor):
         self._waiting_after_death = False
         self._stop_outcome: str | None = None
         self._stop_reason: str | None = None
-        self._town_clearing_since = 0.0
-        self._town_attempts = 0
+        self._town_since: float | None = None
+        self._town_gap_since: float | None = None
+        self._town_attempts = 0  # deaths while returning
+        self._town_casts = 0
+        self._town_last_cast = False
         self._town_casting = False
         self._revive_from_town = False
         self._town_death_exhausted = False
@@ -91,6 +94,14 @@ class HelltideFarmProcessor(FrameProcessor):
         self.child = self.factories[kind]()
         self._neutral_pending = True
         self._seen_stuck = 0
+        self._town_gap_since = None
+
+    def _enter_town(self, timestamp: float) -> None:
+        self.state = "TO_TOWN"
+        self._town_casting = False
+        self._town_gap_since = None
+        if self._town_since is None:
+            self._town_since = timestamp
 
     def _forget_walls(self, reason: str) -> None:
         if self.router is not None:
@@ -106,9 +117,7 @@ class HelltideFarmProcessor(FrameProcessor):
         self._stop_outcome, self._stop_reason = outcome, reason or outcome
         if self.state in ("REVIVE", "WAIT_WORLD"):
             return
-        self.state = "TO_TOWN"
-        self._town_casting = False
-        self._town_clearing_since = frame.timestamp
+        self._enter_town(frame.timestamp)
         if getattr(self.child, "terminal_status", None) is not None:
             self._replace("field")
 
@@ -124,9 +133,8 @@ class HelltideFarmProcessor(FrameProcessor):
         from_town = self.state == "TO_TOWN" or (
             self.state == "WAIT_WORLD" and self._waiting_after_death and self._revive_from_town)
         if from_town:
-            if self.state != "TO_TOWN" or not self._town_casting:
-                self._town_attempts += 1
-            self._town_death_exhausted = self._town_attempts >= self.config.town_attempts
+            self._town_attempts += 1
+            self._town_death_exhausted = self._town_last_cast or self._town_attempts >= self.config.town_attempts
         self._revive_from_town = from_town
         self.deaths += 1
         self.death_records.append({"before": self.cinders_end, "after": None})
@@ -286,9 +294,11 @@ class HelltideFarmProcessor(FrameProcessor):
                             self._progress_at = frame.timestamp
                             if self.deaths > self.config.max_deaths and self._stop_outcome is None:
                                 self._stop_outcome = self._stop_reason = "too_many_deaths"
-                        self.state = "TO_TOWN" if self._stop_outcome is not None else "FARM"
-                        self._town_casting = False
-                        self._town_clearing_since = frame.timestamp
+                        if self._stop_outcome is not None:
+                            self._enter_town(frame.timestamp)
+                        else:
+                            self.state = "FARM"
+                            self._town_casting = False
                         self._replace("field")
                 else:
                     self._world_seen_since = None
@@ -302,12 +312,22 @@ class HelltideFarmProcessor(FrameProcessor):
             elif self._progress_at is not None and frame.timestamp - self._progress_at >= self.config.no_progress_seconds:
                 self.request_stop(frame, "no_progress")
         if self.state == "TO_TOWN" and not self._town_casting:
+            assert self._town_since is not None
+            waited = frame.timestamp - self._town_since
             fresh_enemies = all(read is not None and read >= self._fresh_from for read in (
                 state.enemy_present_frame_id, state.enemy_nearby_frame_id))
-            if ((fresh_enemies and not state.enemy_engaged)
-                    or frame.timestamp - self._town_clearing_since >= self.config.town_clear_seconds):
+            if fresh_enemies:
+                if state.enemy_engaged:
+                    self._town_gap_since = None
+                elif self._town_gap_since is None:
+                    self._town_gap_since = frame.timestamp
+            self._town_last_cast = waited >= self.config.town_give_up_seconds
+            if self._town_last_cast or (
+                    fresh_enemies and self._town_gap_since is not None
+                    and frame.timestamp - self._town_gap_since >= self.config.town_gap_seconds):
                 self._town_casting = True
-                self._town_attempts += 1
+                self._town_casts += 1
+                self._log(frame, "town_cast", attempt=self._town_casts, seconds=round(waited, 2))
                 self._forget_walls("town")
                 self._replace("town")
                 return None
@@ -320,12 +340,13 @@ class HelltideFarmProcessor(FrameProcessor):
             outcome = self.child.outcome
             if outcome is not None:
                 self.town_outcome = outcome
-                if outcome == "in_town" or self._town_attempts >= self.config.town_attempts:
+                if outcome != "in_town":
+                    self._log(frame, "town_cast_failed", outcome=outcome)
+                if outcome == "in_town" or self._town_last_cast:
                     assert self._stop_outcome is not None
                     self._finish(frame, self._stop_outcome, self._stop_reason)
                 else:
                     self._town_casting = False
-                    self._town_clearing_since = frame.timestamp
                     self._replace("field")
         else:
             stuck_count = getattr(getattr(self.child, "non_fight", None), "stuck_event_count", 0)

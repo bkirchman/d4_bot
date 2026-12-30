@@ -132,7 +132,8 @@ def main(argv: Sequence[str] | None = None, *, deps: FarmDependencies | None = N
             return SurvivalReflex(commands, loadout.potion.command if loadout.potion else None,
                                   health.potion_cooldown_s, survival_config.left_world_seconds)
         router = (WallRouter(load_minimap_walls_config(config_dir), config.pursue_stop_radius_px,
-                             ("red", "orange"), log, directory / "minimap" if args.record else None)
+                             ("red", "orange"), log, directory / "minimap" if args.record else None,
+                             stuck_dir=directory / "stuck")
                   if config.routing_enabled else None)
         def field():
             pursue = PursueMode(commands, capture.latency_frames, navigation, config.pursue_stop_radius_px,

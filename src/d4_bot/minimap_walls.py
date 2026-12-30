@@ -222,6 +222,8 @@ def minimap_shift(
     some of them are outvoted. Confidence is the share of patches that agree.
     """
     previous, current = (_crop(image, config)[:, :, 1] for image in (previous_image, current_image))
+    if not previous.shape == current.shape == (config.roi[3], config.roi[2]):
+        return 0.0, 0.0, 0.0
     size, search = config.shift_patch_px, config.shift_search_px
     shifts = []
     for y in config.shift_patch_y:

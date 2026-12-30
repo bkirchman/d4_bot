@@ -215,10 +215,10 @@ def test_goal_stays_on_its_dot_and_moves_with_it():
     router, log = router_with_log()
     frame = StampedFrame(0, 0.0, minimap())
     router.observe(frame, True)
-    assert router.start(frame, state(0, (0, 60), (62, 0)), 0.0)
-    assert router.goal == (0, 60)
-    router.steering(frame, state(1, (0, 66), (55, 0)), 0.1)
-    assert router.goal == (0, 66)
+    assert router.start(frame, state(0, (0, 45), (48, 0)), 0.0)
+    assert router.goal == (0, 45)
+    router.steering(frame, state(1, (0, 50), (40, 0)), 0.1)
+    assert router.goal == (0, 50)
     assert router.steering(frame, state(2, (55, 0)), 0.2) is None
     assert events(log, "route_end")[0]["reason"] == "dot_gone"
 

@@ -37,10 +37,26 @@ class RouterConfig:
     lost_scroll_reads: int
     max_spot_stalls: int
     max_route_images: int
+    detour_min_px: float
+    trail_spacing_px: float
+    trail_max_points: int
+    escape_min_trail_points: int
+    escape_after_stalls: int
+    escape_window_seconds: float
+    escape_radius_px: float
+    escape_distance_px: float
+    escape_max_stalls: int
+    escape_max_seconds: float
+    escape_retry_seconds: float
+    trap_seconds: float
+    trap_radius_px: float
+    stuck_image_seconds: float
+    max_stuck_images: int
 
     def __post_init__(self) -> None:
         integers = ("scroll_every_frames", "goal_candidates", "route_max_stalls", "lost_scroll_reads",
-                    "max_spot_stalls", "max_route_images")
+                    "max_spot_stalls", "max_route_images", "trail_max_points", "escape_min_trail_points",
+                    "escape_after_stalls", "escape_max_stalls", "max_stuck_images")
         for field in fields(self):
             value = getattr(self, field.name)
             if field.name in integers:

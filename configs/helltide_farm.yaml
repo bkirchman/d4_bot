@@ -13,8 +13,9 @@ helltide_farm:
   world_return_seconds: 1 # PLACEHOLDER
   world_return_timeout_seconds: 30 # PLACEHOLDER
   max_deaths: 5 # PLACEHOLDER
-  town_clear_seconds: 20 # PLACEHOLDER
-  town_attempts: 3 # PLACEHOLDER
+  town_gap_seconds: 0.5 # PLACEHOLDER: no enemy engaged this long before casting
+  town_give_up_seconds: 300 # PLACEHOLDER: then cast once whatever is near
+  town_attempts: 3 # PLACEHOLDER: deaths while returning
   status_interval_seconds: 10
   pursue_stop_radius_px: 30 # PLACEHOLDER
   stall_exclusion_seconds: 20 # PLACEHOLDER

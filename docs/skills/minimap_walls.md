@@ -32,12 +32,27 @@ replans; `route_max_stalls` excludes the goal bearing. A stalled fight routes on
 behind a wall. While routing, combat needs a target bar, LOW health or a clear line to a near dot.
 
 One router lasts the whole run. Only the spots of the newest `max_spot_stalls` stalls are kept;
-if they block every route, only the newest stall's spots are used. Spots scroll with the map, expire by age and distance, and clear on
-death, town, `left_world` or `lost_scroll_reads` bad scroll samples in a row (single bad ones are
-skipped). A dot inside the stop radius counts as reached only with a clear straight line. Teleports
-rely on those clears: scroll confidence alone cannot detect them. Settings are under `router`;
-events are `wall_spot`, `route_start`, `route_end`. Recorded runs also save up to
-`max_route_images` minimap PNGs, one per route start, in `<record-dir>/minimap/`.
+if they block every route, only the newest stall's spots are used. Spots scroll with the map and
+expire by age and distance. Everything remembered clears on death, town, `left_world` or
+`lost_scroll_reads` bad scroll samples in a row (single bad ones are skipped); teleports rely on
+those clears, since scroll confidence alone cannot detect them. A dot inside the stop radius counts
+as reached only with a clear straight line. A route whose dot vanishes ends if at most
+`detour_min_px` is left; otherwise it keeps the goal, following the last route's points while the
+goal is off the minimap.
+
+- **Trail**: while in the world, a point every `trail_spacing_px` walked, `trail_max_points` kept.
+- **Escape**: `escape_after_stalls` stalls within `escape_window_seconds` and `escape_radius_px`
+  retrace the trail, ignoring walls and spots. A fight only pauses it (and its clock). Ends
+  `escaped` (`escape_distance_px` from the trap, or trail used up) or `escape_failed`
+  (`escape_max_stalls`, `escape_max_seconds`; then none for `escape_retry_seconds`). A shorter trail
+  than `escape_min_trail_points` leaves ordinary recovery in charge.
+- **Trap zone**: after an escape the spot is a `trap_radius_px` wall for `trap_seconds`; dots whose
+  straight line crosses it are skipped. Ignored while the player is inside it.
+
+Settings are under `router`; events are `wall_spot`, `route_start`, `route_end`, `escape_start`,
+`escape_end`. Recorded runs save up to `max_route_images` minimap PNGs in `<record-dir>/minimap/`.
+Every run saves full frames in `<record-dir>/stuck/`: stalls at most every `stuck_image_seconds`
+and each escape start, `max_stuck_images` in all.
 
 ## Limits
 

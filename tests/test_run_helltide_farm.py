@@ -18,7 +18,7 @@ from test_run_combat import FakeCapture, FakeOutput
 def test_runner_explicit_detectors_record_limit_and_town(tmp_path, monkeypatch, interrupt_phase):
     now, closed, calls, recorded, towns = [100.0], [], [], [], []
     capture = FakeCapture(now, closed, latency=2, frames=100,
-                          failure_at=1 if interrupt_phase == "running" else 6 if interrupt_phase == "town" else None,
+                          failure_at=1 if interrupt_phase == "running" else None,
                           failure=KeyboardInterrupt() if interrupt_phase in ("running", "town") else None)
     output, stdout = FakeOutput(closed), io.StringIO()
     updater = Updater()
@@ -30,6 +30,8 @@ def test_runner_explicit_detectors_record_limit_and_town(tmp_path, monkeypatch, 
         def __init__(self, *args):
             towns.append(self)
             self.outcome = None
+            if interrupt_phase == "town":
+                capture.failure_at = capture.frame_id  # the next read, before the cast is stepped
         def step(self, frame, state, services):
             if interrupt_phase:
                 pytest.fail("town cast must not run after an interruption")

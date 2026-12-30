@@ -136,24 +136,29 @@ class PursueMode:
     def _exclusion_active(self, timestamp: float) -> bool:
         return self._exclusion_until is not None and timestamp < self._exclusion_until
 
+    def _trapped_dot(self, offset: tuple[float, float]) -> bool:
+        return self.router is not None and self.router.trap_blocks(offset)
+
     def _target(self, state: GameState, timestamp: float) -> ClusterBearing | None:
         dots = state.minimap_enemy_dots
-        if not self._exclusion_active(timestamp):
+        excluded = self._exclusion_active(timestamp)
+        if not excluded and not (dots is not None and any(self._trapped_dot((dot.dx, dot.dy)) for dot in dots.dots)):
             clusters = (dots.by_band[band].nearest_cluster for band in self.target_bands
                         if dots is not None and band in dots.by_band)
             return min((cluster for cluster in clusters if cluster is not None),
                        key=lambda cluster: cluster.distance, default=None)
         if dots is None:
             return None
-        if dots.bearing_radius_px is None:
+        if excluded and dots.bearing_radius_px is None:
             raise ValueError("minimap dot result must include bearing_radius_px during stall exclusion")
-        assert self._excluded_bearing is not None and self._stall_exclusion_degrees is not None
+        skip = self._excluded(timestamp)
         candidates = []
         for dot in dots.dots:
             distance = math.hypot(dot.dx, dot.dy)
-            if dot.band not in self.target_bands or distance == 0 or distance > dots.bearing_radius_px:
+            if dot.band not in self.target_bands or distance == 0 or (
+                    dots.bearing_radius_px is not None and distance > dots.bearing_radius_px):
                 continue
-            if _degrees_between((dot.dx, dot.dy), self._excluded_bearing) > self._stall_exclusion_degrees:
+            if not (skip is not None and skip((dot.dx, dot.dy))) and not self._trapped_dot((dot.dx, dot.dy)):
                 candidates.append((distance, dot))
         if not candidates:
             return None
@@ -164,7 +169,7 @@ class PursueMode:
         return self._target(state, timestamp) is not None
 
     def allows_engagement(self, state: GameState, timestamp: float) -> bool:
-        if self.router is not None and self.router.active:
+        if self.router is not None and (self.router.active or self.router.escaping):
             return state.enemy_present or state.health_status == "LOW" or self.router.engagement_allowed(state)
         dots = state.minimap_enemy_dots
         if not self._exclusion_active(timestamp) or state.enemy_present or state.health_status == "LOW" or dots is None:
@@ -176,6 +181,8 @@ class PursueMode:
     def suspend(self) -> None:
         if not self.is_terminal:
             self._suspended = True
+            if self.router is not None:
+                self.router.pause_escape()
 
     def resume(self) -> None:
         if self._suspended:
@@ -189,7 +196,7 @@ class PursueMode:
         """Route to the dot behind the wall that stalled the fight, else exclude its bearing."""
         assert self.router is not None and self._pending_stall is not None
         (bearing, timestamp), self._pending_stall = self._pending_stall, None
-        if self._stall_exclusion_degrees is not None:
+        if self._stall_exclusion_degrees is not None and not self.router.escaping:
             angle = math.atan2(bearing[1], bearing[0])
             dot = next((dot for dot in self.router.target_dots(frame, state)
                         if _degrees_between((dot.dx, dot.dy), angle) <= self._stall_exclusion_degrees), None)
@@ -208,12 +215,18 @@ class PursueMode:
         return lambda offset: _degrees_between(offset, angle) <= degrees
 
     def _reroute(self, frame: StampedFrame, state: GameState, *, terminal: bool) -> bool:
-        """Learn a wall where the push stalled and route around it; False leaves recovery as it is."""
+        """Learn a wall where the push stalled, then escape or route; False leaves recovery as it is."""
         router, pushed = self.router, self._driver.previous_burst_direction
         if router is None or pushed is None:
             return False
         router.add_spot((pushed.x, pushed.y))
-        if router.active:
+        if router.escaping:
+            # Recovery rungs still run during an escape, but never end the child.
+            if router.escape_stalled(frame.timestamp) or not terminal:
+                return False
+        elif router.trapped(frame.timestamp) and router.start_escape(frame, frame.timestamp):
+            pass
+        elif router.active:
             goal = router.goal
             ended = router.stalled(frame, state, frame.timestamp)
             if ended == "max_stalls":
@@ -245,7 +258,8 @@ class PursueMode:
                 self._stuck_monitor.reset()
             if self._pending_stall is not None:
                 self._resolve_stalled_fight(frame, state)
-        routing = self.router is not None and self.router.active
+        escaping = self.router is not None and self.router.escaping
+        routing = escaping or (self.router is not None and self.router.active)
         cluster = self._target(state, frame.timestamp)
         if not routing and self.keep_walking and cluster is not None and cluster.distance <= self._stop_radius:
             self.pursuing = False
@@ -269,7 +283,7 @@ class PursueMode:
                 x, y = self.last_bearing[:2]
                 length = math.hypot(x, y)
                 steering = SteeringVector(x / length, y / length)
-        if self.pursuing and cluster is not None:
+        if self.pursuing and cluster is not None and not escaping:
             stale_after = self._driver.direction_stale_after_frame_id()
             if state.enemy_nearby_frame_id is not None and (
                 stale_after is None or state.enemy_nearby_frame_id > stale_after
@@ -329,11 +343,14 @@ class PursueMode:
                 return steering, False, 0, False
             stale_after = self._driver.direction_stale_after_frame_id()
             if stale_after is not None and frame.frame_id <= stale_after:
-                return None if router.active else steering, False, 0, False
-            if (not router.active and cluster is not None and router.spot_blocks((cluster.dx, cluster.dy))):
+                return None if router.active or router.escaping else steering, False, 0, False
+            if (not router.active and not router.escaping and cluster is not None
+                    and router.spot_blocks((cluster.dx, cluster.dy))):
                 router.start(frame, state, frame.timestamp, skip=self._excluded(frame.timestamp))
+            was_escaping = router.escaping
             routed = router.steering(frame, state, frame.timestamp)
-            return routed or steering, False, 0, False
+            # The target seen during an escape is what led into the trap.
+            return routed if was_escaping else routed or steering, False, 0, False
 
         action = self._driver.emit_on_cadence(frame, services, resolve)
         if action is not None:

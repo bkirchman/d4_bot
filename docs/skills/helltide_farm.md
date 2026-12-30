@@ -4,8 +4,8 @@ Start in an active Helltide. The standalone runner pursues the nearest red or
 orange minimap enemy using episodic combat. With no target it keeps walking in
 the last pursuit direction; an active stall exclusion sends it away from the
 excluded bearing. The usual stuck recovery remains active.
-With `routing_enabled`, a stall first tries a way around
-([minimap walls](minimap_walls.md)).
+With `routing_enabled`, a stall first tries a way around, and repeated stalls
+retrace the walked trail ([minimap walls](minimap_walls.md)).
 
 The opt-in panel reader checks the flame and heart icons and reads only the
 flame's cinder count. It commits two consecutive cinder reads only when the
@@ -21,11 +21,15 @@ FARM restarts recoverable field failures within a rolling budget. Death enters
 REVIVE (Y at checkpoint), then WAIT_WORLD; the sixth death revives before
 heading to town. A temporary `left_world` also waits for a stable world and
 starts a fresh child. Stops other than `revive_failed` and `left_world` enter
-TO_TOWN: fight until clear or the timeout, then cast, retrying failed casts
-after another clear. Child changes neutralize the stick and gate stale reads.
-Each death while clearing or casting consumes a town attempt. Once the attempts
-are exhausted, the bot finishes with `town_outcome` set to `died` on the first
-fresh in-world read after revival, without waiting to resume movement.
+TO_TOWN: keep farming, and cast only once fresh enemy reads show no engaged
+enemy for `town_gap_seconds` without a break. A failed cast goes back to farming
+and waits for the next gap, without limit. After `town_give_up_seconds` in
+TO_TOWN (reviving included) one last cast is made whatever is near, and its
+outcome is final. `farm.jsonl` logs `town_cast` and `town_cast_failed`. Child
+changes neutralize the stick and gate stale reads. Only deaths use up
+`town_attempts`. Once they are exhausted, the bot finishes with `town_outcome`
+set to `died` on the first fresh in-world read after revival, without waiting to
+resume movement.
 Ctrl+C immediately sends one neutral stick and stops without fighting or
 teleporting, including during the startup countdown.
 

@@ -178,6 +178,48 @@ def test_interrupted_cast_clears_and_retries():
     assert rig.processor.town_outcome == "in_town"
 
 
+def test_no_cast_while_engaged_and_only_after_a_long_enough_gap():
+    rig = Rig(cinder_target=100)
+    rig.updater.engaged = True
+    for _ in range(30):
+        rig.tick()
+    assert rig.processor.state == "TO_TOWN" and rig.town_count == 0
+
+    def gap(seconds):
+        rig.updater.engaged = False
+        rig.tick()
+        rig.tick(seconds)
+
+    gap(0.3)
+    assert rig.town_count == 0
+    rig.updater.engaged = True
+    rig.tick()
+    gap(0.5)
+    assert rig.town_count == 1
+    assert '"event": "town_cast", "frame_id"' in rig.log.getvalue()
+
+
+def test_failed_casts_retry_without_using_up_attempts():
+    rig = Rig(cinder_target=100, town_attempts=3,
+              town_results=("teleport_not_started",) * 5 + ("in_town",))
+    rig.until(lambda: rig.processor.outcome is not None)
+    assert rig.town_count == 6 and rig.processor.town_outcome == "in_town"
+    assert rig.processor._town_attempts == 0
+    assert rig.log.getvalue().count('"event": "town_cast_failed"') == 5
+
+
+def test_last_cast_at_the_give_up_time_whatever_is_near():
+    rig = Rig(cinder_target=100, town_give_up_seconds=20, town_results=("teleport_not_started",))
+    rig.updater.engaged = True
+    rig.until(lambda: rig.processor.state == "TO_TOWN")
+    since = rig.timestamp
+    rig.until(lambda: rig.town_count == 1)
+    assert rig.timestamp - since == 20
+    rig.until(lambda: rig.processor.outcome is not None)
+    assert rig.processor.outcome == "cinder_target"
+    assert rig.processor.town_outcome == "teleport_not_started" and rig.town_count == 1
+
+
 def test_revive_retry_respects_latency_and_stops_after_attempts():
     rig = Rig(latency=2, margin=1, revive_delay_seconds=1, revive_retry_seconds=1, revive_attempts=2)
     rig.tick()
