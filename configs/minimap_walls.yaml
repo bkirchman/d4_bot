@@ -16,12 +16,18 @@ minimap_walls:
   outline_value_max: 60 # icon outlines are darker than this in every channel
   outline_open_px: 4 # PLACEHOLDER: dark areas wider than this radius are terrain, not outline
   outline_dilate_px: 2 # outlines this much wider count as floor
-  shift_mask_dilate_px: 4 # PLACEHOLDER
-  shift_edge_max: 80 # PLACEHOLDER: caps icon-strength edges so terrain edges decide the match
+  shift_patch_px: 40 # scroll is voted on by square patches of the minimap crop
+  shift_patch_x: [35, 95, 155, 215] # patch top-left corners; these avoid the player arrow
+  shift_patch_y: [35, 135]
+  shift_search_px: 32 # searched each way; at least rekey_px + max_step_px
+  shift_patch_min_std: 4 # flatter patches don't vote
+  shift_match_min: 0.7 # weaker matches don't vote
+  shift_min_patches: 3
+  shift_agree_px: 1.5 # distance from the median shift
   router: # live routing after a stall (WallRouter)
     scroll_every_frames: 6
     rekey_px: 20 # scroll is measured against one keyframe until it is this far off
-    min_confidence: 0.3 # PLACEHOLDER: lower forgets the spots; 1-5th percentile while tracking 0.11-0.68
+    min_confidence: 0.5 # PLACEHOLDER: share of shift patches that must agree
     max_step_px: 12 # PLACEHOLDER: 99th percentile between samples 7.6, 99.5th 13.5
     spot_distance_px: 6 # PLACEHOLDER
     spot_spacing_px: 5 # PLACEHOLDER
@@ -41,7 +47,7 @@ minimap_walls:
     walk_step_frames: 16
     walk_from_frames: 64 # about 1 s
     walk_to_frames: 320 # about 5 s
-    shift_min_confidence: 0.2 # PLACEHOLDER
+    shift_min_confidence: 0.5 # PLACEHOLDER
     wall_ahead_px: 20
     floor_tolerance_px: 3
     image_count: 12

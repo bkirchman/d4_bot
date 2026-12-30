@@ -125,6 +125,8 @@ class WallRouter:
             self.end_route("timeout", timestamp)
             return None
         self._track(frame)
+        if self._goal is None:
+            return None
         route = self._plan(frame, state, timestamp)
         if route is None:
             return None

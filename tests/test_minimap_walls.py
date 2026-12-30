@@ -114,7 +114,35 @@ def test_shift_of_scrolled_terrain_is_recovered():
     assert confidence > 0.2
 
 
-@pytest.mark.parametrize("name,value", [("clarity_min", 2), ("blur_kernel", 4), ("cell_px", 0)])
+def test_shift_is_recovered_under_screen_fixed_lines():
+    _, _, width, height = CONFIG.roi
+    ground = terrain()
+    frames = []
+    for x, y in ((50, 50), (39, 57)):
+        crop = ground[y:y + height, x:x + width].copy()
+        for row in range(0, height, 16):
+            crop[row:row + 2] = cv2.subtract(crop[row:row + 2], (40, 40, 40, 0))
+        frames.append(frame_with(crop))
+    dx, dy, confidence = minimap_shift(*frames, CONFIG)
+    assert (dx, dy) == pytest.approx((11, -7), abs=1)
+    assert confidence >= CONFIG.router.min_confidence
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    (2351, 2399, (-10, -13)), (2351, 2423, (-19, -16)), (3688, 3722, (4.6, -2.3)),
+])
+def test_recorded_scroll_under_hatch_lines(first, second, expected):
+    folder = ROOT / "frames" / "helltide_run_03" / "frames"
+    paths = [folder / f"frame_{frame:08d}.jpg" for frame in (first, second)]
+    if not all(path.exists() for path in paths):
+        pytest.skip("recorded frames unavailable")
+    dx, dy, confidence = minimap_shift(*(cv2.imread(str(path)) for path in paths), CONFIG)
+    assert (dx, dy) == pytest.approx(expected, abs=1)
+    assert confidence >= CONFIG.router.min_confidence
+
+
+@pytest.mark.parametrize("name,value", [("clarity_min", 2), ("blur_kernel", 4), ("cell_px", 0),
+                                        ("shift_search_px", 31), ("shift_patch_x", (10,))])
 def test_invalid_config_is_rejected(name, value):
     with pytest.raises(ValueError, match=name):
         replace(CONFIG, **{name: value})

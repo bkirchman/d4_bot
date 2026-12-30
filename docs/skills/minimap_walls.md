@@ -14,7 +14,10 @@ minimap pixels from the player, north up, y down, like `DotBlob`.
   the free area around the player.
 - `straight_line_clear(wall_map, goal, config)`.
 - `minimap_shift(previous, current, config)` -> (dx, dy, confidence) of the map content (the
-  player moves the opposite way). It matches edges because the screen overlay does not scroll.
+  player moves the opposite way). Eight green-channel patches are template-matched and vote, because
+  the screen-fixed overlay (red hatch on unwalkable ground) reads as "no movement". Confidence is
+  the share of patches within `shift_agree_px` of the median; under `shift_min_patches` matches
+  gives (0, 0, 0). Shifts beyond `shift_search_px` can't be measured.
 
 Settings: `configs/minimap_walls.yaml`. Scoring: `python scripts/diag_minimap_walls.py <recording>...`
 writes `frames/_logs/walls/`.

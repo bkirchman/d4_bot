@@ -66,8 +66,14 @@ class MinimapWallsConfig:
     outline_value_max: int
     outline_open_px: int
     outline_dilate_px: int
-    shift_mask_dilate_px: int
-    shift_edge_max: int
+    shift_patch_px: int
+    shift_patch_x: tuple[int, ...]
+    shift_patch_y: tuple[int, ...]
+    shift_search_px: int
+    shift_patch_min_std: float
+    shift_match_min: float
+    shift_min_patches: int
+    shift_agree_px: float
     router: RouterConfig
 
     def __post_init__(self) -> None:
@@ -77,14 +83,25 @@ class MinimapWallsConfig:
             value = getattr(self, name)
             if type(value) is not int or value < 1 or value % 2 == 0:
                 raise ValueError(f"{name} must be a positive odd integer")
-        for name in ("cell_px", "lookahead_px", "shift_edge_max"):
+        for name in ("cell_px", "lookahead_px", "shift_patch_px", "shift_search_px", "shift_min_patches"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")
         for name in ("player_radius_px", "dot_dilate_px", "wall_margin_px", "player_free_px", "goal_snap_px",
-                     "outline_value_max", "outline_open_px", "outline_dilate_px", "shift_mask_dilate_px"):
+                     "outline_value_max", "outline_open_px", "outline_dilate_px"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
-        for name in ("clarity_min", "wall_edge_max"):
+        for name in ("shift_patch_min_std", "shift_agree_px"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a non-negative number")
+        for name, size in (("shift_patch_x", self.roi[2]), ("shift_patch_y", self.roi[3])):
+            starts = getattr(self, name)
+            if not starts or any(type(start) is not int or start < self.shift_search_px
+                                 or start + self.shift_patch_px + self.shift_search_px > size for start in starts):
+                raise ValueError(f"{name} patches and their search area must lie inside the minimap")
+        if self.shift_search_px < self.router.rekey_px + self.router.max_step_px:
+            raise ValueError("shift_search_px must be at least router rekey_px + max_step_px")
+        for name in ("clarity_min", "wall_edge_max", "shift_match_min"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
                 raise ValueError(f"{name} must be between 0 and 1")
@@ -121,9 +138,13 @@ def load_minimap_walls_config(config_dir: str | Path) -> MinimapWallsConfig:
     router = values["router"]
     if not isinstance(router, dict) or set(router) != {field.name for field in fields(RouterConfig)}:
         raise ValueError(f"router needs exactly these keys: {[field.name for field in fields(RouterConfig)]}")
+    patches = ("shift_patch_x", "shift_patch_y")
+    if not all(isinstance(values[name], list) for name in patches):
+        raise ValueError("shift_patch_x and shift_patch_y must be lists")
     return MinimapWallsConfig(
         roi=load_rois(Path(config_dir) / "rois.yaml")["minimap"],
         dot_colors=tuple(_dot_color(item) for item in values["dot_colors"]),
         router=RouterConfig(**router),
-        **{name: values[name] for name in required if name not in ("dot_colors", "router")},
+        **{name: tuple(values[name]) for name in patches},
+        **{name: values[name] for name in required if name not in ("dot_colors", "router", *patches)},
     )

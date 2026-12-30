@@ -211,24 +211,27 @@ def minimap_shift(
 ) -> tuple[float, float, float]:
     """How far the map content scrolled between two frames: (dx, dy, confidence).
 
-    Matches edge strength, not brightness: brightness matching locks onto the
-    screen-fixed overlay and mask borders and reports no movement.
+    Patches vote, so screen-fixed overlay lines that match "no movement" in
+    some of them are outvoted. Confidence is the share of patches that agree.
     """
-    crops = [_crop(image, config) for image in (previous_image, current_image)]
-    ignored = np.zeros(crops[0].shape[:2], dtype=bool)
-    for crop in crops:
-        ignored |= _ignored_mask(crop, config) | _outline_mask(crop, config, config.shift_mask_dilate_px)
-    if ignored.all():
+    previous, current = (_crop(image, config)[:, :, 1] for image in (previous_image, current_image))
+    size, search = config.shift_patch_px, config.shift_search_px
+    shifts = []
+    for y in config.shift_patch_y:
+        for x in config.shift_patch_x:
+            patch = previous[y:y + size, x:x + size]
+            if patch.std() < config.shift_patch_min_std:
+                continue
+            window = current[y - search:y + size + search, x - search:x + size + search]
+            _, score, _, location = cv2.minMaxLoc(cv2.matchTemplate(window, patch, cv2.TM_CCOEFF_NORMED))
+            if score >= config.shift_match_min:
+                shifts.append((location[0] - search, location[1] - search))
+    if len(shifts) < config.shift_min_patches:
         return 0.0, 0.0, 0.0
-    prepared = []
-    for crop in crops:
-        green = cv2.medianBlur(crop[:, :, 1], config.blur_kernel).astype(np.float32)
-        edges = np.hypot(cv2.Sobel(green, cv2.CV_32F, 1, 0), cv2.Sobel(green, cv2.CV_32F, 0, 1))
-        edges = np.minimum(edges, config.shift_edge_max).astype(np.float32)
-        edges[ignored] = 0
-        prepared.append(edges)
-    window = cv2.createHanningWindow((ignored.shape[1], ignored.shape[0]), cv2.CV_32F)
-    (dx, dy), response = cv2.phaseCorrelate(prepared[0], prepared[1], window)
-    if not all(math.isfinite(value) for value in (dx, dy, response)):
+    votes = np.array(shifts, dtype=float)
+    kept = votes[np.hypot(*(votes - np.median(votes, axis=0)).T) <= config.shift_agree_px]
+    if not len(kept):
         return 0.0, 0.0, 0.0
-    return float(dx), float(dy), float(response)
+    dx, dy = kept.mean(axis=0)
+    total = len(config.shift_patch_x) * len(config.shift_patch_y)
+    return float(dx), float(dy), len(kept) / total

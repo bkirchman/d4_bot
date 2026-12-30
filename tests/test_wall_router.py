@@ -267,6 +267,31 @@ def test_only_repeated_bad_scroll_readings_clear(monkeypatch, bad):
     assert not router.spots and not router.active
 
 
+def test_losing_the_scroll_inside_steering_ends_the_route(monkeypatch):
+    router, log = router_with_log()
+    frame = StampedFrame(0, 0.0, WALLED)
+    router.observe(frame, True)
+    router.add_spot((1, 0))
+    assert router.start(frame, state(0, (60, 0)), 0.0)
+    monkeypatch.setattr(wall_router, "minimap_shift", lambda *args: (0.0, 0.0, 0.0))
+    steering = [router.steering(StampedFrame(i, i / 60, WALLED), state(i, (60, 0)), i / 60) for i in (1, 2, 3)]
+    assert steering[0] is not None and steering[2] is None
+    assert events(log, "route_end")[0]["reason"] == "lost_scroll"
+
+
+def test_losing_the_scroll_mid_tick_with_no_dots_sends_nothing(monkeypatch):
+    rig = Rigged()
+    rig.until(lambda: rig.router.active)
+    monkeypatch.setattr(wall_router, "minimap_shift", lambda *args: (0.0, 0.0, 0.0))
+    for _ in range(2):
+        rig.i += 1
+        rig.router.steering(StampedFrame(rig.i, rig.i / 60, rig.image), state(rig.i, *rig.dots), rig.i / 60)
+    rig.i += 1
+    action = rig.mode.step(StampedFrame(rig.i, rig.i / 60, rig.image), state(rig.i, moving=True), SERVICES)
+    assert action is None and not rig.router.active
+    assert events(rig.log, "route_end")[0]["reason"] == "lost_scroll"
+
+
 def test_leaving_the_world_clears_at_once():
     router, _ = router_with_log()
     router.observe(StampedFrame(0, 0.0, WALLED), True)
