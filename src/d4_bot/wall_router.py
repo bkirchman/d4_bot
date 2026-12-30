@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 from typing import Any, Callable, TextIO
 
+import cv2
 import numpy as np
 
 from framework.interfaces import StampedFrame
@@ -23,14 +25,17 @@ class WallRouter:
 
     def __init__(
         self, config: MinimapWallsConfig, stop_radius_px: int, target_bands: tuple[str, ...],
-        log_stream: TextIO | None = None,
+        log_stream: TextIO | None = None, image_dir: Path | None = None,
     ) -> None:
         self.config = config
         self.settings = config.router
         self.stop_radius_px = stop_radius_px
         self.target_bands = target_bands
         self.log_stream = log_stream
-        self._spots: list[list[float]] = []  # dx, dy, radius, added
+        self.image_dir = image_dir
+        self._images = 0
+        self._spots: list[list[float]] = []  # dx, dy, radius, added, stall number
+        self._stalls = 0
         self._goal: Offset | None = None
         self._route_started = 0.0
         self._route_stalls = 0
@@ -53,7 +58,7 @@ class WallRouter:
 
     @property
     def spots(self) -> tuple[tuple[float, float, float], ...]:
-        return tuple((dx, dy, radius) for dx, dy, radius, _ in self._spots)
+        return tuple((dx, dy, radius) for dx, dy, radius, *_ in self._spots)
 
     def observe(self, frame: StampedFrame, in_world: bool) -> None:
         if not in_world:
@@ -73,10 +78,12 @@ class WallRouter:
         self._track(frame)
         x, y = direction[0] / length, direction[1] / length
         ahead = self.settings.spot_distance_px
+        self._stalls += 1
+        self._spots = [spot for spot in self._spots if spot[4] > self._stalls - self.settings.max_spot_stalls]
         for side in (-1, 0, 1):
             offset = side * self.settings.spot_spacing_px
             self._spots.append([x * ahead - y * offset, y * ahead + x * offset,
-                                self.settings.spot_radius_px, frame.timestamp])
+                                self.settings.spot_radius_px, frame.timestamp, self._stalls])
         self._stalled_at = [0.0, 0.0]
         self._start_tracking(frame)
         self._log("wall_spot", frame, direction=[round(x, 3), round(y, 3)], spots=len(self._spots))
@@ -102,7 +109,7 @@ class WallRouter:
             candidates = [goal]
         walls = self._read(frame)
         routes = [(route.length, target, route) for target in candidates
-                  if (route := find_route(walls, target, self.config, self.spots)) is not None]
+                  if (route := self._find_route(walls, target)) is not None]
         if not routes:
             return False
         length, target, _ = min(routes, key=lambda item: item[:2])
@@ -113,7 +120,8 @@ class WallRouter:
         self._start_tracking(frame)
         self._log("route_start", frame, goal=[round(value, 1) for value in target],
                   straight=round(math.hypot(*target), 1), length=round(length, 1), readable=walls.readable,
-                  clarity=round(walls.clarity, 3), spots=len(self._spots))
+                  clarity=round(walls.clarity, 3), edge_share=round(walls.edge_share, 4), spots=len(self._spots))
+        self._save_minimap(frame)
         return True
 
     def steering(self, frame: StampedFrame, state: GameState, timestamp: float) -> SteeringVector | None:
@@ -171,7 +179,7 @@ class WallRouter:
         """Whether the straight line to offset crosses a learned spot."""
         margin = self.config.wall_margin_px
         length_squared = offset[0] ** 2 + offset[1] ** 2
-        for dx, dy, radius, _ in self._spots:
+        for dx, dy, radius, *_ in self._spots:
             along = 0.0 if not length_squared else max(0.0, min(1.0, (dx * offset[0] + dy * offset[1]) / length_squared))
             if math.hypot(dx - along * offset[0], dy - along * offset[1]) <= radius + margin:
                 return True
@@ -200,7 +208,9 @@ class WallRouter:
         self._goal = None
         if self._latest is not None:
             now = self._latest.timestamp if timestamp is None else timestamp
-            self._log("route_end", self._latest, reason=reason, seconds=round(now - self._route_started, 2))
+            read = ({} if self._walls is None else
+                    {"readable": self._walls.readable, "edge_share": round(self._walls.edge_share, 4)})
+            self._log("route_end", self._latest, reason=reason, seconds=round(now - self._route_started, 2), **read)
 
     def clear(self, reason: str) -> None:
         """Forget the route and the spots."""
@@ -227,16 +237,38 @@ class WallRouter:
         if self._reached(frame, self._goal):
             self.end_route("reached", timestamp)
             return None
-        route = find_route(self._read(frame), self._goal, self.config, self.spots)
+        route = self._find_route(self._read(frame), self._goal)
         if route is None:
             self.end_route("no_route", timestamp)
         return route
+
+    def _find_route(self, walls: WallMap, goal: Offset) -> Route | None:
+        """Route around every remembered spot, else around the newest stall's only."""
+        route = find_route(walls, goal, self.config, self.spots)
+        if route is not None or not self._spots:
+            return route
+        newest = max(spot[4] for spot in self._spots)
+        if all(spot[4] == newest for spot in self._spots):
+            return None
+        return find_route(walls, goal, self.config, [spot[:3] for spot in self._spots if spot[4] == newest])
+
+    def _save_minimap(self, frame: StampedFrame) -> None:
+        if self.image_dir is None or self._images >= self.settings.max_route_images:
+            return
+        self._images += 1
+        x, y, width, height = self.config.roi
+        try:
+            self.image_dir.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(self.image_dir / f"route_{frame.frame_id:08d}.png"),
+                        frame.frame[y:y + height, x:x + width])
+        except (OSError, cv2.error):
+            pass  # diagnostics must never stop the bot
 
     def _read(self, frame: StampedFrame) -> WallMap:
         if self._walls is None or frame.frame_id != self._walls_frame_id:
             walls = read_walls(frame.frame, self.config)
             if not walls.readable:
-                walls = WallMap(np.zeros_like(walls.wall), walls.clarity, False, walls.origin)
+                walls = WallMap(np.zeros_like(walls.wall), walls.clarity, False, walls.origin, walls.edge_share)
             self._walls, self._walls_frame_id = walls, frame.frame_id
         return self._walls
 

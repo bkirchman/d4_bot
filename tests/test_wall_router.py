@@ -292,6 +292,56 @@ def test_losing_the_scroll_mid_tick_with_no_dots_sends_nothing(monkeypatch):
     assert events(rig.log, "route_end")[0]["reason"] == "lost_scroll"
 
 
+def test_only_the_newest_stalls_spots_are_remembered():
+    router, _ = router_with_log()
+    router.observe(StampedFrame(0, 0.0, WALLED), True)
+    for direction in ((1, 0), (0, 1), (-1, 0)):
+        router.add_spot(direction)
+    assert len(router.spots) == 9
+    router.add_spot((0, -1))
+    assert len(router.spots) == 9
+    assert not any(x > 3 and abs(y) <= 5 for x, y, _ in router.spots)
+
+
+def test_old_spots_that_seal_the_player_in_do_not_stop_a_route():
+    router, log = router_with_log()
+    frame = StampedFrame(0, 0.0, minimap())
+    router.observe(frame, True)
+    for direction in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        router.add_spot(direction)
+    router.settings = replace(CONFIG.router, max_spot_stalls=10)
+    # A ring of old spots, with the newest stall pushing west.
+    router._spots = [[14 * math.cos(angle), 14 * math.sin(angle), 6, 0.0, 1]
+                     for angle in np.linspace(0, 2 * math.pi, 24)]
+    router.add_spot((-1, 0))
+    assert router.start(frame, state(0, (60, 0)), 0.0)
+    assert router.steering(frame, state(1, (60, 0)), 0.1) is not None
+    assert events(log, "route_start")[0]["edge_share"] >= 0
+
+
+def test_route_images_are_capped_and_a_failed_save_is_ignored(tmp_path, monkeypatch):
+    router, log = router_with_log()
+    router.image_dir = tmp_path / "minimap"
+    router.settings = replace(CONFIG.router, max_route_images=2)
+    for i in range(3):
+        frame = StampedFrame(i, i / 60, WALLED)
+        router.observe(frame, True)
+        assert router.start(frame, state(i, (60, 0)), i / 60)
+    saved = sorted(router.image_dir.iterdir())
+    assert [path.name for path in saved] == ["route_00000000.png", "route_00000001.png"]
+    x, y, width, height = CONFIG.roi
+    assert np.array_equal(cv2.imread(str(saved[0])), WALLED[y:y + height, x:x + width])
+    router.end_route("test", 1.0)
+    assert events(log, "route_end")[0]["readable"] and "edge_share" in events(log, "route_end")[0]
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    router.settings = CONFIG.router
+    monkeypatch.setattr(wall_router.cv2, "imwrite", fail)
+    assert router.start(StampedFrame(3, 0.1, WALLED), state(3, (60, 0)), 0.1)
+
+
 def test_leaving_the_world_clears_at_once():
     router, _ = router_with_log()
     router.observe(StampedFrame(0, 0.0, WALLED), True)

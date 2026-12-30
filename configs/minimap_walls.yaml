@@ -13,7 +13,7 @@ minimap_walls:
   player_free_px: 4 # PLACEHOLDER
   goal_snap_px: 8 # PLACEHOLDER
   lookahead_px: 20 # PLACEHOLDER
-  outline_value_max: 60 # icon outlines are darker than this in every channel
+  outline_value_max: 45 # icon outlines are darker than this in every channel
   outline_open_px: 4 # PLACEHOLDER: dark areas wider than this radius are terrain, not outline
   outline_dilate_px: 2 # outlines this much wider count as floor
   shift_patch_px: 40 # scroll is voted on by square patches of the minimap crop
@@ -34,13 +34,15 @@ minimap_walls:
     spot_radius_px: 3 # PLACEHOLDER
     spot_ttl_seconds: 120 # PLACEHOLDER
     spot_max_distance_px: 150 # PLACEHOLDER
-    goal_candidates: 5
+    goal_candidates: 15
     goal_track_px: 15 # PLACEHOLDER
     route_max_seconds: 20 # PLACEHOLDER
     route_max_stalls: 4 # PLACEHOLDER
     progress_reset_px: 25 # PLACEHOLDER
     engage_radius_px: 40 # PLACEHOLDER: same as radius_px in detectors/minimap_enemy_dots.yaml
     lost_scroll_reads: 3 # PLACEHOLDER: bad scroll readings in a row that forget the spots
+    max_spot_stalls: 3 # PLACEHOLDER: only the spots of this many newest stalls are remembered
+    max_route_images: 40 # minimap PNGs saved per recorded run
   diag: # offline scoring only
     sample_every_frames: 64
     walk_start_every_frames: 128

@@ -22,6 +22,7 @@ class WallMap:
     clarity: float
     readable: bool
     origin: tuple[int, int]
+    edge_share: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,13 +82,19 @@ def read_walls(frame_image: np.ndarray, config: MinimapWallsConfig) -> WallMap:
     # An icon outline read as wall can seal a narrow passage, so it counts as floor. It stays in the
     # clarity sample: leaving it out rates faint maps almost as high as clear ones.
     floor = ignored | _outline_mask(crop, config, config.outline_dilate_px)
-    wall = ((green <= threshold) & ~floor).astype(np.uint8)
-    wall = cv2.morphologyEx(wall, cv2.MORPH_OPEN, np.ones((config.open_kernel,) * 2, np.uint8))
+
+    def opened(excluded: np.ndarray) -> np.ndarray:
+        mask = ((green <= threshold) & ~excluded).astype(np.uint8)
+        return cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((config.open_kernel,) * 2, np.uint8))
+
+    wall = opened(floor)
     # Faint maps turn the ripple overlay into ragged walls, which can still split well by brightness.
-    edge_share = float((wall - cv2.erode(wall, np.ones((3, 3), np.uint8))).mean())
+    # Measured before outlines are cut out: that punches holes in dim terrain between hatch lines.
+    whole = opened(ignored)
+    edge_share = float((whole - cv2.erode(whole, np.ones((3, 3), np.uint8))).mean())
     height, width = green.shape
     readable = clarity >= config.clarity_min and edge_share <= config.wall_edge_max
-    return WallMap(wall > 0, clarity, readable, (width // 2, height // 2))
+    return WallMap(wall > 0, clarity, readable, (width // 2, height // 2), edge_share)
 
 
 def planning_mask(

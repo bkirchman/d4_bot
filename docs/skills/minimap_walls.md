@@ -7,8 +7,9 @@ minimap pixels from the player, north up, y down, like `DotBlob`.
 - `read_walls(frame, config)` -> `WallMap`: Otsu on the median-blurred green channel; darker is
   wall. Dots, the arrow and near-black icon outlines count as floor.
 - `readable` is False when the split explains less than `clarity_min` of the brightness variation,
-  or the walls are so ragged that outline pixels exceed `wall_edge_max`. Callers must then keep
-  today's straight-line behaviour.
+  or the walls are so ragged that `edge_share` exceeds `wall_edge_max`. The share is measured before
+  icon outlines are cut out, because live frames are sharper than recorded JPEGs and the cut then
+  punches holes in dim terrain. Callers must then keep today's straight-line behaviour.
 - `find_route(wall_map, goal, config, extra_blocked)` -> `Route` or None: 8-connected, no corner
   cutting, walls inflated by `wall_margin_px`. `extra_blocked` circles (dx, dy, radius) override
   the free area around the player.
@@ -30,11 +31,13 @@ the recovery rung. With no route, recovery and bearing exclusion run as before. 
 replans; `route_max_stalls` excludes the goal bearing. A stalled fight routes only if its dot is
 behind a wall. While routing, combat needs a target bar, LOW health or a clear line to a near dot.
 
-One router lasts the whole run. Spots scroll with the map, expire by age and distance, and clear on
+One router lasts the whole run. Only the spots of the newest `max_spot_stalls` stalls are kept;
+if they block every route, only the newest stall's spots are used. Spots scroll with the map, expire by age and distance, and clear on
 death, town, `left_world` or `lost_scroll_reads` bad scroll samples in a row (single bad ones are
 skipped). A dot inside the stop radius counts as reached only with a clear straight line. Teleports
 rely on those clears: scroll confidence alone cannot detect them. Settings are under `router`;
-events are `wall_spot`, `route_start`, `route_end`.
+events are `wall_spot`, `route_start`, `route_end`. Recorded runs also save up to
+`max_route_images` minimap PNGs, one per route start, in `<record-dir>/minimap/`.
 
 ## Limits
 

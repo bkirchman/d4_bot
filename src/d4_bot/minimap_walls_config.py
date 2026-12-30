@@ -35,9 +35,12 @@ class RouterConfig:
     progress_reset_px: float
     engage_radius_px: float
     lost_scroll_reads: int
+    max_spot_stalls: int
+    max_route_images: int
 
     def __post_init__(self) -> None:
-        integers = ("scroll_every_frames", "goal_candidates", "route_max_stalls", "lost_scroll_reads")
+        integers = ("scroll_every_frames", "goal_candidates", "route_max_stalls", "lost_scroll_reads",
+                    "max_spot_stalls", "max_route_images")
         for field in fields(self):
             value = getattr(self, field.name)
             if field.name in integers:

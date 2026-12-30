@@ -7,7 +7,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pytest
+import yaml
 
+from d4_bot.detectors.minimap_enemy_dots import MinimapEnemyDotsDetector
 from d4_bot.minimap_walls import (
     WallMap,
     find_route,
@@ -146,6 +148,25 @@ def test_recorded_scroll_under_hatch_lines(first, second, expected):
 def test_invalid_config_is_rejected(name, value):
     with pytest.raises(ValueError, match=name):
         replace(CONFIG, **{name: value})
+
+
+def test_real_frames_stay_readable_when_as_sharp_as_live():
+    folder = ROOT / "frames" / "helltide_run_04" / "frames"
+    numbers = (4492, 5139, 5642, 6500)
+    paths = [folder / f"frame_{number:08d}.jpg" for number in numbers]
+    if not all(path.exists() for path in paths):
+        pytest.skip("recorded frames unavailable")
+    dots = MinimapEnemyDotsDetector(CONFIG.roi, yaml.safe_load(
+        (ROOT / "configs" / "detectors" / "minimap_enemy_dots.yaml").read_text()))
+    for number, path in zip(numbers, paths):
+        image = cv2.imread(str(path))
+        left = [(dot.dx, dot.dy) for dot in dots.detect(image).dots if dot.dx < -80]
+        blurred = cv2.GaussianBlur(image, (0, 0), 1.2)
+        for amount in (0, 0.5, 1):
+            wall_map = read_walls(cv2.addWeighted(image, 1 + amount, blurred, -amount, 0), CONFIG)
+            assert wall_map.readable, (number, amount, wall_map.edge_share)
+            if number in (5642, 6500):
+                assert any(find_route(wall_map, dot, CONFIG) for dot in left), (number, amount)
 
 
 def test_real_ledge_blocks_the_straight_line_and_has_a_way_around():
