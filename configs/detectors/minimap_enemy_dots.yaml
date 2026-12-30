@@ -11,11 +11,31 @@ bands:
       max_area: 260
       mean_hue_min: 16.0 # stars 16.39-16.97; clear_run_09 event icon reaches 15.79
       fragment_radius_px: 14 # pieces of a second or partly covered star
+    rift_icon: # orange dots on an active rift are its outline; measured 2026-12-30 rift_icon_01
+      leaf_hue_range: [75, 95]
+      leaf_saturation_range: [70, 200]
+      leaf_value_range: [110, 230]
+      leaf_area_range: [20, 80]
+      box_x_range: [-26, -5] # from the leaf centre
+      box_y_range: [-16, 18]
+      white_saturation_below: 70
+      white_value_above: 140
+      orange_hue_range: [8, 20]
+      orange_saturation_min: 90
+      orange_value_min: 110
+      active_white_below: 40 # active 0-9 away from the player arrow, inactive 73-119
+      active_orange_min: 140 # the arrow is white: active 127-306, inactive 28-136
   - name: red # objective enemies; measured 2026-12-02 combat_run_17: h 0-6, s 155-200, v 155-217
     hue_range: [172, 8] # wraps through 0
     saturation_min: 150
     value_min: 150
     mean_value_min: 160 # DOTS-1: red_area_01 terrain 151.1-155.8; combat_run_17 / clear_run_09 objective blobs >=164
+    ignore_icons:
+      - template: configs/templates/minimap_icons/red_sword.png # helltide_run_07
+        threshold: 0.60 # whole icon >=0.777; <=0.41 on 11 other recordings
+        half_threshold: 0.70 # icon cut off by the edge: 0.926; false <=0.55
+        border_px: 12
+        box: [11, 15] # the icon breaks into 2-4 dots this close to its centre
 engage_bands: [orange, red] # bands that count toward present / dots_in_radius
 min_area: 6
 max_area: 60

@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
 from framework.interfaces import StampedFrame
+
+from .rift_icon import RiftIconSettings, find_rift_icons, in_rift_box, load_rift_icon_settings
+
+_ROOT = Path(__file__).resolve().parents[3]  # template paths in the config are relative to this
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +48,39 @@ class _LootIcon:
 
 
 @dataclass(frozen=True, slots=True)
+class _IgnoreIcon:
+    """A map icon drawn in a band's colour; blobs on it are not enemies."""
+
+    template: np.ndarray
+    threshold: float
+    half_threshold: float
+    border_px: int  # a half only counts this close to the edge that cuts it off
+    box: tuple[int, int]  # reach across and down from the icon centre
+
+    def centres(self, image: np.ndarray) -> np.ndarray:
+        """(x, y) of every place the icon, or its visible half at an edge, matches."""
+        height, width = self.template.shape[:2]
+        half_w, half_h = width - width // 2, height - height // 2
+        reach_w, reach_h = half_w + self.border_px, half_h + self.border_px
+        rows, columns = image.shape[:2]
+        # (image strip, its origin, part of the template, part's offset within the template)
+        searches = (
+            (image, (0, 0), self.template, (0, 0), self.threshold),
+            (image[:, :reach_w], (0, 0), self.template[:, -half_w:], (width - half_w, 0), self.half_threshold),
+            (image[:, -reach_w:], (columns - reach_w, 0), self.template[:, :half_w], (0, 0), self.half_threshold),
+            (image[:reach_h], (0, 0), self.template[-half_h:], (0, height - half_h), self.half_threshold),
+            (image[-reach_h:], (0, rows - reach_h), self.template[:half_h], (0, 0), self.half_threshold),
+        )
+        found = []
+        for strip, origin, part, offset, threshold in searches:
+            scores = cv2.matchTemplate(strip, part, cv2.TM_CCOEFF_NORMED)
+            y, x = np.nonzero(np.isfinite(scores) & (scores >= threshold))
+            found.append(np.stack((x + origin[0] - offset[0] + width / 2,
+                                   y + origin[1] - offset[1] + height / 2), axis=1))
+        return np.concatenate(found)
+
+
+@dataclass(frozen=True, slots=True)
 class _Band:
     name: str
     hue_range: tuple[int, int]
@@ -51,6 +89,8 @@ class _Band:
     icon_min_area: int | None = None
     mean_value_min: int | None = None
     loot_icon: _LootIcon | None = None
+    ignore_icons: tuple[_IgnoreIcon, ...] = ()
+    rift_icon: RiftIconSettings | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +106,7 @@ class MinimapEnemyDotsResult:
     bearing_radius_px: int | None = None
     icons_ignored: int = 0
     loot_ignored: int = 0
+    rift_ignored: int = 0
 
 
 class MinimapEnemyDotsDetector:
@@ -102,6 +143,9 @@ class MinimapEnemyDotsDetector:
                     if band.get("mean_value_min") is not None else None
                 ),
                 loot_icon=self._loot_icon(band["loot_icon"]) if band.get("loot_icon") is not None else None,
+                ignore_icons=self._ignore_icons(band.get("ignore_icons")),
+                rift_icon=(load_rift_icon_settings(band["rift_icon"])
+                           if band.get("rift_icon") is not None else None),
             ))
         engage_bands = config.get("engage_bands")
         if (
@@ -147,6 +191,26 @@ class MinimapEnemyDotsDetector:
             fragment_radius_px=self._integer(config, "fragment_radius_px", 1),
         )
 
+    def _ignore_icons(self, config: Any) -> tuple[_IgnoreIcon, ...]:
+        if config is None:
+            return ()
+        if not isinstance(config, list) or not all(isinstance(item, dict) for item in config):
+            raise ValueError("ignore_icons must be a list of mappings")
+        icons = []
+        for item in config:
+            path = item.get("template")
+            template = cv2.imread(str(_ROOT / path), cv2.IMREAD_COLOR) if isinstance(path, str) else None
+            if template is None:
+                raise ValueError(f"ignore_icons template could not be loaded: {path}")
+            thresholds = [item.get(key) for key in ("threshold", "half_threshold")]
+            if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1
+                   for value in thresholds):
+                raise ValueError("ignore_icons thresholds must be numbers in (0, 1]")
+            box = self._integer_list(item, "box", 2)
+            icons.append(_IgnoreIcon(template, *thresholds, self._integer(item, "border_px", 0),
+                                     (box[0], box[1])))
+        return tuple(icons)
+
     @staticmethod
     def _loot_anchors(loot: _LootIcon, hue: Any, labels: Any, stats: Any) -> set[int]:
         anchors = set()
@@ -185,11 +249,13 @@ class MinimapEnemyDotsDetector:
         x, y, width, height = self.roi
         if x < 0 or y < 0 or width <= 0 or height <= 0 or y + height > image.shape[0] or x + width > image.shape[1]:
             raise ValueError("minimap ROI must fit within the frame")
-        hsv = cv2.cvtColor(image[y:y + height, x:x + width], cv2.COLOR_BGR2HSV)
+        crop = image[y:y + height, x:x + width]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         blobs: list[DotBlob] = []
         by_band: dict[str, BandSummary] = {}
         icons_ignored = 0
         loot_ignored = 0
+        rift_ignored = 0
         for band in self.bands:
             lo, hi = band.hue_range
             ranges = ((lo, hi),) if lo <= hi else ((lo, 179), (0, hi))
@@ -204,6 +270,8 @@ class MinimapEnemyDotsDetector:
             band_blobs: list[DotBlob] = []
             anchors = (self._loot_anchors(band.loot_icon, hsv[:, :, 0], labels, stats)
                        if band.loot_icon is not None else set())
+            icons: list[tuple[np.ndarray, tuple[int, int]]] | None = None
+            rifts = None
             for index in range(1, count):
                 area = int(stats[index, cv2.CC_STAT_AREA])
                 if anchors and (index in anchors or any(
@@ -222,9 +290,26 @@ class MinimapEnemyDotsDetector:
                         mean_value = hsv[top:top + h, left:left + w, 2][component].mean()
                         if mean_value < band.mean_value_min:
                             continue
+                    cx, cy = (float(value) for value in centroids[index])
+                    dx, dy = cx - self.center[0], cy - self.center[1]
+                    if band.ignore_icons:
+                        # Matched only once the band has a blob to test.
+                        if icons is None:
+                            icons = [(icon.centres(crop), icon.box) for icon in band.ignore_icons]
+                        if any(np.any((np.abs(found[:, 0] - cx) <= across) & (np.abs(found[:, 1] - cy) <= down))
+                               for found, (across, down) in icons):
+                            icons_ignored += 1
+                            continue
+                    if band.rift_icon is not None:
+                        if rifts is None:
+                            rifts = [rift for rift in find_rift_icons(hsv, band.rift_icon, self.center)
+                                     if rift.active]
+                        if any(in_rift_box(dx, dy, rift, band.rift_icon) for rift in rifts):
+                            rift_ignored += 1
+                            continue
                     band_blobs.append(DotBlob(
-                        dx=float(centroids[index][0] - self.center[0]),
-                        dy=float(centroids[index][1] - self.center[1]),
+                        dx=dx,
+                        dy=dy,
                         area=area,
                         est_count=max(1, round(area / self.single_dot_area)),
                         band=band.name,
@@ -253,6 +338,7 @@ class MinimapEnemyDotsDetector:
             bearing_radius_px=self.bearing_radius_px,
             icons_ignored=icons_ignored,
             loot_ignored=int(loot_ignored),
+            rift_ignored=rift_ignored,
         )
 
     def _summarize(self, dots: list[DotBlob]) -> BandSummary:

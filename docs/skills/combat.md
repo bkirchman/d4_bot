@@ -6,6 +6,10 @@
 
 **Loot stars:** legendary drops are orange stars on the minimap, and pieces of a partly covered star look like enemy dots. A band's optional `loot_icon` (orange only) finds stars by area and mean hue and drops every same-band component within `fragment_radius_px`, counted in `loot_ignored`. An orange enemy that close to a star is ignored too.
 
+**Rift icons:** an active Helltide rift's orange outline reads as 3-5 dots. A band's optional `rift_icon` (orange) finds each rift by the teal leaf beside it (`detectors/rift_icon.py`, `find_rift_icons`: dx, dy, active) and drops blobs in an active rift's box, counted in `rift_ignored`. Active means few white pixels, or many orange ones because the white player arrow can cover it. Inactive rifts (white outline) keep their dots. An enemy on an active rift is ignored too.
+
+**Red sword icon:** it reads as 2-4 red dots. A band's optional `ignore_icons` (red) matches `configs/templates/minimap_icons/red_sword.png` in colour, plus its visible half within `border_px` of the minimap edge, and drops blobs inside `box` of the centre, counted in `icons_ignored`. Matching runs only when the band has a blob.
+
 **Attacking:** aim the stick at the nearest dot cluster (re-aim when the bearing changes by ≥ `aim_threshold_degrees`), hold the primary attack (sustain), and cast the loadout's timed rotation. Paladin melee reach is 25 minimap px.
 
 **Stalls (break off, then ignore new fights for `stall_ignore_seconds` unless health is LOW):**
